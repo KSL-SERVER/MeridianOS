@@ -1,4 +1,5 @@
 import errno
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -71,6 +72,8 @@ class FirmwareTests(unittest.TestCase):
         def run(cmd, check):
             self.assertTrue(check)
             self.assertIn("q35,accel=tcg", cmd)
+            self.assertIn("stdio,id=tty,signal=off", cmd)
+            self.assertIn(f"file:{self.build}/qemu-bios-interactive-kernel.log", cmd)
             self.assertEqual(cmd.count("-drive"), 2)
             drive = cmd[cmd.index("-drive") + 1]
             self.assertIn("if=none,id=meridianboot", drive)
@@ -161,6 +164,52 @@ class FirmwareTests(unittest.TestCase):
             serial.write_text(transcript.replace("ABABAB", "AAABBB"))
             with self.assertRaisesRegex(RuntimeError, "SCHED trace"):
                 qemu.exercise_console(None, serial, process, 0)
+
+    def test_tty_requires_hidden_input_and_matching_restored_pixels(self):
+        serial = self.build / "serial.log"
+        process = Mock()
+        process.poll.return_value = 0
+        transcript = ("raw\nRAW ready: type one byte\nRAW byte=0x03\nTTY1 OS> "
+                      "tty\nTTY1 canonical echo=on intr=on\nTTY1 OS> me\n"
+                      "[VT2]\nTTY2 OS> cancel^C\nInterrupted\nTTY2 OS> "
+                      "echo off\nECHO off\nType echo on to restore input echo.\n"
+                      "TTY2 OS> \nTTY2 canonical echo=off intr=on\n"
+                      "TTY2 OS> \nECHO on\nTTY2 OS> tix\b \bc\n"
+                      "[VT1]\nTTY1 OS> mem\nMEM total_pages=40 free_pages=12 cr3=0x1000\n"
+                      "TTY1 OS> \n[VT2]\nTTY2 OS> ticks\nTICKS 45\nTTY2 OS> \n[VT1]\nTTY1 OS> ")
+
+        def replay(data, frames):
+            serial.write_text(data)
+            uart = io.BytesIO()
+            images = iter(frames)
+
+            def capture(stream, action, args):
+                self.assertEqual(action, "screendump")
+                Path(args["filename"]).write_bytes(next(images))
+
+            with patch.object(qemu, "check_screen"), patch.object(qemu, "press"), \
+                    patch.object(qemu, "qmp_command", side_effect=capture):
+                result = qemu.exercise_terminals(None, serial, process, 0, uart, self.build / "qemu-screen.ppm")
+            self.assertEqual(result, len(data))
+            self.assertTrue(uart.getvalue().startswith(b"raw\r\n"))
+            self.assertIn(b"\x1d1", uart.getvalue())
+
+        screens = [b"menu1", b"menu2", b"menu1", b"menu2"]
+        replay(transcript, screens)
+        with self.assertRaisesRegex(RuntimeError, "did not see"):
+            replay(transcript.replace("TTY2 canonical", "tty\nTTY2 canonical"), screens)
+        with self.assertRaisesRegex(RuntimeError, "TTY2 did not restore"):
+            replay(transcript, [*screens[:3], b"menu1"])
+
+    def test_diagnostics_do_not_share_the_shell_channel(self):
+        serial, kernel = self.build / "serial.log", self.build / "kernel.log"
+        serial.write_text("TTY1 OS> tty\nTTY1 canonical echo=on intr=on\n")
+        kernel.write_text(qemu.KERNEL_READY + "\nEXCEPTION vector=0x6\nPANIC: test")
+        qemu.verify_channels(serial, kernel)
+        with self.assertRaisesRegex(RuntimeError, "Kernel diagnostics"):
+            qemu.verify_channels(kernel, kernel)
+        with self.assertRaisesRegex(RuntimeError, "TTY output"):
+            qemu.verify_channels(serial, serial)
 
     def test_no_fallback_to_wrong_image(self):
         with patch.object(qemu, "choose_accelerator", return_value=("tcg", "test")):

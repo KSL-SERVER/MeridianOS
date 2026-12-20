@@ -163,12 +163,16 @@ def qmp_command(stream, name, values=None):
             return result["return"]
 
 
+def press(stream, *keys):
+    qmp_command(stream, "send-key", {"keys": [{"type": "qcode", "data": key} for key in keys],
+                                     "hold-time": 30})
+    time.sleep(0.06)
+
+
 def type_keys(stream, text):
     for char in text:
         key = {"\n": "ret", "\b": "backspace"}.get(char, char)
-        qmp_command(stream, "send-key", {"keys": [{"type": "qcode", "data": key}],
-                                         "hold-time": 30})
-        time.sleep(0.06)
+        press(stream, key)
 
 
 def check_screen(path):
@@ -246,20 +250,103 @@ def exercise_console(stream, serial, process, offset):
     return offset
 
 
+def exercise_terminals(stream, serial, process, offset, uart, screen):
+    """Test the real PS/2 and COM1 input paths, including cross-device edits."""
+    def receive(pattern):
+        nonlocal offset
+        offset, _ = expect(serial, process, pattern, after=offset)
+
+    def capture(suffix):
+        path = screen.with_name(screen.name.replace("-screen.", f"-{suffix}-screen."))
+        qmp_command(stream, "screendump", {"filename": str(path)})
+        check_screen(path)
+        return path.read_bytes()
+
+    # A raw Ctrl+C is delivered immediately without Enter or an interrupt.
+    # Reading the next command canonically proves restoration after raw mode.
+    # CRLF must submit a single command even when CR switches to raw mode.
+    uart.write(b"raw\r\n")
+    receive("raw\nRAW ready: type one byte\n")
+    press(stream, "ctrl", "c")
+    receive("RAW byte=0x03\nTTY1 OS> ")
+    type_keys(stream, "tty\n")
+    receive("tty\nTTY1 canonical echo=on intr=on\nTTY1 OS> ")
+    type_keys(stream, "me")
+    receive("me")
+    first = capture("vt1")
+
+    press(stream, "alt", "f2")
+    receive(r"\[VT2\]\nTTY2 OS> ")
+    type_keys(stream, "cancel")
+    press(stream, "ctrl", "c")
+    receive(r"cancel\^C\nInterrupted\nTTY2 OS> ")
+    uart.write(b"echo off\r")
+    receive(r"echo off\nECHO off\nType echo on to restore input echo\.\nTTY2 OS> ")
+    # Require contiguous output: e.g. a leaked 'tty' before the reply fails.
+    uart.write(b"tty\r")
+    receive(r"\A\nTTY2 canonical echo=off intr=on\nTTY2 OS> ")
+    uart.write(b"echo on\r")
+    receive(r"\A\nECHO on\nTTY2 OS> ")
+    uart.write(b"tix\x7fc")
+    receive("tix\b \bc")
+    second = capture("vt2")
+    if second == first:
+        raise RuntimeError("Both virtual consoles displayed the same screen")
+
+    # Compare the entire scanout including each unfinished command. Finishing
+    # both commands then checks the line state, not just the saved pixels.
+    uart.write(b"\x1d1")
+    receive(r"\[VT1\]\nTTY1 OS> me")
+    if capture("vt1-restored") != first:
+        raise RuntimeError("TTY1 did not restore the original screen")
+    uart.write(b"m\r")
+    receive(r"m\nMEM total_pages=[1-9]\d* [^\n]+\nTTY1 OS> ")
+    press(stream, "alt", "f2")
+    receive(r"\[VT2\]\nTTY2 OS> tic")
+    if capture("vt2-restored") != second:
+        raise RuntimeError("TTY2 did not restore the original screen")
+    type_keys(stream, "ks\n")
+    receive(r"ks\nTICKS [1-9]\d*\nTTY2 OS> ")
+    press(stream, "alt", "f1")
+    receive(r"\[VT1\]\nTTY1 OS> ")
+    return offset
+
+
+KERNEL_READY = "TTY: virtual consoles ready count=2"
+
+
+def verify_channels(serial, kernel):
+    shell_output = serial.read_text(errors="replace")
+    if KERNEL_READY in shell_output or re.search(r"EXCEPTION vector=|PANIC:", shell_output):
+        raise RuntimeError("Kernel diagnostics leaked into TTY output")
+    if re.search(r"OS> |RAW byte=|Interrupted\n", kernel.read_text(errors="replace")):
+        raise RuntimeError("TTY output leaked into kernel diagnostics")
+
+
 def smoke(cmd, build, accelerator, launch_message, firmware, test_disk):
     prefix = "qemu-bios" if firmware == "bios" else "qemu"
     serial = build / f"{prefix}-serial.log"
     stderr = build / f"{prefix}-stderr.log"
+    kernel = build / f"{prefix}-kernel.log"
     screen = build / f"{prefix}-screen.ppm"
     launch_log = build / f"{prefix}-launch.log"
     launch_log.write_text(launch_message + "\n")
     serial.write_text("")
+    kernel.write_text("")
     screen.unlink(missing_ok=True)
+    for name in ("vt1", "vt2", "vt1-restored", "vt2-restored"):
+        (build / f"{prefix}-{name}-screen.ppm").unlink(missing_ok=True)
+
+    # Separate UART input (a private FIFO, not a host terminal or listener)
+    # from the guest-produced transcript. Opening both ends avoids EOF before
+    # QEMU connects. COM2 is reserved for kernel diagnostics after boot.
+    fifo = test_disk.parent / "serial-in"
+    os.mkfifo(fifo, 0o600)
     cmd = cmd + [
-        "-display", "none", "-serial", f"file:{serial}",
-        "-qmp", "stdio",
+        "-display", "none", "-chardev", f"file,id=tty,path={serial},input-path={fifo}",
+        "-serial", "chardev:tty", "-serial", f"file:{kernel}", "-qmp", "stdio",
     ]
-    with stderr.open("wb") as err, subprocess.Popen(
+    with fifo.open("r+b", buffering=0) as uart, stderr.open("wb") as err, subprocess.Popen(
             cmd, stderr=err, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         try:
             stream = QMP(process)
@@ -273,6 +360,7 @@ def smoke(cmd, build, accelerator, launch_message, firmware, test_disk):
             print(verified, flush=True)
             launch_log.write_text(f"{launch_message}\n{verified}\n")
             offset, boot_size, _ = expect_boot(serial, process, firmware)
+            diag_start, _ = expect(kernel, process, KERNEL_READY)
             offset = exercise_console(stream, serial, process, offset)
             qmp_command(stream, "screendump", {"filename": str(screen)})
             width, height = check_screen(screen)
@@ -285,12 +373,17 @@ def smoke(cmd, build, accelerator, launch_message, firmware, test_disk):
                 tick_values.append(int(groups[0]))
             if tick_values[1] <= tick_values[0]:
                 raise RuntimeError("PIT interrupt counter is not advancing")
+            offset, _ = expect(serial, process, "TTY1 OS> ", after=offset)
+            offset = exercise_terminals(stream, serial, process, offset, uart, screen)
             qmp_command(stream, "system_reset")
             offset, _, load_address = expect_boot(serial, process, firmware, after=offset)
+            diag_start, _ = expect(kernel, process, KERNEL_READY, after=diag_start)
             type_keys(stream, "fault\n")
-            offset, (rip,) = expect(serial, process,
-                                    r"EXCEPTION vector=0x0*6 error=0x0+ rip=(0x[0-9a-f]+)\s", after=offset)
-            expect(serial, process, "PANIC:", after=offset)
+            offset, (rip,) = expect(kernel, process,
+                                    r"EXCEPTION vector=0x0*6 error=0x0+ rip=(0x[0-9a-f]+)\s",
+                                    after=diag_start)
+            expect(kernel, process, "PANIC:", after=offset)
+            verify_channels(serial, kernel)
             symbols = (build / "kernel.map").read_text()
             base = re.search(r"Preferred load address is\s+([0-9A-Fa-f]+)", symbols)
             symbol = re.search(r"\bos_test_exception\s+([0-9A-Fa-f]+)", symbols)
@@ -299,6 +392,7 @@ def smoke(cmd, build, accelerator, launch_message, firmware, test_disk):
                 raise RuntimeError("Guest exception address does not resolve to os_test_exception")
         except Exception:
             print(serial.read_text(errors="replace")[-8000:])
+            print(kernel.read_text(errors="replace")[-4000:])
             print(stderr.read_text(errors="replace")[-4000:])
             raise
         finally:
@@ -314,7 +408,8 @@ def smoke(cmd, build, accelerator, launch_message, firmware, test_disk):
     display = BOOT_PATHS[firmware][1]
     print(f"PASS: {firmware.upper()}/cold boot/reset, {width}x{height} {display} console, "
           "page/heap checks, PCI, PS/2 key input, PIT interrupts, thread scheduling, "
-          "virtio read/write/restore and #UD panic")
+          "virtio read/write/restore, both TTYs and exact screen restoration, "
+          "serial I/O, echo, Ctrl+C, raw, isolated #UD panic")
 
 
 def main(argv=None):
@@ -332,7 +427,10 @@ def main(argv=None):
         if args.mode == "smoke":
             smoke(cmd, build, accelerator, launch_message, args.firmware, Path(tmp) / TEST_DISK)
         else:
-            cmd += ["-serial", "stdio"]
+            # Guest, not the host terminal driver, handles Ctrl+C.
+            prefix = "qemu-bios" if args.firmware == "bios" else "qemu"
+            cmd += ["-chardev", "stdio,id=tty,signal=off", "-serial", "chardev:tty",
+                    "-serial", f"file:{build}/{prefix}-interactive-kernel.log"]
             if args.mode == "debug":
                 gdb = build / ("gdb-bios.sock" if args.firmware == "bios" else "gdb.sock")
                 if gdb.exists():

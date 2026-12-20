@@ -63,9 +63,24 @@ $(BUILD)/test-boot-map: tests/boot_map.c src/boot/map.c src/kernel/memory.c incl
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -Iinclude -Isrc/boot -Wall -Wextra -Werror $(filter %.c,$^) -o $@
 
-check: $(BUILD)/test-surface $(BUILD)/test-boot-map
+$(BUILD)/test-tty: tests/tty.c src/kernel/tty.c include/os/tty.h Makefile
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
+
+$(BUILD)/test-console: tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c $(wildcard include/os/*.h) Makefile
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
+
+$(BUILD)/test-shell: tests/shell.c src/kernel/shell.c src/kernel/tty.c $(wildcard include/os/*.h) Makefile
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
+
+check: $(BUILD)/test-surface $(BUILD)/test-boot-map $(BUILD)/test-tty $(BUILD)/test-console $(BUILD)/test-shell
 	$(BUILD)/test-surface
 	$(BUILD)/test-boot-map
+	$(BUILD)/test-tty
+	$(BUILD)/test-console
+	$(BUILD)/test-shell
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 
 run: $(EFI) $(VIRTIO_TEST)
