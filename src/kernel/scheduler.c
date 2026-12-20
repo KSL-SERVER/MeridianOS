@@ -166,39 +166,39 @@ bool os_thread_join(os_thread_id id) {
     return true;
 }
 
-void os_scheduler_status(void) {
+uint64_t os_scheduler_walk(os_thread_visit visit, void *context) {
     static const char *const names[] = {"free", "ready", "running", "sleeping", "joining", "exited"};
     require_thread();
     for (unsigned i = 0; i < SLOTS; ++i) {
         const struct thread *t = &threads[i];
         if (t->state == FREE) continue;
-        os_log("THREAD "); os_log(t->name);
-        os_log(" id="); os_log_uint(t->id);
-        os_log(" state="); os_log(names[t->state]);
-        os_log(" runs="); os_log_uint(t->dispatches); os_log("\n");
+        const struct os_thread_info info = {t->id, t->name, names[t->state], t->dispatches};
+        if (visit) visit(&info, context);
     }
-    os_log("SCHED cooperative reclaimed="); os_log_uint(reclaimed); os_log("\n");
+    return reclaimed;
 }
 
 struct demo {
     unsigned used;
-    char trace[7];
+    struct os_sched_result *result;
 };
 
 static void record_turns(void *argument) {
     struct demo *demo = argument;
     for (unsigned turn = 0; turn < 3; ++turn) {
-        if (demo->used >= sizeof demo->trace - 1) os_panic("scheduler trace overflow");
-        demo->trace[demo->used++] = current->name[0];
+        if (demo->used >= sizeof demo->result->trace - 1) os_panic("scheduler trace overflow");
+        demo->result->trace[demo->used++] = current->name[0];
         os_thread_yield();
     }
     /* Exercise both explicit exit and implicit exit on entry return. */
     if (current->name[0] == 'B') os_thread_exit();
 }
 
-bool os_scheduler_demo(void) {
+bool os_scheduler_demo(struct os_sched_result *result) {
     require_thread();
-    struct demo demo = {0};
+    if (!result) return false;
+    *result = (struct os_sched_result){0};
+    struct demo demo = {.result = result};
     const uint64_t before = reclaimed;
     os_thread_id a = os_thread_create("A", record_turns, &demo);
     os_thread_id b = os_thread_create("B", record_turns, &demo);
@@ -206,20 +206,15 @@ bool os_scheduler_demo(void) {
     bool joined_b = os_thread_join(b);
     /* Never return while a worker could still reference this stack frame. */
     if ((a && !joined_a) || (b && !joined_b)) os_panic("scheduler demo join failed");
-    const uint64_t released = reclaimed - before;
+    result->reclaimed = reclaimed - before;
     const uint64_t idle_before = threads[IDLE].dispatches;
     const uint64_t start = os_ticks();
     os_thread_sleep(2);
-    const uint64_t elapsed = os_ticks() - start;
-    const uint64_t idle_runs = threads[IDLE].dispatches - idle_before;
-    os_log("SCHED trace="); os_log(demo.trace);
-    os_log(" reclaimed="); os_log_uint(released);
-    os_log(" idle="); os_log_uint(idle_runs);
-    os_log(" ticks="); os_log_uint(elapsed); os_log("\n");
-    bool ok = demo.used == 6 && released == 2 && idle_runs && elapsed >= 2 &&
-              !os_thread_join(a) && !os_thread_join(b);
+    result->ticks = os_ticks() - start;
+    result->idle_runs = threads[IDLE].dispatches - idle_before;
+    bool ok = demo.used == 6 && result->reclaimed == 2 && result->idle_runs &&
+              result->ticks >= 2 && !os_thread_join(a) && !os_thread_join(b);
     for (unsigned i = 0; i < demo.used; ++i)
-        if (demo.trace[i] != "ABABAB"[i]) ok = false;
-    os_log(ok ? "SCHED demo PASS\n" : "SCHED demo FAIL\n");
+        if (result->trace[i] != "ABABAB"[i]) ok = false;
     return ok;
 }

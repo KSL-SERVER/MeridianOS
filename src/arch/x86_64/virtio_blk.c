@@ -56,8 +56,10 @@ static uint8_t sector[BYTES];
 static uint8_t status;
 static struct os_pci_function pci;
 static uint16_t io, previous_command;
+static const char *failure;
 
 static bool fail(const char *why) {
+    failure = why;
     if (io) {
         os_out8(io + STATUS, 0);
         os_pci_set_command(&pci, previous_command & ~PCI_MASTER);
@@ -179,9 +181,7 @@ bool os_virtio_blk_init(void) {
     return true;
 }
 
-bool os_virtio_blk_test(void) {
-    if (!io)
-        return fail("test disk unavailable");
+static bool test_disk(void) {
     if (!check_fixture() || !transfer(TEST_LBA, false))
         return false;
 
@@ -216,6 +216,13 @@ bool os_virtio_blk_test(void) {
             return fail("restore mismatch");
     if (!matched)
         return fail("readback mismatch; original restored");
-    os_log("VIRTIO-BLK: PASS lba=2 bytes=512 write/read/compare/restore\n");
     return true;
+}
+
+bool os_virtio_blk_test(const char **error) {
+    // Any failure quarantines the device until reboot. Keep the original
+    // diagnosis available to a later caller without reissuing I/O.
+    const bool ok = io && test_disk();
+    if (error) *error = ok ? NULL : (failure ? failure : "test disk unavailable");
+    return ok;
 }

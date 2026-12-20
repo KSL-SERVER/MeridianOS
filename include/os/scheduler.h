@@ -8,10 +8,24 @@
  * interrupts enabled, never from an IRQ handler or inside a critical section. */
 void os_scheduler_init(void);
 void os_scheduler_wait(void); /* Console: wait for the next timer tick. */
-void os_scheduler_status(void);
-bool os_scheduler_demo(void);
-
 typedef uint64_t os_thread_id;
+
+struct os_thread_info {
+    os_thread_id id;
+    const char *name, *state;
+    uint64_t dispatches;
+};
+typedef void (*os_thread_visit)(const struct os_thread_info *info, void *context);
+/* Returns the number of reclaimed threads. Views are valid only during
+ * the callback, which must not yield or change the scheduler. */
+uint64_t os_scheduler_walk(os_thread_visit visit, void *context);
+
+struct os_sched_result {
+    char trace[7];
+    uint64_t reclaimed, idle_runs, ticks;
+};
+bool os_scheduler_demo(struct os_sched_result *result);
+
 typedef void (*os_thread_entry)(void *argument);
 
 /* Zero means creation failed. The name is copied; the argument must outlive
