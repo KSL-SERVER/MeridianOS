@@ -17,8 +17,8 @@ jobs:
       - name: Install Clang, linker, NASM, QEMU and firmware
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git clang-18 lld-18 nasm qemu-system-x86 ovmf seabios
-      - name: Fetch and verify pinned tests and build tools from CNB
+          sudo apt-get install -y --no-install-recommends curl clang-18 lld-18 nasm qemu-system-x86 ovmf seabios
+      - name: Verify pinned tests and build tools from CNB raw
         run: make tools
       - name: Compile and test software surfaces
         run: make -j2 CLANG=clang-18 LLD_LINK=lld-link-18 all check

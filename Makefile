@@ -5,9 +5,24 @@ NASM ?= nasm
 PYTHON ?= python3
 BUILD ?= build
 # Only consume the reviewed CNB tool snapshot, never the moving archive main.
-TOOLS_URL := https://cnb.cool/sdcom-ai/MeridianOS-archive.git
+TOOLS_URL := https://cnb.cool/sdcom-ai/MeridianOS-archive/-/git/raw
+# Release label for diagnostics only; raw URLs always pin the full commit.
 TOOLS_REF := refs/tags/meridian-tools-v1
 TOOLS_COMMIT := a979aa355155fd11f2602247d54f63c8479ee4e2
+# SHA-256:relative-path is both the download allowlist and the integrity pin.
+TOOLS_SHA256 := \
+    50a1237653dbb5c864e845e6ac1562f6ee53777e21cc6a04a31523a030cbf511:scripts/bios_image.py \
+    4cb39f92e41fdc3bee1e7160802a77c799f10e55eb834bc3b39eb339a1da30d3:scripts/qemu.py \
+    b0726905d936afb736c064ff2f77f11bf67c02f9f76a713e035960ca40a0ba3a:scripts/virtio_test_image.py \
+    5049cee5e675a85dfdb22934c83fae003c741576864790e1380e1edfa68f04a2:tests/boot_map.c \
+    7a9031213e66704d9c350264919e2f15ebd504fd835b4388de26aada26ff492b:tests/console.c \
+    ffed6d53111f094d13240ed2aa06fde0679adf975466e578353dd61b490fae98:tests/shell.c \
+    ded530ece3e4fb26aef840b4da675da736319410ca980b6b09ec9f3a96827f14:tests/surface.c \
+    610d787ef8d7634aef0ef284f9e75b323815b6aab3c0a1a53326e71ee28a4fb8:tests/tty.c \
+    9984d02a8bdb6cee75459d8df95696bbe5518e1a670f50384dd968b00e357b40:tests/test_bios_image.py \
+    0c7dc8088a183c770df9b1e8771898cbb0aa6637741618443528e6b63270791c:tests/test_qemu.py \
+    769733c76dfe527f2c036f741958efd8b068699feacac87924e83ed775b5e5cf:tests/test_virtio_test_image.py
+TOOLS_FILES := $(foreach item,$(TOOLS_SHA256),$(word 2,$(subst :, ,$(item))))
 TOOLS := $(BUILD)/meridian-tools/$(TOOLS_COMMIT)
 QEMU := $(PYTHON) -B $(TOOLS)/scripts/qemu.py --build $(BUILD)
 
@@ -34,28 +49,27 @@ bios: $(BIOS)
 tools-dir:
 	@printf '%s\n' '$(TOOLS)'
 
-# One parallel-safe fetch per build. Only materialize scripts/ and tests/;
-# verify the pin before checkout and publish the complete tree atomically.
+# Fetch only the listed raw files. Verify the entire tree before publishing
+# it atomically, and use the same trusted manifest on offline cache hits.
 tools:
 	@set -eu; \
+	printf '%s\n' '$(TOOLS_COMMIT)' | grep -Eq '^[0-9a-f]{40}$$' || \
+		{ echo 'Expected a full CNB tool commit SHA' >&2; exit 1; }; \
+	verify() { (cd "$$1" && printf '%s\n' $(TOOLS_SHA256) | sed 's/:/  /' | sha256sum --strict --quiet -c -); }; \
 	if [ ! -d "$(TOOLS)" ]; then \
 		mkdir -p "$(dir $(TOOLS))"; \
 		tmp=$$(mktemp -d "$(dir $(TOOLS)).fetch.XXXXXXXX"); \
 		trap 'rm -rf -- "$$tmp"' EXIT; \
-		export GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1; \
-		git init -q "$$tmp"; \
-		git -C "$$tmp" -c credential.helper= fetch -q --depth=1 --no-tags "$(TOOLS_URL)" "$(TOOLS_REF)"; \
-		test "$$(git -C "$$tmp" rev-parse --verify 'FETCH_HEAD^{commit}')" = "$(TOOLS_COMMIT)" || \
-			{ echo 'CNB tools commit mismatch' >&2; exit 1; }; \
-		git -C "$$tmp" checkout -q FETCH_HEAD -- scripts tests; \
-		mkdir "$$tmp/tree"; \
-		mv "$$tmp/scripts" "$$tmp/tests" "$$tmp/tree/"; \
-		(cd "$$tmp/tree" && sha256sum scripts/*.py tests/*.c tests/test_*.py > SHA256SUMS); \
-		mv -T "$$tmp/tree" "$(TOOLS)" || test -d "$(TOOLS)"; \
+		curl -q --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' \
+			--connect-timeout 15 --max-time 45 --max-filesize 1048576 --retry 2 --retry-max-time 90 \
+			--parallel --parallel-max 4 --fail-early --create-dirs \
+			$(foreach file,$(TOOLS_FILES),--output "$$tmp/$(file)" "$(TOOLS_URL)/$(TOOLS_COMMIT)/$(file)"); \
+		verify "$$tmp"; \
+		mv -T "$$tmp" "$(TOOLS)" || test -d "$(TOOLS)"; \
 	fi; \
-	(cd "$(TOOLS)" && sha256sum --quiet -c SHA256SUMS) || \
+	verify "$(TOOLS)" || \
 		{ echo 'Damaged tools cache; run make clean and retry' >&2; exit 1; }; \
-	echo "Meridian OS tools: $(TOOLS_COMMIT)"
+	echo "Meridian OS tools: $(TOOLS_REF) @ $(TOOLS_COMMIT)"
 
 # Validate even cached inputs without forcing a rebuild on every invocation.
 $(TOOLS)/%: | tools
