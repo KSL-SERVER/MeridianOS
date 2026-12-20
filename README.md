@@ -25,24 +25,25 @@
 
 ## 构建与运行
 
-基线环境是 Linux x86-64，工具为 GNU Make、Clang/LLD 18 或 19、宿主 C 编译器、Python 3、QEMU x86-64 和普通 OVMF（不启用 Secure Boot）。Ubuntu 24.04 可安装：
+基线环境是 Linux x86-64，工具为 GNU Make、Clang/LLD 18 或 19、宿主 C 编译器、Python 3、NASM、QEMU x86-64、SeaBIOS 和普通 OVMF（不启用 Secure Boot）。Ubuntu 24.04 可安装：
 
 ```sh
-sudo apt-get install clang-18 lld-18 make gcc python3 qemu-system-x86 ovmf
+sudo apt-get install clang-18 lld-18 make gcc python3 nasm qemu-system-x86 ovmf seabios
 make CLANG=clang-18 LLD_LINK=lld-link-18 all check
-make run
-make smoke
+make run       # UEFI / OVMF
+make run-bios  # Legacy BIOS / SeaBIOS
+make smoke     # 两条启动链
 ```
 
-普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请在需要重新编译时加上与上例相同的覆盖参数。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。 启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式并写入 `build/qemu-launch.log`。
+普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请在需要重新编译时加上与上例相同的覆盖参数。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。 启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式，分别写入 `build/qemu-launch.log` 与 `build/qemu-bios-launch.log`。
 
-- `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；不依赖其他系统内核或 Windows 运行库。
-- `make run` 显示 GOP 控制台，串口也能输入；命令有 `help`、`mem`、`pci`、`ticks`、`fault`（故意触发异常，使该虚拟机内核停机）。
-- `make smoke` 由 QEMU 自动验证冷启动、重启、GOP 屏幕实际像素、内存自测、PS/2 输入、PIT 计数、PCI 枚举和异常日志，保存串口日志和 PPM 截图。
-- `make debug` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。
-- GitHub Actions 构建同一入口并保存 EFI、符号与测试记录。CNB 只接收原有同步流程。
+- `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；`build/meridian-bios.img` 是含 MBR、二阶段引导器和同一个 PE 内核的 Legacy BIOS 裸磁盘镜像。两者均不依赖其他系统内核或 Windows 运行库。
+- UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一控制台，串口也能输入。命令有 `help`、`mem`、`pci`、`ticks`、`fault`（故意触发异常，使该虚拟机内核停机）。
+- `make smoke` 由 QEMU 自动验证冷启动、重启、GOP/VBE 屏幕实际像素、内存自测、PS/2 输入、PIT 计数、PCI 枚举和异常日志，保存串口日志和 PPM 截图。可以用 `make smoke-uefi` 或 `make smoke-bios` 单独验证。
+- `make debug` / `make debug-bios` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。
+- GitHub Actions 构建同一入口并保存 EFI、BIOS 镜像、符号与两条启动链的测试记录。CNB 只接收原有同步流程。
 
-目录：`src/boot/` 为 UEFI 引导，`src/arch/x86_64/` 为平台实现，`src/kernel/` 为通用内核模块与当前控制台，`include/os/` 为内部接口，`scripts/` / `tests/` 为运行与验证。详见[阶段手册](docs/bringup.md)。
+目录：`src/boot/` 为 UEFI 与 Legacy BIOS 引导，`src/arch/x86_64/` 为平台实现，`src/kernel/` 为通用内核模块与当前控制台，`include/os/` 为内部接口，`scripts/` / `tests/` 为运行与验证。详见[阶段手册](docs/bringup.md)。
 
 ## 文档导航
 

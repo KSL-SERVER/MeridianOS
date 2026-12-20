@@ -14,6 +14,6 @@
 
 ## 传统启动（Legacy BIOS）
 
-- 技术上可做，但等于多养一条启动链：MBR 512 字节引导代码、二阶段引导器、实模式→长模式切换、E820 内存探测、VESA VBE 图形模式，均需自行实现。
-- 现代机器多已移除 CSM，Legacy 覆盖面持续缩小。
-- 策略（2026-12-20 用户决定）：**Legacy BIOS 启动提前至阶段 1 实现**，与 UEFI 并列为正式启动链。内核本体共用，仅替换最前端引导器；ISO 打包做 BIOS+UEFI 双启动项。
+- 阶段 1 提供 UEFI 和 Legacy BIOS 两条 x86-64 启动链，使用同一个 PE 内核。BIOS 通过 MBR、二阶段加载器、E820 和 VBE 进入内核。实际布局及限制见[启动与验证手册](bringup.md)。
+- `make bios` 输出 `build/meridian-bios.img`；`make run-bios` 和 `make smoke-bios` 以 SeaBIOS 启动。它是按扇区布局的裸镜像，不是安装介质，不含可挂载的 MBR 分区，也不要求宿主机磁盘。
+- 双启动 ISO、分区表读写和安装器不包含在本次交付中，仍按前述阶段安排。现代设备通常没有 CSM；真实设备与旧固件兼容度需要另行验证。
