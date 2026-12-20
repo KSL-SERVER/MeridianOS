@@ -1,3 +1,4 @@
+#include <os/pixel_codec.h>
 #include <os/surface.h>
 
 bool os_surface_init(struct os_surface *s, const struct os_framebuffer *fb) {
@@ -17,11 +18,10 @@ static volatile uint8_t *pixel(const struct os_surface *s, uint32_t x, uint32_t 
     return s->pixels + (uint64_t)y * s->pitch + (uint64_t)x * 4;
 }
 
-static void put(volatile uint8_t *p, enum os_pixel_format format, uint32_t rgb) {
-    const bool rgbx = format == OS_PIXEL_RGBX;
-    p[0] = (uint8_t)(rgb >> (rgbx ? 16 : 0));
-    p[1] = (uint8_t)(rgb >> 8);
-    p[2] = (uint8_t)(rgb >> (rgbx ? 0 : 16));
+static void put(volatile uint8_t *p, uint32_t packed) {
+    p[0] = (uint8_t)packed;
+    p[1] = (uint8_t)(packed >> 8);
+    p[2] = (uint8_t)(packed >> 16);
     p[3] = 0;
 }
 
@@ -32,9 +32,10 @@ void os_surface_fill(const struct os_surface *s, uint32_t x, uint32_t y,
     if (x >= s->width || y >= s->height) return;
     width = min(width, s->width - x);
     height = min(height, s->height - y);
+    const uint32_t packed = os_pixel_encode_v1(rgb, s->format == OS_PIXEL_BGRX);
     for (uint32_t row = 0; row < height; ++row) {
         volatile uint8_t *p = pixel(s, x, y + row);
-        for (uint32_t col = 0; col < width; ++col, p += 4) put(p, s->format, rgb);
+        for (uint32_t col = 0; col < width; ++col, p += 4) put(p, packed);
     }
 }
 
@@ -51,7 +52,8 @@ void os_surface_blit(const struct os_surface *dst, uint32_t dst_x, uint32_t dst_
         const volatile uint8_t *s = pixel(src, src_x, src_y + row);
         for (uint32_t col = 0; col < width; ++col, d += 4, s += 4) {
             const uint32_t r = s[rgbx ? 0 : 2], g = s[1], b = s[rgbx ? 2 : 0];
-            put(d, dst->format, (r << 16) | (g << 8) | b);
+            put(d, os_pixel_encode_v1((r << 16) | (g << 8) | b,
+                                     dst->format == OS_PIXEL_BGRX));
         }
     }
 }

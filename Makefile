@@ -1,4 +1,6 @@
 CLANG ?= clang
+CLANGXX ?= clang++
+HOST_CXX ?= c++
 HOST_CC ?= cc
 LLD_LINK ?= lld-link
 NASM ?= nasm
@@ -33,12 +35,18 @@ BIOS_MBR := $(BUILD)/bios-mbr.bin
 BIOS_STAGE2 := $(BUILD)/bios-stage2.bin
 BIOS_LAYOUT := $(BUILD)/bios-kernel.inc
 VIRTIO_TEST := $(BUILD)/virtio-test.img
-CFLAGS := -std=c17 -O2 -g -gcodeview -ffreestanding -fno-builtin \
+FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
           -fno-stack-protector -mno-stack-arg-probe -mno-red-zone \
           -mno-sse -mno-sse2 -mno-mmx -Wall -Wextra -Werror
+CFLAGS := -std=c17 $(FREESTANDING)
+CXXFLAGS_GUEST := -std=c++17 $(FREESTANDING) -fno-exceptions -fno-rtti \
+    -fno-threadsafe-statics -fno-use-cxa-atexit
 ARCH_FLAGS := --target=$(TARGET) -Iinclude
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
 OBJECTS := $(addprefix $(BUILD)/obj/,$(addsuffix .obj,$(SOURCES)))
+PIXEL_CPP := src/ui/pixel_codec.cpp
+OBJECTS += $(BUILD)/obj/$(PIXEL_CPP).obj
+HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
 .PHONY: all tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
@@ -83,6 +91,14 @@ $(BUILD)/obj/%.S.obj: %.S
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) -g -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 
+$(BUILD)/obj/%.cpp.obj: %.cpp Makefile
+	@mkdir -p $(@D)
+	$(CLANGXX) $(ARCH_FLAGS) $(CXXFLAGS_GUEST) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+
+$(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
+
 $(EFI): $(OBJECTS) Makefile
 	@mkdir -p $(@D)
 	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
@@ -106,9 +122,9 @@ $(VIRTIO_TEST): $(TOOLS)/scripts/virtio_test_image.py Makefile
 	@mkdir -p $(@D)
 	$(PYTHON) -B $< $@
 
-$(BUILD)/test-surface: $(TOOLS)/tests/surface.c src/kernel/surface.c include/os/surface.h include/os/boot.h Makefile
+$(BUILD)/test-surface: $(TOOLS)/tests/surface.c src/kernel/surface.c include/os/surface.h include/os/boot.h $(HOST_PIXEL) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) -o $@
 
 $(BUILD)/test-boot-map: $(TOOLS)/tests/boot_map.c src/boot/map.c src/kernel/memory.c include/os/boot.h include/os/memory.h src/boot/loader.h src/boot/uefi.h Makefile
 	@mkdir -p $(@D)
@@ -118,9 +134,9 @@ $(BUILD)/test-tty: $(TOOLS)/tests/tty.c src/kernel/tty.c include/os/tty.h Makefi
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
 
-$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c $(wildcard include/os/*.h) Makefile
+$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c $(wildcard include/os/*.h) $(HOST_PIXEL) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) -o $@
 
 $(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/tty.c $(wildcard include/os/*.h) Makefile
 	@mkdir -p $(@D)
