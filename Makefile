@@ -1,5 +1,6 @@
 CLANG ?= clang
 CLANGXX ?= clang++
+RUSTC ?= rustc
 HOST_CXX ?= c++
 HOST_CC ?= cc
 LLD_LINK ?= lld-link
@@ -46,6 +47,11 @@ SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.
 OBJECTS := $(addprefix $(BUILD)/obj/,$(addsuffix .obj,$(SOURCES)))
 PIXEL_CPP := src/ui/pixel_codec.cpp
 OBJECTS += $(BUILD)/obj/$(PIXEL_CPP).obj
+RUST_TTY := src/kernel/tty_input.rs
+RUST_TTY_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C panic=abort \
+    -C opt-level=2 -C no-vectorize-loops -C no-vectorize-slp
+OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
+HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
@@ -99,6 +105,14 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
 
+$(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
+	@mkdir -p $(@D)
+	$(RUSTC) $(RUST_TTY_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
+
+$(HOST_TTY): $(RUST_TTY) include/os/tty_input.h rust-toolchain.toml Makefile
+	@mkdir -p $(@D)
+	$(RUSTC) $(RUST_TTY_FLAGS) $< -o $@
+
 $(EFI): $(OBJECTS) Makefile
 	@mkdir -p $(@D)
 	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
@@ -130,17 +144,17 @@ $(BUILD)/test-boot-map: $(TOOLS)/tests/boot_map.c src/boot/map.c src/kernel/memo
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -Iinclude -Isrc/boot -Wall -Wextra -Werror $(filter %.c,$^) -o $@
 
-$(BUILD)/test-tty: $(TOOLS)/tests/tty.c src/kernel/tty.c include/os/tty.h Makefile
+$(BUILD)/test-tty: $(TOOLS)/tests/tty.c src/kernel/tty.c include/os/tty.h $(HOST_TTY) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) -o $@
 
-$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c $(wildcard include/os/*.h) $(HOST_PIXEL) Makefile
+$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c $(wildcard include/os/*.h) $(HOST_PIXEL) $(HOST_TTY) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) -o $@
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/tty.c $(wildcard include/os/*.h) Makefile
+$(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/tty.c $(wildcard include/os/*.h) $(HOST_TTY) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) -o $@
+	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) -o $@
 
 check: $(BUILD)/test-surface $(BUILD)/test-boot-map $(BUILD)/test-tty $(BUILD)/test-console $(BUILD)/test-shell
 	$(BUILD)/test-surface

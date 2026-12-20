@@ -1,3 +1,4 @@
+#include <os/tty_input.h>
 #include <limits.h>
 #include <os/tty.h>
 
@@ -136,27 +137,33 @@ static bool submit(struct os_tty *tty) {
     return true;
 }
 
+_Static_assert(OS_TTY_ICANON == 1 && OS_TTY_ISIG == 4 && OS_TTY_ICRNL == 8,
+               "TTY classifier ABI v1 flags changed");
+
 bool os_tty_receive(struct os_tty *tty, uint8_t byte) {
     if (!tty || !tty->emit) return false;
     const struct os_termios *a = &tty->attrs;
-    if ((a->flags & OS_TTY_ICRNL) && byte == '\r') byte = '\n';
-    if ((a->flags & OS_TTY_ISIG) && byte == a->intr) {
+    const uint32_t classified = os_tty_classify_v1(byte, a->flags, a->intr,
+                                                    a->kill, a->erase, a->erase2);
+    byte = (uint8_t)classified;
+    const uint32_t action = classified >> 8;
+    if (action == OS_TTY_INPUT_INTERRUPT_V1) {
         if (tty->count == OS_TTY_QUEUE_MAX) return false;
         tty->used = 0;
         tty->overflow = false;
         enqueue(tty, OS_TTY_INTR);
         echo_byte(tty, byte);
         echo_byte(tty, '\n');
-    } else if (!(a->flags & OS_TTY_ICANON)) {
+    } else if (action == OS_TTY_INPUT_RAW_V1) {
         if (tty->count == OS_TTY_QUEUE_MAX) return false;
         enqueue(tty, byte);
         echo_byte(tty, byte);
-    } else if (byte == '\n') {
+    } else if (action == OS_TTY_INPUT_SUBMIT_V1) {
         return submit(tty);
-    } else if (byte == a->kill) {
+    } else if (action == OS_TTY_INPUT_KILL_V1) {
         while (tty->used) erase_one(tty);
         tty->overflow = false;
-    } else if (byte == a->erase || byte == a->erase2) {
+    } else if (action == OS_TTY_INPUT_ERASE_V1) {
         if (tty->used && !tty->overflow) erase_one(tty);
     } else if (tty->used == sizeof tty->edit) {
         tty->overflow = true;
