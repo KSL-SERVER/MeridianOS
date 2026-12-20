@@ -22,10 +22,13 @@
 ## 可重复的检查
 
 - `make check`：宿主单元测试检查颜色顺序、字节跨度、填充裁剪及不同格式之间的
-  表面复制。
+  表面复制；Python 单测另覆盖 KVM 可用、设备缺失、权限不足与 API 不可用。
 - `make smoke`：冷启动后用 QEMU 实际 VGA 截屏确认控制台像素；用 QMP 注入
   键盘事件执行 `mem`、`pci` 和两次 `ticks`；重启到第二次启动，再用 `fault` 验证
   #UD、错误码和指令地址的日志。脚本不使用网络，任何一步未满足断言均返回非零。
+- 启动时探测当前用户能否以读写方式打开 `/dev/kvm` 并创建空虚拟机；探测失败用 TCG。
+  `make smoke` 用 QMP 确认实际加速方式，见 `build/qemu-launch.log`。Codespaces 有
+  设备但当前账号没有权限时也可以直接跑，不需要为了测试修改宿主权限。
 - `make debug`：QEMU 从复位位置暂停，使用 GDB 的 `target remote` 连接脚本打印
   的 Unix socket。可 `continue` 跑到串口打印加载地址后再暂停，与 `kernel.map`
   的符号 RVA 对照，先设置硬件断点再继续。故障日志保存在 `build/qemu-serial.log`。

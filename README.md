@@ -34,7 +34,7 @@ make run
 make smoke
 ```
 
-普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请在需要重新编译时加上与上例相同的覆盖参数。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。
+普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请在需要重新编译时加上与上例相同的覆盖参数。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。 启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式并写入 `build/qemu-launch.log`。
 
 - `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；不依赖其他系统内核或 Windows 运行库。
 - `make run` 显示 GOP 控制台，串口也能输入；命令有 `help`、`mem`、`pci`、`ticks`、`fault`（故意触发异常，使该虚拟机内核停机）。
