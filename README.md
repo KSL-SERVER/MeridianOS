@@ -1,6 +1,6 @@
 # OS（暂名）— 自主内核与多生态兼容操作系统
 
-> **项目状态：概念设计阶段（2026-12-20）。目前没有可运行的内核、驱动兼容层或应用子系统。** 本仓库记录目标、约束、技术方案和可验证的阶段性成果。文中“支持”“兼容”若出现在愿景中，均不代表已经实现。
+> **项目状态：原型（阶段 0 工程骨架、阶段 1 x86-64 最小内核）。** 尚无完整桌面、用户态、原生存储驱动、第三方驱动或应用兼容。阶段 2 必须实现可交互 GUI。
 
 ## 愿景
 
@@ -23,16 +23,26 @@
 4. **Android 与鸿蒙不同**：APK/ART 和 HAP/Ark Runtime 不是同一个兼容目标；OpenHarmony 接口兼容不等于完整商业 HarmonyOS 兼容。
 5. **宿主架构兼容 ≠ 任意硬件兼容**：ARM64 开发板、ARM PC、手机的引导和外设差异明显。
 
-## 当前工作重点
+## 构建与运行
 
-首先构建独立的、可调试的最小内核：
+基线环境是 Linux x86-64，工具为 GNU Make、Clang/LLD 18 或 19、宿主 C 编译器、Python 3、QEMU x86-64 和普通 OVMF（不启用 Secure Boot）。Ubuntu 24.04 可安装：
 
-- QEMU x86-64 + UEFI 启动，串口日志、异常诊断、内存管理；
-- GOP 显示、键盘输入、PCI 枚举、基础磁盘接口；
-- 用户态、原生系统调用、最小 Shell；
-- 预留 AArch64 HAL 与兼容子系统扩展边界。
+```sh
+sudo apt-get install clang-18 lld-18 make gcc python3 qemu-system-x86 ovmf
+make CLANG=clang-18 LLD_LINK=lld-link-18 all check
+make run
+make smoke
+```
 
-第一阶段不会承诺运行 Windows/Android/HarmonyOS 应用或直接加载通用商用驱动。
+普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请在需要重新编译时加上与上例相同的覆盖参数。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。
+
+- `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；不依赖其他系统内核或 Windows 运行库。
+- `make run` 显示 GOP 控制台，串口也能输入；命令有 `help`、`mem`、`pci`、`ticks`、`fault`（故意触发异常，使该虚拟机内核停机）。
+- `make smoke` 由 QEMU 自动验证冷启动、重启、GOP 屏幕实际像素、内存自测、PS/2 输入、PIT 计数、PCI 枚举和异常日志，保存串口日志和 PPM 截图。
+- `make debug` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。
+- GitHub Actions 构建同一入口并保存 EFI、符号与测试记录。CNB 只接收原有同步流程。
+
+目录：`src/boot/` 为 UEFI 引导，`src/arch/x86_64/` 为平台实现，`src/kernel/` 为通用内核模块与当前控制台，`include/os/` 为内部接口，`scripts/` / `tests/` 为运行与验证。详见[阶段手册](docs/bringup.md)。
 
 ## 文档导航
 
@@ -41,9 +51,9 @@
 - [研发路线图](docs/roadmap.md)：阶段、依赖、里程碑和测试标准。
 - [决策记录](docs/decisions.md)：已确认目标、建议项、未决问题。
 
-## 技术栈（候选，不是已定决定）
+## 当前技术栈
 
-候选为 Rust `no_std` / C 作为内核与服务实现语言，少量 x86-64/AArch64 Assembly 负责底层入口、异常与上下文切换。兼容层可能需要 C/C++ 互操作。最终语言、构建系统、许可证均待决定。
+阶段 0–1 采用 freestanding C17、少量 x86-64 汇编、Clang/LLD 与 GNU Make。语言、链接格式与同地址空间布局只作为现阶段默认实现，不承诺长期内核形态或对外 ABI。Rust、驱动隔离、发行许可证等长期取舍见[决策记录](docs/decisions.md)。
 
 ## 许可证与合规
 
