@@ -33,5 +33,6 @@ jobs:
             build/kernel.pdb
             build/qemu-*.log
             build/meridian-bios.img
+            build/virtio-test.img
             build/qemu-*screen.ppm
           if-no-files-found: ignore
