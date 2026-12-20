@@ -29,9 +29,7 @@
   不要只写成字符控制台。
 - 第三方驱动默认不可信；兼容层设计必须考虑崩溃隔离与权限边界。
 - 不引入来源不明的代码；引用外部实现思路时在代码或文档中注明出处与许可证。
-- CDN 引用一律使用 `cdn.jsdmirror.com` 镜像
-  （支持 cnb.cool、GitHub、GitHub Raw、unpkg、Google Hosted Libraries、
-  JsDelivr、BootCDN、cdnjs.snrat.com、StaticFile），不要换回原域名。
+
 
 ## 文档守则
 
