@@ -1,0 +1,90 @@
+#ifndef OS_UEFI_H
+#define OS_UEFI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+// Minimal original declarations for the 64-bit ABI in UEFI 2.11 §§4, 7, 9
+// and 12. Only the prefixes accessed by this loader are described. Unused
+// service slots keep their ABI positions; do not pack the structures.
+typedef uint64_t efi_status;
+#define EFI_ERROR(n) ((UINT64_C(1) << 63) | (n))
+#define EFI_LOAD_ERROR EFI_ERROR(1)
+#define EFI_INVALID_PARAMETER EFI_ERROR(2)
+#define EFI_UNSUPPORTED EFI_ERROR(3)
+
+struct efi_guid {
+    uint32_t a;
+    uint16_t b, c;
+    uint8_t d[8];
+};
+
+struct efi_table_header {
+    uint64_t signature;
+    uint32_t revision, size, crc32, reserved;
+};
+
+struct efi_boot_services {
+    struct efi_table_header header;
+    void *tpl_and_pages[4];
+    efi_status (*get_memory_map)(size_t *size, void *map, size_t *key,
+                                 size_t *descriptor_size, uint32_t *version);
+    void *pool_events_and_protocols[11];
+    efi_status (*handle_protocol)(void *handle, const struct efi_guid *guid, void **result);
+    void *other_protocol_and_image_services[9];
+    efi_status (*exit_boot_services)(void *image, size_t key);
+    void *misc_and_driver_services[10];
+    efi_status (*locate_protocol)(const struct efi_guid *guid, void *registration, void **result);
+};
+
+struct efi_system_table {
+    struct efi_table_header header;
+    void *vendor;
+    uint32_t firmware_revision;
+    void *console_handles_and_protocols[6];
+    void *runtime_services;
+    struct efi_boot_services *boot_services;
+};
+
+struct efi_loaded_image {
+    uint32_t revision;
+    void *parent, *system_table, *device, *file_path, *reserved;
+    uint32_t load_options_size;
+    void *load_options;
+    void *base;
+    uint64_t size;
+};
+
+struct efi_mode_info {
+    uint32_t version, width, height, pixel_format;
+    uint32_t pixel_masks[4];
+    uint32_t pixels_per_scanline;
+};
+
+struct efi_mode {
+    uint32_t max_mode, current_mode;
+    struct efi_mode_info *info;
+    size_t info_size;
+    uint64_t framebuffer_base;
+    size_t framebuffer_size;
+};
+
+struct efi_gop {
+    void *query_mode, *set_mode, *blt;
+    struct efi_mode *mode;
+};
+
+_Static_assert(sizeof(size_t) == 8, "64-bit UEFI required");
+_Static_assert(offsetof(struct efi_system_table, boot_services) == 96, "BootServices");
+_Static_assert(offsetof(struct efi_boot_services, get_memory_map) == 56, "GetMemoryMap");
+_Static_assert(offsetof(struct efi_boot_services, handle_protocol) == 152, "HandleProtocol");
+_Static_assert(offsetof(struct efi_boot_services, exit_boot_services) == 232, "ExitBootServices");
+_Static_assert(offsetof(struct efi_boot_services, locate_protocol) == 320, "LocateProtocol");
+_Static_assert(offsetof(struct efi_loaded_image, base) == 64, "ImageBase");
+_Static_assert(offsetof(struct efi_gop, mode) == 24, "Mode");
+_Static_assert(offsetof(struct efi_mode, framebuffer_base) == 24, "FrameBufferBase");
+_Static_assert(offsetof(struct efi_mode_info, pixels_per_scanline) == 32, "PixelsPerScanLine");
+
+efi_status efi_main(void *image, struct efi_system_table *table);
+
+#endif
