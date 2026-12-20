@@ -1,14 +1,13 @@
 #include <os/arch.h>
-#include <os/log.h>
+#include <os/serial.h>
 
 const struct os_serial os_boot_serial = {.base = 0x3f8, .baud = 115200}; // COM1
-static uint16_t port;
+static uint16_t port, debug_port;
 
-void os_serial_init(const struct os_serial *serial) {
-    port = 0;
+static uint16_t setup(const struct os_serial *serial) {
     if (!serial->base || serial->base > UINT16_MAX - 7 || !serial->baud ||
         115200 % serial->baud || 115200 / serial->baud > UINT16_MAX)
-        return;
+        return 0;
     uint16_t base = (uint16_t)serial->base;
     uint16_t divisor = 115200 / serial->baud; // PC UART reference clock.
     os_out8(base + 1, 0);
@@ -18,10 +17,19 @@ void os_serial_init(const struct os_serial *serial) {
     os_out8(base + 3, 3); // 8N1
     os_out8(base + 2, 0xc7);
     os_out8(base + 4, 3);
-    if (os_in8(base + 5) != 0xff) port = base;
+    return os_in8(base + 5) != 0xff ? base : 0;
 }
 
-void os_serial_putchar(char ch) {
+void os_serial_init(const struct os_serial *serial) {
+    port = setup(serial);
+}
+
+void os_serial_debug_init(void) {
+    const struct os_serial com2 = {.base = 0x2f8, .baud = 115200};
+    debug_port = port == com2.base ? 0 : setup(&com2);
+}
+
+static void send(uint16_t port, char ch) {
     if (!port) return;
     for (unsigned i = 0; i < 100000; ++i) {
         if (os_in8(port + 5) & 0x20) {
@@ -29,6 +37,14 @@ void os_serial_putchar(char ch) {
             break;
         }
     }
+}
+
+void os_serial_putchar(char ch) {
+    send(port, ch);
+}
+
+void os_serial_debug_putchar(char ch, bool fatal) {
+    send(!debug_port && fatal ? port : debug_port, ch);
 }
 
 int os_serial_getchar(void) {

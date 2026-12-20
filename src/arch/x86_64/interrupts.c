@@ -137,7 +137,7 @@ static bool keyboard_init(void) {
 
 /* One IRQ producer, one console consumer. Drop newest on overflow. */
 enum { QUEUE_SIZE = 128 };
-static uint8_t queue[QUEUE_SIZE];
+static uint16_t queue[QUEUE_SIZE];
 static unsigned head, tail;
 
 int os_keyboard_pop(void) {
@@ -149,12 +149,21 @@ int os_keyboard_pop(void) {
     return ch;
 }
 
+static void enqueue(uint16_t event) {
+    unsigned pos = __atomic_load_n(&head, __ATOMIC_RELAXED);
+    unsigned next = (pos + 1) % QUEUE_SIZE;
+    if (next != __atomic_load_n(&tail, __ATOMIC_ACQUIRE)) {
+        queue[pos] = event;
+        __atomic_store_n(&head, next, __ATOMIC_RELEASE);
+    }
+}
+
 static void keyboard_byte(uint8_t code) {
     static const char normal[] =
         "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'\x60\0\\zxcvbnm,./\0*\0 ";
     static const char shifted[] =
         "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"\x7e\0|ZXCVBNM<>?\0*\0 ";
-    static unsigned shift, pause_skip;
+    static unsigned shift, ctrl, alt, pause_skip;
     static bool extended;
 
     if (pause_skip) {
@@ -165,29 +174,35 @@ static void keyboard_byte(uint8_t code) {
         pause_skip = 5;
         return;
     }
-    if (extended) {
-        extended = false;
-        if (code != 0x1c) /* keypad Enter */
-            return;
-    } else if (code == 0xe0) {
+    if (code == 0xe0) {
         extended = true;
         return;
     }
+    bool right = extended;
+    extended = false;
     uint8_t key = code & 0x7f;
+    if (key == 0x1d || key == 0x38) {
+        unsigned *modifier = key == 0x1d ? &ctrl : &alt;
+        unsigned bit = right ? 2u : 1u;
+        *modifier = code & 0x80 ? *modifier & ~bit : *modifier | bit;
+        return;
+    }
+    if (right && key != 0x1c) return; /* keypad Enter only */
     if (key == 0x2a || key == 0x36) {
         unsigned bit = key == 0x2a ? 1u : 2u;
         shift = code & 0x80 ? shift & ~bit : shift | bit;
         return;
     }
-    if (code >= sizeof normal - 1) /* includes all break codes */
+    if (alt && (code == 0x3b || code == 0x3c)) {
+        enqueue(code == 0x3b ? OS_KEY_ALT_F1 : OS_KEY_ALT_F2);
         return;
-    uint8_t ch = (uint8_t)(shift ? shifted[code] : normal[code]);
-    unsigned pos = __atomic_load_n(&head, __ATOMIC_RELAXED);
-    unsigned next = (pos + 1) % QUEUE_SIZE;
-    if (ch && next != __atomic_load_n(&tail, __ATOMIC_ACQUIRE)) {
-        queue[pos] = ch;
-        __atomic_store_n(&head, next, __ATOMIC_RELEASE);
     }
+    if (code >= sizeof normal - 1) return; /* includes all break codes */
+    uint8_t ch = (uint8_t)(shift ? shifted[code] : normal[code]);
+    if (!ch) return;
+    if (ctrl && ((ch >= 'a' && ch <= 'z') || (ch >= '@' && ch <= '_') || ch == ' '))
+        ch &= 0x1f;
+    enqueue(ch);
 }
 
 struct interrupt_frame {
@@ -197,6 +212,7 @@ struct interrupt_frame {
 static _Noreturn void exception(const struct interrupt_frame *frame) {
     uint64_t cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    os_log_emergency();
     os_log("\nEXCEPTION vector=");
     os_log_hex(frame->vector);
     os_log(" error=");
@@ -246,8 +262,12 @@ void os_interrupt_dispatch(const struct interrupt_frame *frame) {
     os_out8(PIC_MASTER, PIC_EOI);
 }
 
-void os_interrupts_init(void) {
+void os_interrupts_disable(void) {
     __asm__ volatile("cli" ::: "memory");
+}
+
+void os_interrupts_init(void) {
+    os_interrupts_disable();
     pic_init();
     pit_init();
     bool keyboard = keyboard_init();

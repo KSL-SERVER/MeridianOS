@@ -1,0 +1,162 @@
+#include <os/text.h>
+
+// Original 5x7 diagnostic alphabet, shared by kernel logging and TTYs.
+static const uint8_t letters[26][7] = {
+    {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14},
+    {30,17,17,17,17,17,30}, {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16},
+    {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17}, {14,4,4,4,4,4,14},
+    {7,2,2,2,18,18,12}, {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
+    {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17}, {14,17,17,17,17,17,14},
+    {30,17,17,30,16,16,16}, {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17},
+    {15,16,16,14,1,1,30}, {31,4,4,4,4,4,4}, {17,17,17,17,17,17,14},
+    {17,17,17,17,17,10,4}, {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
+    {17,17,10,4,4,4,4}, {31,1,2,4,8,16,31},
+};
+static const uint8_t lower[26][7] = {
+    {0,0,14,1,15,17,15}, {16,16,30,17,17,17,30}, {0,0,14,17,16,17,14},
+    {1,1,15,17,17,17,15}, {0,0,14,17,31,16,14}, {6,9,8,28,8,8,8},
+    {0,15,17,17,15,1,14}, {16,16,30,17,17,17,17}, {4,0,12,4,4,4,14},
+    {2,0,6,2,2,18,12}, {16,16,18,20,24,20,18}, {12,4,4,4,4,4,14},
+    {0,0,26,21,21,21,21}, {0,0,30,17,17,17,17}, {0,0,14,17,17,17,14},
+    {0,30,17,17,30,16,16}, {0,15,17,17,15,1,1}, {0,0,22,25,16,16,16},
+    {0,0,15,16,14,1,30}, {8,8,30,8,8,9,6}, {0,0,17,17,17,17,15},
+    {0,0,17,17,17,10,4}, {0,0,17,17,21,21,10}, {0,0,17,10,4,10,17},
+    {0,17,17,17,15,1,14}, {0,0,31,2,4,8,31},
+};
+static const uint8_t digits[10][7] = {
+    {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31},
+    {30,1,1,14,1,1,30}, {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30},
+    {14,16,16,30,17,17,14}, {31,1,2,4,8,8,8}, {14,17,17,14,17,17,14},
+    {14,17,17,15,1,1,14},
+};
+static const uint8_t punctuation[][8] = {
+    {'.',0,0,0,0,0,4,4}, {':',0,4,4,0,4,4,0}, {'-',0,0,0,31,0,0,0},
+    {'>',16,8,4,2,4,8,16}, {'=',0,0,31,0,31,0,0}, {'/',1,1,2,4,8,16,16},
+    {'[',14,8,8,8,8,8,14}, {']',14,2,2,2,2,2,14}, {'?',14,17,1,2,4,0,4},
+    {'(',2,4,8,8,8,4,2}, {')',8,4,2,2,2,4,8}, {'_',0,0,0,0,0,0,31},
+    {'+',0,4,4,31,4,4,0}, {'!',4,4,4,4,4,0,4},
+    {'^',4,10,17,0,0,0,0}, {'|',4,4,4,4,4,4,4}, {',',0,0,0,0,0,4,8},
+    {'<',1,2,4,8,4,2,1}, {';',0,4,4,0,4,4,8}, {'~',0,0,8,21,2,0,0},
+    {'%',24,25,2,4,8,19,3}, {'@',14,17,23,21,23,16,14}, {'*',0,21,14,31,14,21,0},
+    {'#',10,10,31,10,31,10,10}, {'$',4,15,20,14,5,30,4}, {'&',12,18,20,8,21,18,13},
+    {'{',3,4,4,8,4,4,3}, {'}',24,4,4,2,4,4,24}, {'\\',16,8,8,4,2,2,1},
+    {'\'',4,4,8,0,0,0,0}, {'"',10,10,10,0,0,0,0}, {'\x60',8,4,0,0,0,0,0},
+};
+
+enum { CW = 6, CH = 10, PAD = 8 };
+static const uint32_t bg = 0x101b29, ink = 0xe0edff, accent = 0x63dfd1;
+
+static const uint8_t *glyph(char ch) {
+    if ('a' <= ch && ch <= 'z') return lower[ch - 'a'];
+    if ('A' <= ch && ch <= 'Z') return letters[ch - 'A'];
+    if ('0' <= ch && ch <= '9') return digits[ch - '0'];
+    for (unsigned i = 0; i < sizeof punctuation / sizeof *punctuation; ++i) {
+        if (punctuation[i][0] == ch) return &punctuation[i][1];
+    }
+    return 0;
+}
+
+static unsigned slot(const struct os_text *text, unsigned row) {
+    return (text->origin + row) % text->rows;
+}
+
+static void draw(const struct os_text *text, unsigned x, unsigned y, char ch) {
+    unsigned k = text->scale;
+    unsigned sx = PAD + x * CW * k, sy = PAD + y * CH * k;
+    os_surface_fill(&text->surface, sx, sy, CW * k, CH * k, bg);
+    const uint8_t *g = glyph(ch);
+    if (!g) return;
+    for (unsigned j = 0; j < 7; ++j) {
+        for (unsigned i = 0; i < 5; ++i) {
+            if (g[j] & (16u >> i))
+                os_surface_fill(&text->surface, sx + i * k, sy + (j + 1) * k, k, k, ink);
+        }
+    }
+}
+
+static void cursor(const struct os_text *text, bool on) {
+    if (!text->cursor || !text->visible) return;
+    unsigned x = text->col == text->cols ? text->cols - 1 : text->col;
+    unsigned k = text->scale;
+    os_surface_fill(&text->surface, PAD + x * CW * k, PAD + ((text->row + 1) * CH - 1) * k,
+                    5 * k, k, on ? accent : bg);
+}
+
+bool os_text_init(struct os_text *text, const struct os_framebuffer *fb, bool show_cursor) {
+    *text = (struct os_text){0};
+    if (!fb || !os_surface_init(&text->surface, fb) ||
+        fb->width < 2 * PAD + CW || fb->height < 2 * PAD + CH) return false;
+    unsigned k = fb->width >= 2 * PAD + 80 * CW * 2 &&
+                 fb->height >= 2 * PAD + 25 * CH * 2 ? 2 : 1;
+    text->scale = k;
+    text->cols = (fb->width - 2 * PAD) / (CW * k);
+    text->rows = (fb->height - 2 * PAD) / (CH * k);
+    if (text->cols > OS_TEXT_COLS) text->cols = OS_TEXT_COLS;
+    if (text->rows > OS_TEXT_ROWS) text->rows = OS_TEXT_ROWS;
+    text->cursor = show_cursor;
+    return true;
+}
+
+void os_text_show(struct os_text *text) {
+    if (!text->rows) return;
+    text->visible = true;
+    os_surface_fill(&text->surface, 0, 0, text->surface.width, text->surface.height, bg);
+    for (unsigned y = 0; y < text->rows; ++y) {
+        const char *line = text->lines[slot(text, y)].cells;
+        for (unsigned x = 0; x < text->cols; ++x)
+            if (line[x] > ' ') draw(text, x, y, line[x]);
+    }
+    cursor(text, true);
+}
+
+void os_text_hide(struct os_text *text) {
+    text->visible = false;
+}
+
+static void next_line(struct os_text *text, bool wrapped) {
+    text->col = 0;
+    bool scroll = text->row + 1 == text->rows;
+    if (scroll) text->origin = (text->origin + 1) % text->rows;
+    else ++text->row;
+    unsigned i = slot(text, text->row);
+    text->lines[i].continued = wrapped;
+    for (unsigned x = 0; x < text->cols; ++x) text->lines[i].cells[x] = 0;
+    if (!text->visible) return;
+    if (scroll) os_text_show(text);
+    else os_surface_fill(&text->surface, PAD, PAD + text->row * CH * text->scale,
+                         text->cols * CW * text->scale, CH * text->scale, bg);
+}
+
+void os_text_put(struct os_text *text, char ch) {
+    if (!text->rows) return; /* Early boot may only have serial output. */
+    cursor(text, false);
+    if (ch == '\n') {
+        next_line(text, false);
+    } else if (ch == '\r') {
+        text->col = 0;
+    } else if (ch == '\b') {
+        /* Only a soft wrap belongs to this logical line. */
+        if (!text->col && text->row && text->lines[slot(text, text->row)].continued) {
+            --text->row;
+            text->col = text->cols;
+        }
+        if (text->col) --text->col;
+    } else if (ch >= ' ' && ch <= '~') {
+        if (text->col == text->cols) next_line(text, true);
+        text->lines[slot(text, text->row)].cells[text->col] = ch;
+        if (text->visible) draw(text, text->col, text->row, ch);
+        ++text->col;
+    }
+    cursor(text, true);
+}
+
+void os_text_replay_line(const struct os_text *text, void (*emit)(char ch)) {
+    if (!text->rows) return;
+    unsigned first = text->row;
+    while (first && text->lines[slot(text, first)].continued) --first;
+    for (unsigned y = first; y <= text->row; ++y) {
+        const char *line = text->lines[slot(text, y)].cells;
+        unsigned width = y == text->row ? text->col : text->cols;
+        for (unsigned x = 0; x < width; ++x) emit(line[x] ? line[x] : ' ');
+    }
+}
