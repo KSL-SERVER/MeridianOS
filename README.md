@@ -1,6 +1,6 @@
 # Meridian OS — 自主内核与多生态兼容操作系统
 
-> **项目状态：阶段 0 工程骨架与阶段 1 x86-64 最小内核已完成。** 尚无完整桌面、用户态、生产存储栈、第三方驱动或应用兼容。阶段 2 先实现 TTY 子系统，阶段 3 实现可交互 GUI。
+> **项目状态：阶段 0–2 已完成。** x86-64 已有最小内核、TTY、双虚拟控制台和独立 Shell。下一里程碑为阶段 3 可交互 GUI、用户态和存储；目前没有用户态进程、完整桌面、生产存储栈或第三方驱动与应用兼容。
 
 ## 愿景
 
@@ -38,9 +38,9 @@ make smoke     # 两条启动链
 普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请在需要重新编译时加上与上例相同的覆盖参数。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。 启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式，分别写入 `build/qemu-launch.log` 与 `build/qemu-bios-launch.log`。
 
 - `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；`build/meridian-bios.img` 是含 MBR、二阶段引导器和同一个 PE 内核的 Legacy BIOS 裸磁盘镜像。两者均不依赖其他系统内核或 Windows 运行库。
-- UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一控制台，串口也能输入。命令有 `help`、`mem`、`pci`、`ticks`、`threads`（线程状态）、`sched`（交替运行和回收演示）、`disk`（测试盘写读比对并恢复原内容）和 `fault`（故意触发异常，使该虚拟机内核停机）。
+- UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。命令有 `help`、`mem`、`pci`、`ticks`、`threads`（线程状态）、`sched`（交替运行和回收演示）、`disk`（测试盘写读比对并恢复原内容）、`tty`、`echo off/on`、`raw` 和 `fault`（故意触发异常，使该虚拟机内核停机）。
 - 构建生成 `build/virtio-test.img`；每次运行只挂载其临时副本，不挂载宿主磁盘。
-- `make smoke` 由 QEMU 自动验证冷启动、重启、GOP/VBE 屏幕实际像素、内存自测、PS/2 输入、PIT 计数、PCI 枚举、线程交替运行与回收、virtio-blk 读写和异常日志，保存串口日志和 PPM 截图。可以用 `make smoke-uefi` 或 `make smoke-bios` 单独验证。
+- `make smoke` 由 QEMU 自动验证冷启动、重启、GOP/VBE 屏幕实际像素、内存自测、双 TTY 切换、PS/2 与串口输入、行编辑与模式切换、PIT 计数、PCI 枚举、线程交替运行与回收、virtio-blk 读写和异常日志，分固件保存交互/诊断串口日志和实际 PPM 截图。可以用 `make smoke-uefi` 或 `make smoke-bios` 单独验证。
 - `make debug` / `make debug-bios` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。
 - GitHub Actions 构建同一入口并保存 EFI、BIOS 镜像、符号与两条启动链的测试记录。CNB 只接收原有同步流程。
 
@@ -56,7 +56,7 @@ make smoke     # 两条启动链
 
 ## 当前技术栈
 
-阶段 0–1 采用 freestanding C17、少量 x86-64 汇编、Clang/LLD 与 GNU Make。语言、链接格式与同地址空间布局只作为现阶段默认实现，不承诺长期内核形态或对外 ABI。Rust、驱动隔离等长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，许可证为 Apache-2.0。
+阶段 0–2 采用 freestanding C17、少量 x86-64 汇编、Clang/LLD 与 GNU Make。语言、链接格式与同地址空间布局只作为现阶段默认实现，不承诺长期内核形态或对外 ABI。Rust、驱动隔离等长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，许可证为 Apache-2.0。
 
 ## 许可证与合规
 
