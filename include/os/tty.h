@@ -1,0 +1,66 @@
+#ifndef OS_TTY_H
+#define OS_TTY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Borrowed handles: open does not allocate, reset input or own the device.
+ * V1 is internal to the kernel; pointers must not cross a user ABI boundary. */
+#define OS_CHARDEV_VERSION 1u
+struct os_chardev_ops {
+    uint32_t version, size;
+    int (*read)(void *device, void *dst, size_t capacity);
+    int (*write)(void *device, const void *src, size_t size);
+};
+struct os_chardev {
+    const struct os_chardev_ops *ops;
+    void *device;
+};
+
+enum { OS_CHARDEV_INVALID = -1, OS_TTY_INTR = -2, OS_TTY_OVERFLOW = -3 };
+/* Byte count, zero if empty/zero length, or a negative error/event. */
+int os_chardev_read(const struct os_chardev *dev, void *dst, size_t capacity);
+int os_chardev_write(const struct os_chardev *dev, const void *src, size_t size);
+
+#define OS_TERMIOS_VERSION 1u
+enum {
+    OS_TTY_ICANON = 1u << 0, /* edit and deliver one newline-terminated record */
+    OS_TTY_ECHO   = 1u << 1, /* local echo, including visible erasure */
+    OS_TTY_ISIG   = 1u << 2, /* deliver OS_TTY_INTR, not a userspace signal */
+    OS_TTY_ICRNL  = 1u << 3, /* map incoming CR to LF */
+};
+struct os_termios {
+    uint32_t version, size, flags; /* flags = 0 selects byte-transparent raw mode */
+    uint8_t erase, erase2, kill, intr;
+};
+
+/* V1 getters fill one complete os_termios. Set rejects incompatible records
+ * and changes while input is pending: no implicit flush or reinterpretation. */
+bool os_tty_getattr(const struct os_chardev *dev, struct os_termios *out);
+bool os_tty_setattr(const struct os_chardev *dev, const struct os_termios *attrs);
+
+#define OS_TTY_LINE_MAX 128u /* including LF; no NUL appended */
+#define OS_TTY_QUEUE_MAX 256u
+typedef void (*os_tty_emit)(void *context, char ch);
+/* Private state in caller-owned lifetime storage. Each instance has its own
+ * settings, unfinished line and FIFO. Serialize in the input pump, not IRQs;
+ * the output callback is synchronous and must not reenter this TTY. */
+struct os_tty {
+    os_tty_emit emit;
+    void *context;
+    struct os_termios attrs;
+    uint8_t edit[OS_TTY_LINE_MAX - 1];
+    unsigned used;
+    bool overflow;
+    int16_t ready[OS_TTY_QUEUE_MAX]; /* octets or ordered negative events */
+    unsigned head, count;
+};
+
+bool os_tty_init(struct os_tty *tty, os_tty_emit emit, void *context);
+bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
+/* false = backpressure, drain before retrying this byte. An overlong line
+ * is rejected as a whole on Enter (OS_TTY_OVERFLOW); ^U or ^C cancels it. */
+bool os_tty_receive(struct os_tty *tty, uint8_t byte);
+
+#endif
