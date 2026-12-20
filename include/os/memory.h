@@ -1,0 +1,34 @@
+#ifndef OS_MEMORY_H
+#define OS_MEMORY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct os_boot_info;
+
+#define OS_PAGE_SIZE 4096u
+#define OS_ALLOC_MAX 4064u
+
+/* Early single-CPU interface. Not callable from interrupt handlers.
+ * Initialize once, after ExitBootServices, before enabling interrupts. */
+bool os_memory_init(const struct os_boot_info *boot);
+bool os_paging_init(const struct os_boot_info *boot);
+uint64_t os_page_root(void);
+bool os_memory_test(void);
+
+uint64_t os_pages_total(void);
+uint64_t os_pages_free(void);
+uint64_t os_page_alloc(void); /* Identity-mapped physical address, or 0. */
+bool os_page_free(uint64_t address);
+
+/* Small, 16-byte-aligned objects only. Neither allocator clears payloads. */
+void *os_alloc(size_t size);
+bool os_free(void *ptr);
+
+/* HAL only: the page table allocator pins frames for the kernel's lifetime.
+ * To walk managed RAM, start at zero and continue from each exclusive end. */
+uint64_t os_page_table_alloc(void);
+bool os_next_ram_range(uint64_t *start, uint64_t *end);
+
+#endif
