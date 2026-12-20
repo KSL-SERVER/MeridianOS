@@ -29,7 +29,11 @@ jobs:
         env:
           GIT_PASSWORD: ${{ secrets.GIT_PASSWORD }}
         run: |
-          git fetch --no-tags "https://cnb:${GIT_PASSWORD}@cnb.cool/SDCOM/OS.git" main
+          if ! git fetch --no-tags "https://cnb:${GIT_PASSWORD}@cnb.cool/SDCOM/OS.git" main; then
+            echo "CNB 仓库为空或无 main 分支，首次同步。"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           TARGET=$(git rev-parse FETCH_HEAD)
           LOCAL=$(git rev-parse HEAD)
           echo "CNB HEAD:    $TARGET"
