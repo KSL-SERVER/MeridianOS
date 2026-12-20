@@ -46,7 +46,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
 ## 构建与测试工具
 
-主仓保留 Makefile 与 CI 入口。构建脚本和测试只在公开的 [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive) 维护：
+主仓保留 Makefile 与 CI 入口。构建脚本和测试只在公开的 [GitHub 存档仓](https://github.com/SDCOM-0415/MeridianOS-archive) 维护：
 
 | 存档仓路径 | 主仓入口与用途 |
 | --- | --- |
@@ -56,13 +56,13 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 | `tests/` | `make check`：与当前内核一起编译的宿主 C 测试和 Python 单测 |
 | `stress/` | 阶段关闭时单独取用，不随日常构建运行 |
 
-从主仓根目录运行。首次使用需安装 curl 7.66 或更新版本和系统 CA 证书，并能访问 CNB 的 HTTPS raw 端点：
+从主仓根目录运行。首次使用需安装 curl 7.66 或更新版本和系统 CA 证书，并能访问 GitHub 的 HTTPS raw 端点：
 
 ```text
-https://cnb.cool/sdcom-ai/MeridianOS-archive/-/git/raw/<TOOLS_COMMIT>/<路径>
+https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive/<TOOLS_COMMIT>/<路径>
 ```
 
-Make 用完整 `TOOLS_COMMIT` 拼接地址，只下载 Makefile 的 `TOOLS_SHA256` 中列出的文件。用 GNU coreutils 的 `sha256sum` 逐文件校验，通过后才放入 `$(BUILD)/meridian-tools/$(TOOLS_COMMIT)/`。CI 使用同一流程。下载不需要 Git 或登录，不触及镜像、日志或 LFS 截图。需要使用同一路径结构的 HTTPS 镜像时，可覆盖 `TOOLS_URL` 前缀；提交 SHA 和文件校验不变。
+Make 用完整 `TOOLS_COMMIT` 拼接地址，只下载 Makefile 的 `TOOLS_SHA256` 中列出的文件。当前存档仓快照未打标签，`TOOLS_REF` 仅显示快照名，不参与下载。用 GNU coreutils 的 `sha256sum` 逐文件校验，通过后才放入 `$(BUILD)/meridian-tools/$(TOOLS_COMMIT)/`。CI 使用同一流程。下载不需要 Git 或登录，不触及镜像、日志或截图。需要使用同一路径结构的 HTTPS 镜像时，可覆盖 `TOOLS_URL` 前缀；提交 SHA 和文件校验不变。
 
 有网络时先运行 `make tools` 预取，用 `make -s tools-dir` 查看缓存路径；离线时保留同版本的完整缓存（或复制已预取的完整缓存到同一路径），即可重新验证并构建：
 
@@ -93,13 +93,13 @@ make smoke
 
   ```sh
   set -e
-  stress_commit=12afb4ca5ac68d5912977e1fb0fa286fe9b815a6
+  stress_commit=1e0f8af18dbf9bf11da62aa5f7c1f7ce18d38eda
   stress_sha256=39ac067739e28a64dcc955fcd78e741cac1385ac1e1f98570baf9483eb9f3aa0
   stress_dir=$(mktemp -d)
   trap 'rm -rf -- "$stress_dir"' EXIT
   stress_script="$stress_dir/tty_stress.py"
   curl --disable --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
-    "https://cnb.cool/sdcom-ai/MeridianOS-archive/-/git/raw/$stress_commit/stress/tty_stress.py" \
+    "https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive/$stress_commit/stress/tty_stress.py" \
     --output "$stress_script"
   printf '%s  %s\n' "$stress_sha256" "$stress_script" | sha256sum -c -
   make -j4 all check
@@ -109,8 +109,8 @@ make smoke
   ```
 
   压力测试轮流恢复两个 TTY 的未提交输入，验证超长行拒绝、取消、原始字节、线程回收、页计数与受控测试盘 I/O。保留 Python 断言；结果写入 `build/tty-stress-*`。
-  如需原样复现迁移前的阶段 2 验收（主仓 `803b03e`），该版本尚无 `tools-dir` 目标，按当时存档仓 `12afb4c` 的 `stress/README.md` 运行。
+  如需原样复现阶段 2 验收，请检出主仓 `803b03ef68b6c8038f16c345fc2472c59e22846b`。该版本尚无 `tools-dir` 目标，运行上面的两条压力命令时将 `PYTHONPATH` 改为 `"$PWD/scripts"`，使用该主仓提交随附的工具。
 - 阶段 3 图形验收不能用帧缓冲日志代替交互：必须看到至少两个可操作窗口，实际验证焦点切换、
   遮挡/重绘及至少一项窗口内交互，保留实际交互截图（含切换前后画面）。
 
-验收镜像、串口日志与截图只提交至存档仓 `stage<阶段号>/<主仓完整提交 SHA>/`。截图和构建产物（EFI、IMG、ISO、PDB、MAP、BIN 等）使用 Git LFS，提交前用 `git lfs ls-files` 核对。不要把整个构建目录、工具缓存或凭据上传；主仓只记录复现方式、提交 SHA 与结果摘要。
+验收镜像、串口日志与截图只提交至存档仓 `stage<阶段号>/<主仓完整提交 SHA>/`，直接用普通 Git 对象保存。不要把整个构建目录、工具缓存或凭据上传；主仓只记录复现方式、提交 SHA 与结果摘要。

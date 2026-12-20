@@ -50,7 +50,7 @@
 
 | 日期 | 编号 | 状态 | 决定 | 理由 | 影响文档 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-20 | D-015 | 已确认 | 构建脚本、单测、压力脚本与验收证据由 CNB `sdcom-ai/MeridianOS-archive` 单独维护；本地与 CI 按主仓锁定的完整提交 SHA 走 CNB raw HTTPS，并逐文件校验 SHA-256 | 不克隆存档仓，不下载无关证据；不在主仓保存工具副本与验收产物，同时确保干净检出可重建。不改变 GitHub 到 CNB 镜像的同步方向 | AGENTS、README、roadmap、bringup |
+| 2026-12-20 | D-015 | 已确认 | 构建脚本、单测、压力脚本与验收证据在 GitHub `SDCOM-0415/MeridianOS-archive` 以普通 Git 对象单独维护；本地与 CI 按主仓锁定的完整提交 SHA 走 GitHub raw HTTPS，并逐文件校验 SHA-256 | 不克隆存档仓，不下载无关证据；不在主仓保存工具副本与验收产物，同时确保干净检出可重建。不改变 GitHub 到 CNB 镜像的同步方向 | AGENTS、README、roadmap、bringup |
 
 ## F. 决策变更格式
 
