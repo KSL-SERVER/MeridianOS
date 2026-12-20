@@ -21,18 +21,31 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   空页不映射，扫描输出按设备内存访问。小堆单对象最多 4064 字节。
 - 中断：自有 GDT/IDT，含 double fault 专用栈；传统 8259 PIC、约 100 Hz PIT、
   PS/2 第一套扫描码与有限 US ASCII。串口为 COM1 / 115200 8N1。
-- PCI：传统配置机制，仅段 0 的枚举与 ID/类别读取；不修改设备配置、不执行 DMA。
-  块设备演示后续优先在 QEMU 上选 virtio-blk；当前无内核磁盘读取功能。
-- 当前没有线程调度、用户态、SMP、APIC、USB 输入、运行时固件服务或 Secure Boot。
+- 调度：单核协作式轮转。线程在显式让出、等待或退出时切换；PIT 负责推进等待，不强制打断正在运行的线程。
+  阶段 1 的内核只有受控、短小任务；协作切换让中断路径只处理中断，不在任意临界区切栈，降低早期出错风险。
+  空闲线程等待中断，已退出线程的固定栈槽由另一个线程 join 后回收、可重用。没有用户态调度、抢占或 SMP。
+- PCI：枚举仅段 0。受控块设备使用 QEMU 的 legacy virtio-blk PCI 接口、分离式队列和轮询完成，
+  不支持现代 virtio PCI、通用磁盘、文件系统或生产 DMA 隔离。实现参考
+  [OASIS Virtio 1.2 规范](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)的传统 PCI 接口、
+  分离式队列和块设备章节；没有复制外部驱动源码。
+- 当前没有用户态、SMP、APIC、USB 输入、运行时固件服务或 Secure Boot。
   早期 PE 映像保留整体映射，不能当作生产级内存防护。实机和 ARM64 尚未验证。
+
+## 从控制台验证
+
+- `threads` 列出线程与状态；`sched` 启动两个真实内核线程，检查它们交替运行及退出回收。
+- `disk` 只对经标记和容量校验的 2 MiB 测试镜像执行往返操作。首先读 LBA 1 确认测试标记，
+  只在 LBA 2 写入、读回比对，再恢复并再次比对原内容；不写入启动盘。失败会报告，不宣称完成。
+- 构建生成 `build/virtio-test.img`，QEMU 每次只挂载它的独立临时副本。不要把真实磁盘或宿主块设备传给 QEMU，
+  也不要将这里的测试签名当作生产存储安全机制。
 
 ## 可重复的检查
 
 - `make check`：宿主单元测试检查颜色顺序、字节跨度、填充裁剪及不同格式之间的
   表面复制；Python 单测另覆盖 KVM 可用、设备缺失、权限不足与 API 不可用。
 - `make smoke`：分别用 OVMF 和 SeaBIOS 冷启动；独立入口为 `make smoke-uefi`、`make smoke-bios`。启动后用 QEMU 实际 VGA 截屏确认控制台像素；用 QMP 注入
-  键盘事件执行 `mem`、`pci` 和两次 `ticks`；重启到第二次启动，再用 `fault` 验证
-  #UD、错误码和指令地址的日志。脚本不使用网络，任何一步未满足断言均返回非零。
+  键盘事件执行 `mem`、`pci`、`threads`、`sched`、`disk` 和两次 `ticks`；要求交替运行、空闲唤醒、回收和磁盘往返验证结果，并通过 QMP 检查实际扇区 I/O、退出后逐字节比对副本。
+  重启到第二次启动，再用 `fault` 验证 #UD、错误码和指令地址的日志。脚本不使用网络，任何一步未满足断言均返回非零。
 - 启动时探测当前用户能否以读写方式打开 `/dev/kvm` 并创建空虚拟机；探测失败用 TCG。
   `make smoke` 用 QMP 确认实际加速方式，见 `build/qemu-launch.log` 和 `build/qemu-bios-launch.log`。屏幕与串口输出按相同前缀区分。Codespaces 有
   设备但当前账号没有权限时也可以直接跑，不需要为了测试修改宿主权限。
