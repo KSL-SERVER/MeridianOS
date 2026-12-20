@@ -11,7 +11,7 @@ struct os_boot_info;
 #define OS_ALLOC_MAX 4064u
 
 /* Early single-CPU interface. Not callable from interrupt handlers.
- * Initialize once, after ExitBootServices, before enabling interrupts. */
+ * Initialize once, after boot handoff, before enabling interrupts. */
 bool os_memory_init(const struct os_boot_info *boot);
 bool os_paging_init(const struct os_boot_info *boot);
 uint64_t os_page_root(void);

@@ -13,6 +13,15 @@ typedef uint64_t efi_status;
 #define EFI_INVALID_PARAMETER EFI_ERROR(2)
 #define EFI_UNSUPPORTED EFI_ERROR(3)
 
+// Version 1 prefix. The actual descriptor stride may include padding.
+#define EFI_CONVENTIONAL_MEMORY 7u
+#define EFI_MEMORY_RUNTIME (UINT64_C(1) << 63)
+struct efi_memory_descriptor {
+    uint32_t type, reserved;
+    uint64_t physical_start, virtual_start, pages, attributes;
+};
+_Static_assert(sizeof(struct efi_memory_descriptor) == 40, "EFI_MEMORY_DESCRIPTOR");
+
 struct efi_guid {
     uint32_t a;
     uint16_t b, c;

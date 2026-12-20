@@ -19,7 +19,7 @@ static uint64_t *new_table(void) {
 }
 
 // No implicit mapping of holes or other MMIO. The only potentially
-// unaligned interval is a GOP aperture, rounded out to whole pages.
+// unaligned interval is a scanout aperture, rounded out to whole pages.
 static bool identity_map(uint64_t *root, uint64_t start, uint64_t end, uint64_t flags) {
     if (start < OS_PAGE_SIZE || start >= end || end > (UINT64_C(1) << 47))
         return false;
@@ -57,8 +57,8 @@ static uint64_t read_msr(uint32_t id) {
 }
 
 bool os_paging_init(const struct os_boot_info *boot) {
-    // UEFI supplied a flat mapping. Keep the image (including our stack,
-    // GDT/IDT and boot map), allocator frames and GOP, but not page zero.
+    // Both loaders provide a flat mapping. Keep the image (including our stack,
+    // GDT/IDT and boot map), allocator frames and scanout, but not page zero.
     uint64_t cr4;
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     if (cr4 & (LA57 | PCIDE))
@@ -68,7 +68,7 @@ bool os_paging_init(const struct os_boot_info *boot) {
     if (!(features & (1u << 16))) // PAT
         return false;
     uint64_t pat = read_msr(0x277);
-    if ((pat & 255) != 6 || ((pat >> 24) & 255) != 0) // RAM WB, GOP UC
+    if ((pat & 255) != 6 || ((pat >> 24) & 255) != 0) // RAM WB, scanout UC
         return false;
 
     // Use NX on data and devices when firmware already enabled EFER.NXE.

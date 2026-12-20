@@ -3,7 +3,8 @@
 #include <stdint.h>
 #include <os/boot.h>
 
-void os_serial_init(void);
+extern const struct os_serial os_boot_serial;
+void os_serial_init(const struct os_serial *serial);
 int os_serial_getchar(void);
 void os_log_screen_init(const struct os_framebuffer *fb);
 void os_log_char(char ch);

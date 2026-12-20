@@ -19,34 +19,33 @@ struct os_framebuffer {
     enum os_pixel_format format;
 };
 
-// UEFI descriptor v1 prefix. DescriptorSize may include trailing padding.
-#define OS_MEMORY_CONVENTIONAL 7u
-struct os_memory_descriptor {
-    uint32_t type;
-    uint32_t reserved;
-    uint64_t physical_start;
-    uint64_t virtual_start;
-    uint64_t pages;
-    uint64_t attributes;
+enum os_firmware { OS_FIRMWARE_UEFI, OS_FIRMWARE_BIOS };
+
+struct os_serial {
+    uint64_t base; // Address interpretation is platform-specific.
+    uint32_t baud;
 };
 
-// Internal boot handoff, not an exported application ABI. Map storage, the
-// boot_info itself and the kernel stack all live inside the loaded PE image.
-// No firmware-owned protocol pointers survive ExitBootServices.
+// Whole pages only. An overlapping reservation always takes priority.
+enum os_memory_type { OS_MEMORY_RESERVED, OS_MEMORY_AVAILABLE };
+struct os_memory_descriptor {
+    uint64_t physical_start;
+    uint64_t pages;
+    enum os_memory_type type;
+};
+
+// Internal boot handoff, not an exported application ABI. Normalized map,
+// boot info and kernel stack all live inside the loaded image. No pointers
+// into firmware protocols or transient real-mode buffers are retained.
 struct os_boot_info {
+    enum os_firmware firmware;
+    struct os_serial serial;
     struct os_framebuffer framebuffer;
     uint64_t image_base;
     uint64_t image_size;
-    const void *memory_map;
+    const struct os_memory_descriptor *memory_map;
     uint64_t descriptor_count;
-    uint64_t descriptor_size;
 };
-
-static inline const struct os_memory_descriptor *
-os_memory_descriptor_at(const struct os_boot_info *info, uint64_t index) {
-    const uint8_t *base = info->memory_map;
-    return (const struct os_memory_descriptor *)(base + index * info->descriptor_size);
-}
 
 _Noreturn void os_kernel_main(const struct os_boot_info *info);
 

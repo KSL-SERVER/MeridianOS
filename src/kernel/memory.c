@@ -5,7 +5,6 @@
  * Exclude the low 1 MiB, even if firmware reports it as conventional. */
 #define FRAME_COUNT ((UINT64_C(1) << 32) / OS_PAGE_SIZE)
 #define FIRST_FRAME (0x100000u / OS_PAGE_SIZE)
-#define EFI_MEMORY_RUNTIME (UINT64_C(1) << 63)
 
 enum frame_use { RESERVED, FREE, PAGE, TABLE, HEAP };
 static uint8_t frames[FRAME_COUNT];
@@ -28,18 +27,16 @@ static void set_range(uint64_t base, uint64_t length, enum frame_use use) {
 
 bool os_memory_init(const struct os_boot_info *boot) {
     if (total || !boot || !boot->memory_map || !boot->descriptor_count ||
-        boot->descriptor_size < sizeof(struct os_memory_descriptor) ||
         boot->descriptor_count > (UINTPTR_MAX - (uintptr_t)boot->memory_map) /
-                                     boot->descriptor_size ||
+                                     sizeof(*boot->memory_map) ||
         !boot->image_size || boot->image_size > UINT64_MAX - boot->image_base ||
         !boot->framebuffer.size ||
         boot->framebuffer.size > UINT64_MAX - boot->framebuffer.base)
         return false;
 
-    /* Validate before admitting pages. Never reclaim loader, boot-services,
-     * runtime or ACPI memory here, even after ExitBootServices. */
+    /* Reject malformed ranges before admitting any pages. */
     for (uint64_t i = 0; i < boot->descriptor_count; ++i) {
-        const struct os_memory_descriptor *d = os_memory_descriptor_at(boot, i);
+        const struct os_memory_descriptor *d = &boot->memory_map[i];
         if (!d->pages || d->physical_start % OS_PAGE_SIZE ||
             d->pages > (UINT64_MAX - d->physical_start) / OS_PAGE_SIZE)
             return false;
@@ -47,9 +44,8 @@ bool os_memory_init(const struct os_boot_info *boot) {
     /* Reserved descriptors win even on an overlapping firmware map. */
     for (int pass = 0; pass < 2; ++pass) {
         for (uint64_t i = 0; i < boot->descriptor_count; ++i) {
-            const struct os_memory_descriptor *d = os_memory_descriptor_at(boot, i);
-            bool ram = d->type == OS_MEMORY_CONVENTIONAL &&
-                       !(d->attributes & EFI_MEMORY_RUNTIME);
+            const struct os_memory_descriptor *d = &boot->memory_map[i];
+            bool ram = d->type == OS_MEMORY_AVAILABLE;
             if (ram == (pass == 0))
                 set_range(d->physical_start, d->pages * OS_PAGE_SIZE, ram ? FREE : RESERVED);
         }

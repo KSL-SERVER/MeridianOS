@@ -85,15 +85,18 @@ _Noreturn static void console(void) {
 }
 
 _Noreturn void os_kernel_main(const struct os_boot_info *info) {
-    os_serial_init();
+    os_serial_init(&info->serial);
     os_interrupts_prepare();
     os_log_screen_init(&info->framebuffer);
-    os_log("Meridian OS | x86-64\nUEFI: ExitBootServices complete\n");
-    os_log("GOP "); os_log_uint(info->framebuffer.width); os_log("x");
+    const bool bios = info->firmware == OS_FIRMWARE_BIOS;
+    os_log("Meridian OS | x86-64\n");
+    os_log(bios ? "BIOS: long mode handoff complete\n" : "UEFI: ExitBootServices complete\n");
+    os_log(bios ? "VBE " : "GOP "); os_log_uint(info->framebuffer.width); os_log("x");
     os_log_uint(info->framebuffer.height); os_log(" pitch=");
     os_log_uint(info->framebuffer.pitch); os_log("\n");
     os_log("Image base="); os_log_hex(info->image_base); os_log("\n");
-    os_log("UEFI memory map entries="); os_log_uint(info->descriptor_count); os_log("\n");
+    os_log(bios ? "BIOS memory map entries=" : "UEFI memory map entries=");
+    os_log_uint(info->descriptor_count); os_log("\n");
     if (!os_memory_init(info)) os_panic("physical allocator initialization failed");
     if (!os_paging_init(info)) os_panic("page table initialization failed");
     if (!os_memory_test()) os_panic("memory self-test failed");
