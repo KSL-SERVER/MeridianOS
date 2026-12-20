@@ -1,0 +1,262 @@
+#include <os/arch.h>
+#include <os/interrupts.h>
+#include <os/log.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+struct __attribute__((packed)) table_ptr {
+    uint16_t limit;
+    uint64_t address;
+};
+
+struct __attribute__((packed)) task_state {
+    uint32_t reserved0;
+    uint64_t rsp[3], reserved1, ist[7], reserved2;
+    uint16_t reserved3, io_map;
+};
+
+struct __attribute__((packed)) gate {
+    uint16_t offset_low, selector;
+    uint8_t ist, type;
+    uint16_t offset_mid;
+    uint32_t offset_high, reserved;
+};
+
+_Static_assert(sizeof(struct task_state) == 104, "invalid long-mode TSS");
+_Static_assert(sizeof(struct gate) == 16, "invalid IDT gate");
+
+static uint64_t gdt[] = {
+    0, 0x00af9a000000ffffULL, 0x00cf92000000ffffULL, 0, 0
+};
+static struct task_state tss;
+static _Alignas(16) uint8_t fault_stack[16384];
+static _Alignas(16) struct gate idt[256];
+
+extern void os_load_gdt(const struct table_ptr *table);
+extern const uint8_t os_interrupt_vectors[256][16];
+
+void os_interrupts_prepare(void) {
+    __asm__ volatile("cli" ::: "memory");
+    /* IST1 lets #DF report a fault even if the normal stack failed. */
+    tss.ist[0] = (uintptr_t)(fault_stack + sizeof fault_stack);
+    tss.io_map = sizeof tss; /* no I/O bitmap */
+    uintptr_t base = (uintptr_t)&tss;
+    gdt[3] = (sizeof tss - 1) | ((base & 0xffffff) << 16) |
+             (0x89ULL << 40) | ((base & 0xff000000) << 32);
+    gdt[4] = base >> 32;
+
+    for (unsigned i = 0; i < 256; ++i) {
+        uintptr_t handler = (uintptr_t)os_interrupt_vectors[i];
+        idt[i] = (struct gate){
+            .offset_low = (uint16_t)handler, .selector = 0x08,
+            .ist = i == 8 ? 1 : 0, .type = 0x8e,
+            .offset_mid = (uint16_t)(handler >> 16),
+            .offset_high = (uint32_t)(handler >> 32)
+        };
+    }
+    const struct table_ptr gdtr = {sizeof gdt - 1, (uintptr_t)gdt};
+    const struct table_ptr idtr = {sizeof idt - 1, (uintptr_t)idt};
+    os_load_gdt(&gdtr);
+    __asm__ volatile("lidt %0" :: "m"(idtr) : "memory");
+}
+
+enum {
+    PIC_MASTER = 0x20, PIC_SLAVE = 0xa0, PIC_EOI = 0x20,
+    IRQ_BASE = 32, IRQ_TIMER = IRQ_BASE, IRQ_KEYBOARD = IRQ_BASE + 1,
+    PIT_CHANNEL0 = 0x40, PIT_COMMAND = 0x43,
+    KBD_DATA = 0x60, KBD_CONTROL = 0x64
+};
+
+static void pic_init(void) {
+    /* QEMU PC: first 8259A at IRQ_BASE, second cascaded via IRQ2. */
+    os_out8(PIC_MASTER, 0x11);
+    os_out8(PIC_SLAVE, 0x11);
+    os_out8(PIC_MASTER + 1, IRQ_BASE);
+    os_out8(PIC_SLAVE + 1, IRQ_BASE + 8);
+    os_out8(PIC_MASTER + 1, 1 << 2);
+    os_out8(PIC_SLAVE + 1, 2);
+    os_out8(PIC_MASTER + 1, 1);
+    os_out8(PIC_SLAVE + 1, 1);
+    os_out8(PIC_MASTER + 1, 0xff);
+    os_out8(PIC_SLAVE + 1, 0xff);
+}
+
+static uint64_t ticks;
+
+uint64_t os_ticks(void) {
+    return __atomic_load_n(&ticks, __ATOMIC_RELAXED);
+}
+
+static void pit_init(void) {
+    const uint16_t divisor = (1193182 + OS_TICKS_PER_SECOND / 2) / OS_TICKS_PER_SECOND;
+    os_out8(PIT_COMMAND, 0x34); /* channel 0, low/high, rate generator */
+    os_out8(PIT_CHANNEL0, (uint8_t)divisor);
+    os_out8(PIT_CHANNEL0, (uint8_t)(divisor >> 8));
+}
+
+/* The 8042 is optional. Never hang the serial console if it is absent. */
+static bool ps2_write(uint16_t port, uint8_t byte) {
+    for (unsigned i = 0; i < 100000; ++i) {
+        if (!(os_in8(KBD_CONTROL) & 2)) {
+            os_out8(port, byte);
+            return true;
+        }
+    }
+    return false;
+}
+
+static int ps2_read(void) {
+    for (unsigned i = 0; i < 100000; ++i) {
+        if (os_in8(KBD_CONTROL) & 1)
+            return os_in8(KBD_DATA);
+    }
+    return -1;
+}
+
+static bool keyboard_init(void) {
+    if (!ps2_write(KBD_CONTROL, 0xad) || !ps2_write(KBD_CONTROL, 0xa7))
+        return false;
+    for (unsigned i = 0; i < 64 && (os_in8(KBD_CONTROL) & 1); ++i)
+        (void)os_in8(KBD_DATA);
+    if (!ps2_write(KBD_CONTROL, 0x20))
+        return false;
+    int config = ps2_read();
+    /* Enable keyboard IRQ and translation, no auxiliary IRQ or mouse. */
+    if (config < 0 || !ps2_write(KBD_CONTROL, 0x60) ||
+        !ps2_write(KBD_DATA, (uint8_t)((config | 0x41) & ~0x12)) ||
+        !ps2_write(KBD_CONTROL, 0xae))
+        return false;
+
+    /* Reset defaults, explicitly choose set 2 (translated to set 1), scan. */
+    const uint8_t commands[] = {0xf5, 0xf0, 2, 0xf4};
+    for (size_t i = 0; i < sizeof commands; ++i)
+        if (!ps2_write(KBD_DATA, commands[i]) || ps2_read() != 0xfa)
+            return false;
+    return true;
+}
+
+/* One IRQ producer, one console consumer. Drop newest on overflow. */
+enum { QUEUE_SIZE = 128 };
+static uint8_t queue[QUEUE_SIZE];
+static unsigned head, tail;
+
+int os_keyboard_pop(void) {
+    unsigned pos = __atomic_load_n(&tail, __ATOMIC_RELAXED);
+    if (pos == __atomic_load_n(&head, __ATOMIC_ACQUIRE))
+        return -1;
+    int ch = queue[pos];
+    __atomic_store_n(&tail, (pos + 1) % QUEUE_SIZE, __ATOMIC_RELEASE);
+    return ch;
+}
+
+static void keyboard_byte(uint8_t code) {
+    static const char normal[] =
+        "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'\x60\0\\zxcvbnm,./\0*\0 ";
+    static const char shifted[] =
+        "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"\x7e\0|ZXCVBNM<>?\0*\0 ";
+    static unsigned shift, pause_skip;
+    static bool extended;
+
+    if (pause_skip) {
+        --pause_skip;
+        return;
+    }
+    if (code == 0xe1) {
+        pause_skip = 5;
+        return;
+    }
+    if (extended) {
+        extended = false;
+        if (code != 0x1c) /* keypad Enter */
+            return;
+    } else if (code == 0xe0) {
+        extended = true;
+        return;
+    }
+    uint8_t key = code & 0x7f;
+    if (key == 0x2a || key == 0x36) {
+        unsigned bit = key == 0x2a ? 1u : 2u;
+        shift = code & 0x80 ? shift & ~bit : shift | bit;
+        return;
+    }
+    if (code >= sizeof normal - 1) /* includes all break codes */
+        return;
+    uint8_t ch = (uint8_t)(shift ? shifted[code] : normal[code]);
+    unsigned pos = __atomic_load_n(&head, __ATOMIC_RELAXED);
+    unsigned next = (pos + 1) % QUEUE_SIZE;
+    if (ch && next != __atomic_load_n(&tail, __ATOMIC_ACQUIRE)) {
+        queue[pos] = ch;
+        __atomic_store_n(&head, next, __ATOMIC_RELEASE);
+    }
+}
+
+struct interrupt_frame {
+    uint64_t vector, error, rip, cs, rflags, rsp, ss;
+};
+
+static _Noreturn void exception(const struct interrupt_frame *frame) {
+    uint64_t cr2;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    os_log("\nEXCEPTION vector=");
+    os_log_hex(frame->vector);
+    os_log(" error=");
+    os_log_hex(frame->error);
+    os_log(" rip=");
+    os_log_hex(frame->rip);
+    os_log(" cs=");
+    os_log_hex(frame->cs);
+    os_log(" rflags=");
+    os_log_hex(frame->rflags);
+    os_log(" rsp=");
+    os_log_hex(frame->rsp);
+    if (frame->vector == 14) {
+        os_log(" cr2=");
+        os_log_hex(cr2);
+    }
+    os_log("\n");
+    os_panic("unhandled x86-64 exception");
+}
+
+/* Called only by interrupt_entry.S with interrupts disabled. */
+void os_interrupt_dispatch(const struct interrupt_frame *frame) {
+    uint64_t v = frame->vector;
+    if (v < IRQ_BASE || v >= IRQ_BASE + 16)
+        exception(frame);
+
+    if (v == IRQ_TIMER) {
+        __atomic_fetch_add(&ticks, 1, __ATOMIC_RELAXED);
+    } else if (v == IRQ_KEYBOARD) {
+        uint8_t status = os_in8(KBD_CONTROL);
+        if (status & 1) {
+            uint8_t code = os_in8(KBD_DATA);
+            if (!(status & 0xe0)) /* no timeout/parity errors or auxiliary data */
+                keyboard_byte(code);
+        }
+    } else if (v == IRQ_BASE + 7 || v == IRQ_BASE + 15) {
+        uint16_t pic = v == IRQ_BASE + 7 ? PIC_MASTER : PIC_SLAVE;
+        os_out8(pic, 0x0b); /* read in-service register */
+        if (!(os_in8(pic) & 0x80)) {
+            if (pic == PIC_SLAVE)
+                os_out8(PIC_MASTER, PIC_EOI); /* spurious IRQ15: cascade only */
+            return;
+        }
+    }
+    if (v >= IRQ_BASE + 8)
+        os_out8(PIC_SLAVE, PIC_EOI);
+    os_out8(PIC_MASTER, PIC_EOI);
+}
+
+void os_interrupts_init(void) {
+    __asm__ volatile("cli" ::: "memory");
+    pic_init();
+    pit_init();
+    bool keyboard = keyboard_init();
+    os_out8(PIC_MASTER + 1, keyboard ? 0xfc : 0xfe);
+    os_log(keyboard ? "PS/2 keyboard ready\n" : "PS/2 unavailable; use serial\n");
+    __asm__ volatile("sti" ::: "memory");
+}
+
+_Noreturn void os_test_exception(void) {
+    __asm__ volatile("ud2");
+    __builtin_unreachable();
+}
