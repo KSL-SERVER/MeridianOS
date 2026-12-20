@@ -14,7 +14,7 @@
 
 - GitHub `SDCOM-0415/MeridianOS` 是主仓库，CNB `SDCOM/MeridianOS` 是 GitHub Actions 单向同步镜像。不得绕过既有流程直接推送该镜像。
 - [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive) 与镜像不同：构建与运行脚本（`scripts/`）、单元测试（`tests/`）和压力脚本（`stress/`）只在存档仓维护、提交。主仓只保留系统源码、文档及必要的 Makefile 和 CI 配置，不得把脚本或测试换名、内嵌或复制回主仓。
-- 变更工具时先在存档仓发布新标签，再更新主仓 Makefile 的 `TOOLS_REF` 和完整 `TOOLS_COMMIT`。不得移动已发布标签、跟随浮动分支构建或跳过提交校验。用干净检出验证 `make all check` 和 `make smoke` 两条启动链，见[阶段手册](docs/bringup.md#构建与测试工具)。
+- 变更工具时先在存档仓发布新标签，再更新主仓 Makefile 的 `TOOLS_REF` 和完整 `TOOLS_COMMIT`。不得移动已发布标签、跟随浮动分支构建或跳过提交校验。取用存档仓脚本优先用 CNB raw 直取，不必 clone 整个存档仓：`https://cnb.cool/sdcom-ai/MeridianOS-archive/-/git/raw/<TOOLS_COMMIT 或标签>/<路径>`，例如 `.../-/git/raw/main/README.md`；raw 路径固定到 `TOOLS_COMMIT` 保证可复现，下载到临时目录运行，主仓不留副本。用干净检出验证 `make all check` 和 `make smoke` 两条启动链，见[阶段手册](docs/bringup.md#构建与测试工具)。
 - 验收镜像、日志和截图只提交到存档仓的 `stage<阶段号>/<主仓完整提交 SHA>/`，图片使用 Git LFS。不得提交构建缓存；归档前检查敏感信息。
 - GitHub 与 CNB 的认证凭据分离，不得暴露 Token/SSH 密钥或在日志中输出凭据。保留同步防分叉守卫；不得擅自开启无保护覆盖、重写共享历史、强制推送或修改同步镜像策略。
 
