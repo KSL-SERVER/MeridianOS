@@ -1,0 +1,62 @@
+name: sync-to-cnb
+
+# GitHub -> CNB 单向同步：main 推送后同步到 CNB 镜像仓库。
+# 需要仓库 Secret：GIT_PASSWORD（CNB 访问令牌）。
+# 防覆盖守卫：同步前检查 CNB 的 HEAD 是否为本地历史的祖先，
+# 两边分叉时中止并报错，避免 force push 覆盖对方的新提交。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-to-cnb
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Guard against overwriting CNB
+        id: guard
+        env:
+          GIT_PASSWORD: ${{ secrets.GIT_PASSWORD }}
+        run: |
+          git fetch --no-tags "https://cnb:${GIT_PASSWORD}@cnb.cool/SDCOM/OS.git" main
+          TARGET=$(git rev-parse FETCH_HEAD)
+          LOCAL=$(git rev-parse HEAD)
+          echo "CNB HEAD:    $TARGET"
+          echo "GitHub HEAD: $LOCAL"
+          if [ "$TARGET" = "$LOCAL" ]; then
+            echo "两边一致，无需同步。"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          elif git merge-base --is-ancestor "$TARGET" "$LOCAL"; then
+            echo "CNB 落后于 GitHub，正常同步。"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::GitHub 与 CNB 已分叉（CNB HEAD 不在 GitHub 历史中），中止同步以避免覆盖。请手动合并两边后重试。"
+            exit 1
+          fi
+
+      - name: Sync to CNB Repository
+        if: steps.guard.outputs.proceed == 'true'
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:${{ github.workspace }} \
+            -w ${{ github.workspace }} \
+            -e PLUGIN_TARGET_URL="https://cnb.cool/SDCOM/OS.git" \
+            -e PLUGIN_AUTH_TYPE="https" \
+            -e PLUGIN_USERNAME="cnb" \
+            -e PLUGIN_PASSWORD="${{ secrets.GIT_PASSWORD }}" \
+            -e PLUGIN_GIT_USER="SDCOM" \
+            -e PLUGIN_GIT_EMAIL="sdcom@sdcom.top" \
+            -e PLUGIN_FORCE="true" \
+            -e PLUGIN_BRANCH="main" \
+            tencentcom/git-sync
