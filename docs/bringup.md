@@ -59,5 +59,14 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   的 Unix socket。可 `continue` 跑到串口打印加载地址后再暂停，与 `kernel.map`
   的符号 RVA 对照，先设置硬件断点再继续。引导输出在 COM1；TTY 接管后，内核诊断经独立的 COM2 输出并保留单独的诊断屏；故障会切回诊断屏，无 COM2 时致命错误回退到 COM1。
 - 阶段 2 smoke 对两种固件分别验证控制台切换、独立行编辑和保留输入、回显、原始模式、Ctrl+C、键盘和串口；使用 QMP 截取实际显示，保留两条串口通道的日志。
+- 阶段关闭时从 [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive) 取用压力测试；主仓不保存这类脚本或生成的证据。
+  将 `ARCHIVE` 设为已检出的存档仓路径，从对应主仓 SHA 的检出目录运行：
+  ```sh
+  make -j4 all check
+  make smoke
+  PYTHONPATH="$PWD/scripts" python3 "$ARCHIVE/stress/tty_stress.py" --firmware uefi --seconds 180
+  PYTHONPATH="$PWD/scripts" python3 "$ARCHIVE/stress/tty_stress.py" --firmware bios --seconds 180
+  ```
+  压力测试轮流恢复两个 TTY 的未提交输入，验证超长行拒绝、取消、原始字节、线程回收、页计数与受控测试盘 I/O。保留 Python 断言；结果写入 `build/tty-stress-*`。
 - 阶段 3 图形验收不能用帧缓冲日志代替交互：必须看到至少两个可操作窗口，实际验证焦点切换、
   遮挡/重绘及至少一项窗口内交互，保留实际交互截图（含切换前后画面）。

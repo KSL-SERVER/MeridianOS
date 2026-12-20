@@ -45,7 +45,12 @@
 **验收（2026-12-20）**：`make check` 和 `make smoke` 通过。QEMU q35/TCG 分别从 UEFI（OVMF，GOP 1280×800）和 Legacy BIOS（SeaBIOS，VBE 1024×768）冷启动及重启。
 两条链都用 PS/2 和 COM1 切换 TTY1/TTY2；QMP 验证切换前后屏幕像素相同，且各自能续输原命令。
 确认回显、退格、Ctrl+C 取消输入与原始字节读取（不需回车），COM2 诊断不混入 Shell；阶段 1 的内存、定时器、PCI、线程调度及 virtio-blk 测试盘写读恢复继续通过。
-用 Clang/LLD 19.1.7、NASM 2.16.03、Python 3.12 和 QEMU 10.0.13 以 `make -j4 all check && make smoke` 重现。产物包含 EFI、BIOS 镜像、受控测试盘、实际截图和分固件的 COM1/COM2 日志。CI 归档名为 `meridian-os-x86_64-dual-boot`。仅验证 QEMU TCG，不代表已验收 KVM 硬件或实机，也不包含 POSIX 进程信号或用户态 ABI。
+用 Clang/LLD 19.1.7、NASM 2.16.03、Python 3.12 和 QEMU 10.0.13 以 `make -j4 all check && make smoke` 重现。产物包含 EFI、BIOS 镜像、受控测试盘、实际截图和分固件的 COM1/COM2 日志。[双启动 CI（22458b8）](https://github.com/SDCOM-0415/MeridianOS/actions/runs/50635165315) 的临时归档名为 `meridian-os-x86_64-dual-boot`，保留至 2027-03-20。仅验证 QEMU TCG，不代表已验收 KVM 硬件或实机，也不包含 POSIX 进程信号或用户态 ABI。
+
+**阶段关闭复核（2026-12-20）**：基线 `803b03ef68b6c8038f16c345fc2472c59e22846b`，之后的验收规则更新未改动内核。干净重建、全部自动化测试与双链 smoke 通过。QEMU TCG 长时验证：UEFI 180.09 秒 / 61 轮 / 244 次切换，SeaBIOS 182.42 秒 / 70 轮 / 280 次切换。分别回收 122、140 个线程；页计数不漂移、无死锁或异常，受控磁盘副本保持逐字节一致。
+
+- 安全边界：字符设备与终端属性检查版本、长度和缓冲参数；控制字符及非法命令由行规程和 Shell 分层验证。队列有界，设备仍在单地址空间内，不提供用户态指针或权限隔离。磁盘检查只使用构建生成的受控副本。
+- 压力脚本、镜像、日志和截图仅存于 [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive)，存档提交 `12afb4ca5ac68d5912977e1fb0fa286fe9b815a6`：`stress/tty_stress.py` 与 `stage2/803b03ef68b6c8038f16c345fc2472c59e22846b/`。复现命令见[阶段手册](bringup.md#可重复的检查)。
 
 ## 阶段 3：可交互图形 UI、用户态与存储
 
