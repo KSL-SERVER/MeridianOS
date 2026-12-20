@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the freestanding EFI image with OVMF, or check its hardware-facing paths."""
+"""Run Meridian OS with OVMF or SeaBIOS, or check its hardware-facing paths."""
 
 import argparse
 import errno
@@ -44,7 +44,7 @@ def choose_accelerator():
     return "kvm", "/dev/kvm passed read/write and VM creation checks"
 
 
-def firmware():
+def ovmf_files():
     names = ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd")
     code, variables = os.environ.get("OVMF_CODE"), os.environ.get("OVMF_VARS")
     if code or variables:
@@ -59,16 +59,30 @@ def firmware():
     raise RuntimeError("OVMF not found; install ovmf or set OVMF_CODE/OVMF_VARS")
 
 
-def arguments(esp, nvram, accelerator):
-    code, variables = firmware()
-    shutil.copyfile(variables, nvram)
+def arguments(build, work, accelerator, firmware):
+    # Both guests boot from private copies. SeaBIOS is QEMU's default x86
+    # firmware and needs neither OVMF variables nor a standalone ESP.
+    if firmware == "bios":
+        disk = build / "meridian-bios.img"
+        if not disk.is_file():
+            raise SystemExit("BIOS disk image missing; run make bios")
+        image = shutil.copyfile(disk, work / disk.name)
+        drives = ["-drive", f"if=ide,index=0,media=disk,format=raw,file={image}"]
+    else:
+        if not (build / "esp/EFI/BOOT/BOOTX64.EFI").is_file():
+            raise SystemExit("UEFI image missing; run make")
+        code, variables = ovmf_files()
+        nvram = shutil.copyfile(variables, work / "vars.fd")
+        esp = shutil.copytree(build / "esp", work / "esp")
+        drives = [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={nvram}",
+            "-drive", f"format=raw,file=fat:rw:{esp}",
+        ]
     return [
         os.environ.get("QEMU", "qemu-system-x86_64"),
         "-machine", f"q35,accel={accelerator}", "-m", "256M", "-smp", "1",
-        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
-        "-drive", f"if=pflash,format=raw,unit=1,file={nvram}",
-        "-drive", f"format=raw,file=fat:rw:{esp}",
-        "-boot", "order=c", "-nic", "none", "-monitor", "none",
+        *drives, "-boot", "order=c", "-nic", "none", "-monitor", "none",
     ]
 
 
@@ -131,7 +145,7 @@ def type_keys(stream, text):
 
 
 def check_screen(path):
-    # QMP's PPM screenshot checks actual scanout, not just a GOP log line.
+    # QMP's PPM screenshot checks actual scanout, not just a firmware log line.
     data = path.read_bytes()
     head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
     if not head:
@@ -140,15 +154,39 @@ def check_screen(path):
     pixels = data[head.end():]
     if (width < 320 or height < 200 or len(pixels) != width * height * 3
             or pixels[:3] != bytes.fromhex("101b29") or bytes.fromhex("e0edff") not in pixels):
-        raise RuntimeError("GOP screenshot doesn't contain the diagnostic console palette")
+        raise RuntimeError("Screenshot doesn't contain the diagnostic console palette")
     return width, height
 
 
-def smoke(cmd, build, accelerator, launch_message):
-    serial = build / "qemu-serial.log"
-    stderr = build / "qemu-stderr.log"
-    screen = build / "qemu-screen.ppm"
-    launch_log = build / "qemu-launch.log"
+BOOT_PATHS = {
+    "uefi": ("UEFI: ExitBootServices complete", "GOP"),
+    "bios": ("BIOS: long mode handoff complete", "VBE"),
+}
+
+
+def expect_boot(serial, process, firmware, *, after=0):
+    """Require the same full handoff and kernel checks on cold boot and reset."""
+    handoff, display = BOOT_PATHS[firmware]
+    offset, _ = expect(serial, process, r"Meridian OS \| x86-64", after=after, timeout=60)
+    offset, _ = expect(serial, process, handoff, after=offset)
+    offset, size = expect(serial, process, rf"{display} ([1-9]\d*)x([1-9]\d*) pitch=[1-9]\d*",
+                          after=offset)
+    offset, (base,) = expect(serial, process, r"Image base=(0x[0-9a-f]+)\n", after=offset)
+    for pattern in (
+        rf"{firmware.upper()} memory map entries=[1-9]\d*", "MM: self-test passed",
+        r"MEM total_pages=[1-9]\d* free_pages=[1-9]\d* cr3=0x0*[1-9a-f][0-9a-f]*",
+        "PS/2 keyboard ready", r"PCI functions=[1-9]\d*", "OS> ",
+    ):
+        offset, _ = expect(serial, process, pattern, after=offset)
+    return offset, tuple(map(int, size)), int(base, 16)
+
+
+def smoke(cmd, build, accelerator, launch_message, firmware):
+    prefix = "qemu-bios" if firmware == "bios" else "qemu"
+    serial = build / f"{prefix}-serial.log"
+    stderr = build / f"{prefix}-stderr.log"
+    screen = build / f"{prefix}-screen.ppm"
+    launch_log = build / f"{prefix}-launch.log"
     launch_log.write_text(launch_message + "\n")
     serial.write_text("")
     screen.unlink(missing_ok=True)
@@ -169,14 +207,7 @@ def smoke(cmd, build, accelerator, launch_message):
             verified = f"QEMU accelerator (verified): {actual}"
             print(verified, flush=True)
             launch_log.write_text(f"{launch_message}\n{verified}\n")
-            offset = 0
-            for pattern in (
-                "UEFI: ExitBootServices complete", r"GOP [1-9]\d*x[1-9]\d* pitch=[1-9]\d*",
-                r"UEFI memory map entries=[1-9]\d*", "MM: self-test passed",
-                r"MEM total_pages=[1-9]\d* free_pages=[1-9]\d* cr3=0x0*[1-9a-f][0-9a-f]*",
-                r"PCI functions=[1-9]\d*", "OS> ",
-            ):
-                offset, _ = expect(serial, process, pattern, after=offset, timeout=60)
+            offset, boot_size, _ = expect_boot(serial, process, firmware)
             for keys, output in (("meq\bm\n", r"MEM total_pages=[1-9]\d*"),
                                  ("pci\n", r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-7] [0-9a-f]{4}:[0-9a-f]{4} class=")):
                 type_keys(stream, keys)
@@ -184,6 +215,8 @@ def smoke(cmd, build, accelerator, launch_message):
                 offset, _ = expect(serial, process, "OS> ", after=offset)
             qmp_command(stream, "screendump", {"filename": str(screen)})
             width, height = check_screen(screen)
+            if (width, height) != boot_size:
+                raise RuntimeError("Framebuffer dimensions do not match QEMU scanout")
             tick_values = []
             for _ in range(2):
                 type_keys(stream, "ticks\n")
@@ -192,23 +225,20 @@ def smoke(cmd, build, accelerator, launch_message):
             if tick_values[1] <= tick_values[0]:
                 raise RuntimeError("PIT interrupt counter is not advancing")
             qmp_command(stream, "system_reset")
-            offset, _ = expect(serial, process, "UEFI: ExitBootServices complete", after=offset, timeout=60)
-            offset, (load_address,) = expect(
-                serial, process, r"Image base=(0x[0-9a-f]+)", after=offset)
-            offset, _ = expect(serial, process, "MM: self-test passed", after=offset)
-            offset, _ = expect(serial, process, "OS> ", after=offset)
+            offset, _, load_address = expect_boot(serial, process, firmware, after=offset)
             type_keys(stream, "fault\n")
             offset, (rip,) = expect(serial, process,
-                                    r"EXCEPTION vector=0x0*6 error=0x0+ rip=(0x[0-9a-f]+)", after=offset)
+                                    r"EXCEPTION vector=0x0*6 error=0x0+ rip=(0x[0-9a-f]+)\s", after=offset)
             expect(serial, process, "PANIC:", after=offset)
             symbols = (build / "kernel.map").read_text()
             base = re.search(r"Preferred load address is\s+([0-9A-Fa-f]+)", symbols)
             symbol = re.search(r"\bos_test_exception\s+([0-9A-Fa-f]+)", symbols)
-            if not base or not symbol or int(rip, 16) - int(load_address, 16) != (
+            if not base or not symbol or int(rip, 16) - load_address != (
                     int(symbol[1], 16) - int(base[1], 16)):
                 raise RuntimeError("Guest exception address does not resolve to os_test_exception")
-            print(f"PASS: UEFI/cold boot/reset, {width}x{height} GOP console, page/heap checks, "
-                  "PCI, PS/2 key input, PIT interrupts, and #UD panic")
+            display = BOOT_PATHS[firmware][1]
+            print(f"PASS: {firmware.upper()}/cold boot/reset, {width}x{height} {display} console, "
+                  "page/heap checks, PCI, PS/2 key input, PIT interrupts, and #UD panic")
         except Exception:
             print(serial.read_text(errors="replace")[-8000:])
             print(stderr.read_text(errors="replace")[-4000:])
@@ -222,29 +252,24 @@ def smoke(cmd, build, accelerator, launch_message):
                     process.kill()
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", default="build", type=Path)
+    parser.add_argument("--firmware", choices=BOOT_PATHS, default="uefi")
     parser.add_argument("mode", choices=("run", "debug", "smoke"))
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     build = args.build.resolve()
-    esp = build / "esp"
-    if not (esp / "EFI/BOOT/BOOTX64.EFI").is_file():
-        raise SystemExit("UEFI image missing; run make")
     with tempfile.TemporaryDirectory(prefix="os-qemu-") as tmp:
-        work = Path(tmp)
-        esp = Path(shutil.copytree(esp, work / "esp"))
-        nvram = work / "vars.fd"
         accelerator, reason = choose_accelerator()
-        launch_message = f"QEMU accelerator: {accelerator} ({reason})"
+        cmd = arguments(build, Path(tmp), accelerator, args.firmware)
+        launch_message = f"QEMU firmware: {args.firmware.upper()}\nQEMU accelerator: {accelerator} ({reason})"
         print(launch_message, flush=True)
-        cmd = arguments(esp, nvram, accelerator)
         if args.mode == "smoke":
-            smoke(cmd, build, accelerator, launch_message)
+            smoke(cmd, build, accelerator, launch_message, args.firmware)
         else:
             cmd += ["-serial", "stdio"]
             if args.mode == "debug":
-                gdb = build / "gdb.sock"
+                gdb = build / ("gdb-bios.sock" if args.firmware == "bios" else "gdb.sock")
                 if gdb.exists():
                     raise SystemExit(f"Debugger socket already exists: {gdb}")
                 cmd.extend(("-gdb", f"unix:{gdb},server=on,wait=off", "-S"))
