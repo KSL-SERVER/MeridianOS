@@ -44,13 +44,37 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 - 构建生成 `build/virtio-test.img`，QEMU 每次只挂载它的独立临时副本。不要把真实磁盘或宿主块设备传给 QEMU，
   也不要将这里的测试签名当作生产存储安全机制。
 
+## 构建与测试工具
+
+主仓保留 Makefile 与 CI 入口。构建脚本和测试只在公开的 [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive) 维护：
+
+| 存档仓路径 | 主仓入口与用途 |
+| --- | --- |
+| `scripts/bios_image.py` | `make bios`：生成扇区布局与 Legacy BIOS 镜像 |
+| `scripts/virtio_test_image.py` | `make all`：生成受控测试盘 |
+| `scripts/qemu.py` | `make run`、`make debug`、对应的 BIOS 入口及 `make smoke` |
+| `tests/` | `make check`：与当前内核一起编译的宿主 C 测试和 Python 单测 |
+| `stress/` | 阶段关闭时单独取用，不随日常构建运行 |
+
+从主仓根目录运行。首次构建或测试需要 Git 和 HTTPS 访问 CNB；Make 按 `TOOLS_REF` 获取标签，核对 `TOOLS_COMMIT` 指定的完整 SHA，只将配套的 `scripts/` 和 `tests/` 放入 `$(BUILD)/meridian-tools/$(TOOLS_COMMIT)/`。不需要登录、下载 LFS 截图或把存档仓放进主仓。可先运行 `make tools` 预取，再用 `make -s tools-dir` 查看路径。同一版本可复用缓存；`make clean` 会一并清除缓存。
+
+离线重建时，将 `ARCHIVE` 设为**主仓外**已包含所需标签与提交的存档仓绝对路径。指定本地 Git 源只改变取用位置，不跳过版本校验：
+
+```sh
+make TOOLS_URL="file://$ARCHIVE" tools
+make -j4 all check
+make smoke
+```
+
+如标签与锁定提交不符，应检查存档仓版本，不要改用最新分支或手工复制文件绕过校验。
+
 ## 可重复的检查
 
 - `make check`：宿主单元测试检查颜色顺序、字节跨度、填充裁剪及不同格式之间的
   表面复制、TTY 版本和输入队列、控制台重绘与回压、Shell 对非法输入的处理；Python 单测另覆盖 KVM 可用、设备缺失、权限不足与 API 不可用。
 - `make smoke`：分别用 OVMF 和 SeaBIOS 冷启动；独立入口为 `make smoke-uefi`、`make smoke-bios`。启动后用 QEMU 实际 VGA 截屏确认控制台像素；用 QMP 注入
   键盘事件执行 `mem`、`pci`、`threads`、`sched`、`disk` 和两次 `ticks`；要求交替运行、空闲唤醒、回收和磁盘往返验证结果，并通过 QMP 检查实际扇区 I/O、退出后逐字节比对副本。
-  重启到第二次启动，再用 `fault` 验证 #UD、错误码和指令地址的日志。脚本不使用网络，任何一步未满足断言均返回非零。
+  重启到第二次启动，再用 `fault` 验证 #UD、错误码和指令地址的日志。工具就绪后，QEMU 测试本身不使用网络，任何一步未满足断言均返回非零。
 - 启动时探测当前用户能否以读写方式打开 `/dev/kvm` 并创建空虚拟机；探测失败用 TCG。
   `make smoke` 用 QMP 确认实际加速方式，见 `build/qemu-launch.log` 和 `build/qemu-bios-launch.log`。屏幕与串口输出按相同前缀区分。Codespaces 有
   设备但当前账号没有权限时也可以直接跑，不需要为了测试修改宿主权限。
@@ -59,14 +83,18 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   的 Unix socket。可 `continue` 跑到串口打印加载地址后再暂停，与 `kernel.map`
   的符号 RVA 对照，先设置硬件断点再继续。引导输出在 COM1；TTY 接管后，内核诊断经独立的 COM2 输出并保留单独的诊断屏；故障会切回诊断屏，无 COM2 时致命错误回退到 COM1。
 - 阶段 2 smoke 对两种固件分别验证控制台切换、独立行编辑和保留输入、回显、原始模式、Ctrl+C、键盘和串口；使用 QMP 截取实际显示，保留两条串口通道的日志。
-- 阶段关闭时从 [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive) 取用压力测试；主仓不保存这类脚本或生成的证据。
-  将 `ARCHIVE` 设为已检出的存档仓路径，从对应主仓 SHA 的检出目录运行：
+- 阶段关闭时从存档仓单独取用压力测试。将 `ARCHIVE` 设为检出配套压力脚本的存档仓绝对路径，记录其提交 SHA。从对应主仓 SHA 的检出目录运行：
+
   ```sh
   make -j4 all check
   make smoke
-  PYTHONPATH="$PWD/scripts" python3 "$ARCHIVE/stress/tty_stress.py" --firmware uefi --seconds 180
-  PYTHONPATH="$PWD/scripts" python3 "$ARCHIVE/stress/tty_stress.py" --firmware bios --seconds 180
+  PYTHONPATH="$(make -s tools-dir)/scripts" python3 "$ARCHIVE/stress/tty_stress.py" --firmware uefi --seconds 180
+  PYTHONPATH="$(make -s tools-dir)/scripts" python3 "$ARCHIVE/stress/tty_stress.py" --firmware bios --seconds 180
   ```
+
   压力测试轮流恢复两个 TTY 的未提交输入，验证超长行拒绝、取消、原始字节、线程回收、页计数与受控测试盘 I/O。保留 Python 断言；结果写入 `build/tty-stress-*`。
+  如需原样复现迁移前的阶段 2 验收（主仓 `803b03e`），该版本尚无 `tools-dir` 目标，按当时存档仓 `12afb4c` 的 `stress/README.md` 运行。
 - 阶段 3 图形验收不能用帧缓冲日志代替交互：必须看到至少两个可操作窗口，实际验证焦点切换、
   遮挡/重绘及至少一项窗口内交互，保留实际交互截图（含切换前后画面）。
+
+验收镜像、串口日志与截图只提交至存档仓 `stage<阶段号>/<主仓完整提交 SHA>/`。图片使用 Git LFS，提交前用 `git lfs ls-files` 核对。不要把整个构建目录、工具缓存或凭据上传；主仓只记录复现方式、提交 SHA 与结果摘要。
