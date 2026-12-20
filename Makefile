@@ -13,7 +13,7 @@ SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.
 OBJECTS := $(addprefix $(BUILD)/obj/,$(addsuffix .obj,$(SOURCES)))
 DEPS := $(OBJECTS:.obj=.d)
 
-.PHONY: all clean check
+.PHONY: all clean run debug check smoke
 all: $(EFI)
 
 $(BUILD)/obj/%.c.obj: %.c
@@ -36,6 +36,15 @@ $(BUILD)/test-surface: tests/surface.c src/kernel/surface.c include/os/surface.h
 
 check: $(BUILD)/test-surface
 	$(BUILD)/test-surface
+
+run: $(EFI)
+	$(PYTHON) scripts/qemu.py --build $(BUILD) run
+
+debug: $(EFI)
+	$(PYTHON) scripts/qemu.py --build $(BUILD) debug
+
+smoke: $(EFI)
+	$(PYTHON) scripts/qemu.py --build $(BUILD) smoke
 
 clean:
 	rm -rf -- '$(BUILD)'

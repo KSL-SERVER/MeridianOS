@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Run the freestanding EFI image with OVMF, or check its hardware-facing paths."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import select
+import subprocess
+import tempfile
+import time
+
+
+def firmware():
+    names = ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd")
+    code, variables = os.environ.get("OVMF_CODE"), os.environ.get("OVMF_VARS")
+    if code or variables:
+        if not code or not variables or not all(Path(p).is_file() for p in (code, variables)):
+            raise RuntimeError("Set both OVMF_CODE and OVMF_VARS to a matching OVMF pair")
+        return Path(code), Path(variables)
+    for directory in (Path("/usr/share/OVMF"), Path("/usr/share/edk2/x64")):
+        for pair in (names, ("OVMF_CODE.fd", "OVMF_VARS.fd")):
+            files = tuple(directory / n for n in pair)
+            if all(p.is_file() for p in files):
+                return files
+    raise RuntimeError("OVMF not found; install ovmf or set OVMF_CODE/OVMF_VARS")
+
+
+def arguments(esp, nvram):
+    code, variables = firmware()
+    shutil.copyfile(variables, nvram)
+    return [
+        os.environ.get("QEMU", "qemu-system-x86_64"),
+        "-machine", "q35,accel=tcg", "-m", "256M", "-smp", "1",
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+        "-drive", f"if=pflash,format=raw,unit=1,file={nvram}",
+        "-drive", f"format=raw,file=fat:rw:{esp}",
+        "-boot", "order=c", "-nic", "none", "-monitor", "none",
+    ]
+
+
+def expect(serial, process, pattern, *, after=0, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        transcript = serial.read_text(errors="replace")
+        match = re.search(pattern, transcript[after:])
+        if match:
+            return after + match.end(), match.groups()
+        if process.poll() is not None:
+            break
+        time.sleep(0.05)
+    raise RuntimeError(f"did not see {pattern!r} in guest serial log")
+
+
+class QMP:
+    def __init__(self, process):
+        self.process = process
+        self.buffer = bytearray()
+
+    def read(self):
+        deadline = time.monotonic() + 5
+        fd = self.process.stdout.fileno()
+        while b"\n" not in self.buffer:
+            wait = max(0, deadline - time.monotonic())
+            if not select.select([fd], [], [], wait)[0]:
+                raise RuntimeError("QMP response timed out")
+            data = os.read(fd, 4096)
+            if not data:
+                raise RuntimeError("QMP connection closed")
+            self.buffer.extend(data)
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return json.loads(line)
+
+    def write(self, payload):
+        self.process.stdin.write(json.dumps(payload).encode() + b"\n")
+        self.process.stdin.flush()
+
+
+def qmp_command(stream, name, values=None):
+    req = {"execute": name}
+    if values:
+        req["arguments"] = values
+    stream.write(req)
+    while True:
+        result = stream.read()
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        if "return" in result:
+            return result["return"]
+
+
+def type_keys(stream, text):
+    for char in text:
+        key = {"\n": "ret", "\b": "backspace"}.get(char, char)
+        qmp_command(stream, "send-key", {"keys": [{"type": "qcode", "data": key}],
+                                         "hold-time": 30})
+        time.sleep(0.06)
+
+
+def check_screen(path):
+    # QMP's PPM screenshot checks actual scanout, not just a GOP log line.
+    data = path.read_bytes()
+    head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    if not head:
+        raise RuntimeError("Unexpected VGA screenshot encoding")
+    width, height = (int(v) for v in head.groups())
+    pixels = data[head.end():]
+    if (width < 320 or height < 200 or len(pixels) != width * height * 3
+            or pixels[:3] != bytes.fromhex("101b29") or bytes.fromhex("e0edff") not in pixels):
+        raise RuntimeError("GOP screenshot doesn't contain the diagnostic console palette")
+    return width, height
+
+
+def smoke(esp, nvram, build):
+    serial = build / "qemu-serial.log"
+    stderr = build / "qemu-stderr.log"
+    screen = build / "qemu-screen.ppm"
+    serial.write_text("")
+    screen.unlink(missing_ok=True)
+    cmd = arguments(esp, nvram) + [
+        "-display", "none", "-serial", f"file:{serial}",
+        "-qmp", "stdio",
+    ]
+    with stderr.open("wb") as err, subprocess.Popen(
+            cmd, stderr=err, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        try:
+            offset = 0
+            for pattern in (
+                "UEFI: ExitBootServices complete", r"GOP [1-9]\d*x[1-9]\d* pitch=[1-9]\d*",
+                r"UEFI memory map entries=[1-9]\d*", "MM: self-test passed",
+                r"MEM total_pages=[1-9]\d* free_pages=[1-9]\d* cr3=0x0*[1-9a-f][0-9a-f]*",
+                r"PCI functions=[1-9]\d*", "OS> ",
+            ):
+                offset, _ = expect(serial, process, pattern, after=offset, timeout=60)
+            stream = QMP(process)
+            if "QMP" not in stream.read():
+                raise RuntimeError("Missing QMP greeting")
+            qmp_command(stream, "qmp_capabilities")
+            for keys, output in (("meq\bm\n", r"MEM total_pages=[1-9]\d*"),
+                                 ("pci\n", r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-7] [0-9a-f]{4}:[0-9a-f]{4} class=")):
+                type_keys(stream, keys)
+                offset, _ = expect(serial, process, output, after=offset)
+                offset, _ = expect(serial, process, "OS> ", after=offset)
+            qmp_command(stream, "screendump", {"filename": str(screen)})
+            width, height = check_screen(screen)
+            tick_values = []
+            for _ in range(2):
+                type_keys(stream, "ticks\n")
+                offset, groups = expect(serial, process, r"TICKS ([1-9]\d*)\n", after=offset)
+                tick_values.append(int(groups[0]))
+            if tick_values[1] <= tick_values[0]:
+                raise RuntimeError("PIT interrupt counter is not advancing")
+            qmp_command(stream, "system_reset")
+            offset, _ = expect(serial, process, "UEFI: ExitBootServices complete", after=offset, timeout=60)
+            offset, (load_address,) = expect(
+                serial, process, r"Image base=(0x[0-9a-f]+)", after=offset)
+            offset, _ = expect(serial, process, "MM: self-test passed", after=offset)
+            offset, _ = expect(serial, process, "OS> ", after=offset)
+            type_keys(stream, "fault\n")
+            offset, (rip,) = expect(serial, process,
+                                    r"EXCEPTION vector=0x0*6 error=0x0+ rip=(0x[0-9a-f]+)", after=offset)
+            expect(serial, process, "PANIC:", after=offset)
+            symbols = (build / "kernel.map").read_text()
+            base = re.search(r"Preferred load address is\s+([0-9A-Fa-f]+)", symbols)
+            symbol = re.search(r"\bos_test_exception\s+([0-9A-Fa-f]+)", symbols)
+            if not base or not symbol or int(rip, 16) - int(load_address, 16) != (
+                    int(symbol[1], 16) - int(base[1], 16)):
+                raise RuntimeError("Guest exception address does not resolve to os_test_exception")
+            print(f"PASS: UEFI/cold boot/reset, {width}x{height} GOP console, page/heap checks, "
+                  "PCI, PS/2 key input, PIT interrupts, and #UD panic")
+        except Exception:
+            print(serial.read_text(errors="replace")[-8000:])
+            print(stderr.read_text(errors="replace")[-4000:])
+            raise
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", default="build", type=Path)
+    parser.add_argument("mode", choices=("run", "debug", "smoke"))
+    args = parser.parse_args()
+    build = args.build.resolve()
+    esp = build / "esp"
+    if not (esp / "EFI/BOOT/BOOTX64.EFI").is_file():
+        raise SystemExit("UEFI image missing; run make")
+    with tempfile.TemporaryDirectory(prefix="os-qemu-") as tmp:
+        work = Path(tmp)
+        esp = Path(shutil.copytree(esp, work / "esp"))
+        nvram = work / "vars.fd"
+        if args.mode == "smoke":
+            smoke(esp, nvram, build)
+        else:
+            cmd = arguments(esp, nvram) + ["-serial", "stdio"]
+            if args.mode == "debug":
+                gdb = build / "gdb.sock"
+                if gdb.exists():
+                    raise SystemExit(f"Debugger socket already exists: {gdb}")
+                cmd.extend(("-gdb", f"unix:{gdb},server=on,wait=off", "-S"))
+                print(f"Start GDB and run: target remote {gdb}", flush=True)
+                try:
+                    subprocess.run(cmd, check=True)
+                finally:
+                    gdb.unlink(missing_ok=True)
+                return
+            subprocess.run(cmd, check=True)
+
+
+if __name__ == "__main__":
+    main()

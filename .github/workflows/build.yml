@@ -1,0 +1,36 @@
+name: Build and boot x86-64
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  x86-64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Clang, linker, QEMU and OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 qemu-system-x86 ovmf
+      - name: Compile and test software surfaces
+        run: make -j2 CLANG=clang-18 LLD_LINK=lld-link-18 all check
+      - name: Boot under QEMU
+        run: make CLANG=clang-18 LLD_LINK=lld-link-18 smoke
+      - name: Upload image, symbols and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-x86_64-uefi
+          path: |
+            build/esp/
+            build/kernel.map
+            build/kernel.pdb
+            build/qemu-*.log
+            build/qemu-screen.ppm
+          if-no-files-found: ignore
