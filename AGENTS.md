@@ -17,7 +17,10 @@
 - GitHub `SDCOM-0415/OS` 是主仓库，构建在 GitHub 进行；
   CNB `SDCOM/OS` 是同步镜像，由 GitHub Actions 单向同步，不要直接推 CNB。
 - 同步 workflow 带防覆盖守卫；两边分叉时中止，不要改成无守卫的 force 同步。
-- 提交身份用国内的：`SDCOM <sdcom@sdcom.top>`（CNB 认的身份），不要用 GitHub noreply 邮箱。同步到 CNB 时提交信息也保持 CNB 身份，workflow 的 PLUGIN_GIT_USER/PLUGIN_GIT_EMAIL 不要改成 GitHub 的。
+- 推送与同步身份要区分：推 GitHub 用 GitHub 账号凭据即可；
+  同步到 CNB 用 CNB 身份，提交信息保持 `SDCOM <sdcom@sdcom.top>`，
+  workflow 的 PLUGIN_GIT_USER/PLUGIN_GIT_EMAIL 不要改成 GitHub 的，
+  提交也不要用 GitHub noreply 邮箱。
 - 每个逻辑改动一个提交；同一功能改两次就提交两次。
   整批改完、验证后统一推送一次，不要逐个提交逐个推。
 
