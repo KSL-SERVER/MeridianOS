@@ -25,11 +25,12 @@
 
 ## 构建与运行
 
-基线环境是 Linux x86-64，工具为 GNU Make、curl 7.66 或更新版本、GNU coreutils、Clang/LLD 18 或 19、宿主 C 编译器、Python 3、NASM、QEMU x86-64、SeaBIOS 和普通 OVMF（不启用 Secure Boot）。Ubuntu 24.04 可安装：
+基线环境是 Linux x86-64，工具为 GNU Make、curl 7.66 或更新版本、GNU coreutils、Clang/LLD 18 或 19、宿主 C/C++ 编译器、Rustup（仓库锁定 Rust 与 UEFI 目标）、Python 3、NASM、QEMU x86-64、SeaBIOS 和普通 OVMF（不启用 Secure Boot）。Ubuntu 24.04 可安装：
 
 ```sh
-sudo apt-get install curl ca-certificates coreutils clang-18 lld-18 make gcc python3 nasm qemu-system-x86 ovmf seabios
-export CLANG=clang-18 LLD_LINK=lld-link-18
+sudo apt-get install curl ca-certificates coreutils clang-18 lld-18 make gcc g++ python3 nasm qemu-system-x86 ovmf seabios
+export CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18
+rustc --version # Rustup 按 rust-toolchain.toml 安装编译器和目标
 make all check
 make run       # UEFI / OVMF
 make run-bios  # Legacy BIOS / SeaBIOS
@@ -59,7 +60,7 @@ make smoke     # 两条启动链
 
 ## 当前技术栈
 
-阶段 0–2 采用 freestanding C17、少量 x86-64 汇编、Clang/LLD 与 GNU Make。语言、链接格式与同地址空间布局只作为现阶段默认实现，不承诺长期内核形态或对外 ABI。Rust、驱动隔离等长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，许可证为 Apache-2.0。
+启动和硬件层沿用 freestanding C17 与少量 x86-64 汇编；TTY 输入分类用 Rust `no_std`，软件表面的像素编码用 freestanding C++17。两者通过标明版本的 C ABI 链入 UEFI 与 BIOS 共用的映像，不依赖宿主运行时。语言分工与长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，许可证为 Apache-2.0。
 
 ## 许可证与合规
 

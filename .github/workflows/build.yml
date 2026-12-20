@@ -14,16 +14,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Clang, linker, NASM, QEMU and firmware
+      - name: Install C/C++, Rust, linker, NASM, QEMU and firmware
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends curl clang-18 lld-18 nasm qemu-system-x86 ovmf seabios
+          sudo apt-get install -y --no-install-recommends curl g++ clang-18 lld-18 nasm qemu-system-x86 ovmf seabios
+          rustc --version
+          rustup target list --installed | grep -Fx x86_64-unknown-uefi
       - name: Fetch and verify pinned tools from the GitHub archive
         run: make tools
       - name: Compile and test software surfaces
-        run: make -j2 CLANG=clang-18 LLD_LINK=lld-link-18 all check
+        run: make -j2 CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 all check
       - name: Boot UEFI and Legacy BIOS under QEMU
-        run: make CLANG=clang-18 LLD_LINK=lld-link-18 smoke
+        run: make CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 smoke
       - name: Upload image, symbols and logs
         if: always()
         uses: actions/upload-artifact@v4
