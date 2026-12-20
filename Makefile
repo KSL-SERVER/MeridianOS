@@ -4,11 +4,11 @@ LLD_LINK ?= lld-link
 NASM ?= nasm
 PYTHON ?= python3
 BUILD ?= build
-# Only consume the reviewed CNB tool snapshot, never the moving archive main.
-TOOLS_URL := https://cnb.cool/sdcom-ai/MeridianOS-archive/-/git/raw
+# Only consume the reviewed GitHub archive snapshot, never the moving main.
+TOOLS_URL := https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive
 # Release label for diagnostics only; raw URLs always pin the full commit.
-TOOLS_REF := refs/tags/meridian-tools-v1
-TOOLS_COMMIT := a979aa355155fd11f2602247d54f63c8479ee4e2
+TOOLS_REF := archive-snapshot-1e0f8af
+TOOLS_COMMIT := 1e0f8af18dbf9bf11da62aa5f7c1f7ce18d38eda
 # SHA-256:relative-path is both the download allowlist and the integrity pin.
 TOOLS_SHA256 := \
     50a1237653dbb5c864e845e6ac1562f6ee53777e21cc6a04a31523a030cbf511:scripts/bios_image.py \
@@ -54,7 +54,7 @@ tools-dir:
 tools:
 	@set -eu; \
 	printf '%s\n' '$(TOOLS_COMMIT)' | grep -Eq '^[0-9a-f]{40}$$' || \
-		{ echo 'Expected a full CNB tool commit SHA' >&2; exit 1; }; \
+		{ echo 'Expected a full archive tool commit SHA' >&2; exit 1; }; \
 	verify() { (cd "$$1" && printf '%s\n' $(TOOLS_SHA256) | sed 's/:/  /' | sha256sum --strict --quiet -c -); }; \
 	if [ ! -d "$(TOOLS)" ]; then \
 		mkdir -p "$(dir $(TOOLS))"; \
