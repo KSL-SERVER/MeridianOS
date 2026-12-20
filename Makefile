@@ -36,6 +36,7 @@ $(BUILD)/test-surface: tests/surface.c src/kernel/surface.c include/os/surface.h
 
 check: $(BUILD)/test-surface
 	$(BUILD)/test-surface
+	$(PYTHON) -m unittest discover -s tests -p test_qemu.py
 
 run: $(EFI)
 	$(PYTHON) scripts/qemu.py --build $(BUILD) run

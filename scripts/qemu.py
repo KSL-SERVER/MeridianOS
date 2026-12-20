@@ -2,6 +2,8 @@
 """Run the freestanding EFI image with OVMF, or check its hardware-facing paths."""
 
 import argparse
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,35 @@ import select
 import subprocess
 import tempfile
 import time
+
+
+# Linux KVM UAPI system requests: _IO(0xAE, nr).
+KVM_GET_API_VERSION = 0xAE00
+KVM_CREATE_VM = 0xAE01
+
+
+def choose_accelerator():
+    """Probe read/write access as the same user who will run QEMU."""
+    try:
+        device = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return "tcg", "/dev/kvm is missing"
+        if error.errno in (errno.EACCES, errno.EPERM):
+            return "tcg", "no read/write access to /dev/kvm"
+        return "tcg", f"cannot open /dev/kvm: {error.strerror}"
+    try:
+        if fcntl.ioctl(device, KVM_GET_API_VERSION) != 12:
+            return "tcg", "unsupported /dev/kvm API version"
+        # An open device does not guarantee permission to create a VM.
+        # Probe an empty VM and release it before starting QEMU.
+        vm = fcntl.ioctl(device, KVM_CREATE_VM, 0)
+        os.close(vm)
+    except OSError as error:
+        return "tcg", f"/dev/kvm not usable: {error.strerror}"
+    finally:
+        os.close(device)
+    return "kvm", "/dev/kvm passed read/write and VM creation checks"
 
 
 def firmware():
@@ -28,12 +59,12 @@ def firmware():
     raise RuntimeError("OVMF not found; install ovmf or set OVMF_CODE/OVMF_VARS")
 
 
-def arguments(esp, nvram):
+def arguments(esp, nvram, accelerator):
     code, variables = firmware()
     shutil.copyfile(variables, nvram)
     return [
         os.environ.get("QEMU", "qemu-system-x86_64"),
-        "-machine", "q35,accel=tcg", "-m", "256M", "-smp", "1",
+        "-machine", f"q35,accel={accelerator}", "-m", "256M", "-smp", "1",
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,unit=1,file={nvram}",
         "-drive", f"format=raw,file=fat:rw:{esp}",
@@ -113,19 +144,31 @@ def check_screen(path):
     return width, height
 
 
-def smoke(esp, nvram, build):
+def smoke(cmd, build, accelerator, launch_message):
     serial = build / "qemu-serial.log"
     stderr = build / "qemu-stderr.log"
     screen = build / "qemu-screen.ppm"
+    launch_log = build / "qemu-launch.log"
+    launch_log.write_text(launch_message + "\n")
     serial.write_text("")
     screen.unlink(missing_ok=True)
-    cmd = arguments(esp, nvram) + [
+    cmd = cmd + [
         "-display", "none", "-serial", f"file:{serial}",
         "-qmp", "stdio",
     ]
     with stderr.open("wb") as err, subprocess.Popen(
             cmd, stderr=err, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         try:
+            stream = QMP(process)
+            if "QMP" not in stream.read():
+                raise RuntimeError("Missing QMP greeting")
+            qmp_command(stream, "qmp_capabilities")
+            actual = "kvm" if qmp_command(stream, "query-kvm")["enabled"] else "tcg"
+            if actual != accelerator:
+                raise RuntimeError(f"QEMU accelerator mismatch: selected {accelerator}, actual {actual}")
+            verified = f"QEMU accelerator (verified): {actual}"
+            print(verified, flush=True)
+            launch_log.write_text(f"{launch_message}\n{verified}\n")
             offset = 0
             for pattern in (
                 "UEFI: ExitBootServices complete", r"GOP [1-9]\d*x[1-9]\d* pitch=[1-9]\d*",
@@ -134,10 +177,6 @@ def smoke(esp, nvram, build):
                 r"PCI functions=[1-9]\d*", "OS> ",
             ):
                 offset, _ = expect(serial, process, pattern, after=offset, timeout=60)
-            stream = QMP(process)
-            if "QMP" not in stream.read():
-                raise RuntimeError("Missing QMP greeting")
-            qmp_command(stream, "qmp_capabilities")
             for keys, output in (("meq\bm\n", r"MEM total_pages=[1-9]\d*"),
                                  ("pci\n", r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-7] [0-9a-f]{4}:[0-9a-f]{4} class=")):
                 type_keys(stream, keys)
@@ -196,10 +235,14 @@ def main():
         work = Path(tmp)
         esp = Path(shutil.copytree(esp, work / "esp"))
         nvram = work / "vars.fd"
+        accelerator, reason = choose_accelerator()
+        launch_message = f"QEMU accelerator: {accelerator} ({reason})"
+        print(launch_message, flush=True)
+        cmd = arguments(esp, nvram, accelerator)
         if args.mode == "smoke":
-            smoke(esp, nvram, build)
+            smoke(cmd, build, accelerator, launch_message)
         else:
-            cmd = arguments(esp, nvram) + ["-serial", "stdio"]
+            cmd += ["-serial", "stdio"]
             if args.mode == "debug":
                 gdb = build / "gdb.sock"
                 if gdb.exists():
