@@ -88,7 +88,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_serial_init();
     os_interrupts_prepare();
     os_log_screen_init(&info->framebuffer);
-    os_log("SDCOM OS | x86-64\nUEFI: ExitBootServices complete\n");
+    os_log("Meridian OS | x86-64\nUEFI: ExitBootServices complete\n");
     os_log("GOP "); os_log_uint(info->framebuffer.width); os_log("x");
     os_log_uint(info->framebuffer.height); os_log(" pitch=");
     os_log_uint(info->framebuffer.pitch); os_log("\n");
