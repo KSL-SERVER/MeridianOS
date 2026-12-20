@@ -1,0 +1,107 @@
+#include <os/console.h>
+#include <os/interrupts.h>
+#include <os/log.h>
+#include <os/text.h>
+
+static struct vt {
+    struct os_tty tty;
+    struct os_chardev handle;
+    struct os_text screen;
+} vt[OS_CONSOLE_COUNT];
+static unsigned active;
+static bool serial_first, serial_cr, serial_prefix;
+static int pending = -1;
+
+static void emit(void *context, char ch) {
+    struct vt *plane = context;
+    os_text_put(&plane->screen, ch);
+    if (plane == &vt[active]) {
+        if (ch == '\n') os_serial_putchar('\r');
+        os_serial_putchar(ch);
+    }
+}
+
+static void select_vt(unsigned index) {
+    /* CRLF belongs to the UART even if a keyboard switch intervenes. */
+    serial_prefix = false;
+    os_text_hide(&vt[active].screen);
+    active = index;
+    os_text_show(&vt[index].screen);
+    /* Serial is a transcript: mark the switch and resume the input line.
+     * The framebuffer, not COM1, replays the full display. */
+    const char *mark = index == 0 ? "\r\n[VT1]\r\n" : "\r\n[VT2]\r\n";
+    while (*mark) os_serial_putchar(*mark++);
+    os_text_replay_line(&vt[index].screen, os_serial_putchar);
+}
+
+bool os_console_init(const struct os_framebuffer *fb) {
+    for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
+        if (!os_text_init(&vt[i].screen, fb, true) ||
+            !os_tty_init(&vt[i].tty, emit, &vt[i]) ||
+            !os_tty_open(&vt[i].tty, &vt[i].handle)) return false;
+    }
+    serial_first = serial_cr = false;
+    pending = -1;
+    os_log_detach();
+    select_vt(0);
+    return true;
+}
+
+struct os_tty *os_console_tty(unsigned index) {
+    return index < OS_CONSOLE_COUNT ? &vt[index].tty : 0;
+}
+
+unsigned os_console_active(void) {
+    return active;
+}
+
+/* Serial Ctrl+] 1/2 selects a VT in canonical mode. Double the prefix to
+ * type it literally. Noncanonical mode does not reserve any byte. */
+static bool serial_control(uint8_t byte) {
+    struct os_termios attrs;
+    if (!os_tty_getattr(&vt[active].handle, &attrs)) return false;
+    /* Test the previous CR's mode, not the new one: "raw\r\n" may
+     * already have changed attributes by the time the LF arrives. */
+    const bool skip = serial_cr && byte == '\n';
+    serial_cr = byte == '\r' && (attrs.flags & OS_TTY_ICRNL);
+    const bool prefix = serial_prefix;
+    serial_prefix = false;
+    if (skip) return true;
+    if (!(attrs.flags & OS_TTY_ICANON)) return false;
+    if (prefix && (byte == '1' || byte == '2')) {
+        unsigned index = byte - '1';
+        if (index != active) select_vt(index);
+        return true;
+    }
+    if (!prefix && byte == 0x1d) {
+        serial_prefix = true;
+        return true;
+    }
+    return false;
+}
+
+bool os_console_poll(void) {
+    /* Backpressure preserves the byte and its VT until the consumer reads. */
+    if (pending >= 0) {
+        if (!os_tty_receive(&vt[active].tty, (uint8_t)pending)) return false;
+        pending = -1;
+        return true;
+    }
+
+    /* Alternate priority so a busy input device cannot starve the other. */
+    bool serial = serial_first;
+    int event = serial ? os_serial_getchar() : os_keyboard_pop();
+    if (event < 0) {
+        serial = !serial;
+        event = serial ? os_serial_getchar() : os_keyboard_pop();
+    }
+    if (event < 0) return false;
+    serial_first = !serial;
+    if (event == OS_KEY_ALT_F1 || event == OS_KEY_ALT_F2) {
+        unsigned index = event == OS_KEY_ALT_F1 ? 0 : 1;
+        if (index != active) select_vt(index);
+    } else if (!serial || !serial_control((uint8_t)event)) {
+        if (!os_tty_receive(&vt[active].tty, (uint8_t)event)) pending = event;
+    }
+    return true;
+}
