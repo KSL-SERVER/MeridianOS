@@ -1,10 +1,11 @@
 #include <stdbool.h>
-#include <os/arch.h>
 #include <os/boot.h>
 #include <os/log.h>
 #include <os/memory.h>
 #include <os/interrupts.h>
 #include <os/pci.h>
+#include <os/scheduler.h>
+#include <os/virtio_blk.h>
 
 static bool equal(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
@@ -36,6 +37,8 @@ static void command(const char *line) {
     if (equal(line, "help")) {
         os_log("help - commands\nmem - physical allocator and page root\n");
         os_log("pci - enumerate PCI functions\nticks - PIT interrupt counter\n");
+        os_log("threads - show kernel thread states\nsched - run two kernel threads\n");
+        os_log("disk - test and restore a sector on the marked virtio disk\n");
         os_log("fault - halt this VM with a diagnostic exception\n");
     } else if (equal(line, "mem")) {
         print_memory();
@@ -44,6 +47,12 @@ static void command(const char *line) {
         os_log("PCI functions="); os_log_uint(count); os_log("\n");
     } else if (equal(line, "ticks")) {
         os_log("TICKS "); os_log_uint(os_ticks()); os_log("\n");
+    } else if (equal(line, "threads")) {
+        os_scheduler_status();
+    } else if (equal(line, "sched")) {
+        (void)os_scheduler_demo();
+    } else if (equal(line, "disk")) {
+        (void)os_virtio_blk_test();
     } else if (equal(line, "fault")) {
         os_test_exception();
     } else {
@@ -67,8 +76,8 @@ _Noreturn static void console(void) {
             }
         }
         if (ch < 0) {
-            // PIT wakes a halted CPU even if input arrived just before HLT.
-            os_cpu_idle();
+            // Leave the CPU to runnable threads or idle until the next PIT tick.
+            os_scheduler_wait();
         } else if (ch == '\r' || ch == '\n') {
             os_log("\n");
             line[used] = 0;
@@ -105,5 +114,8 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_interrupts_init();
     const size_t count = os_pci_walk(0, 0);
     os_log("PCI functions="); os_log_uint(count); os_log("\n");
+    os_scheduler_init();
+    // The test device is optional. Boot never writes to disk.
+    (void)os_virtio_blk_init();
     console();
 }

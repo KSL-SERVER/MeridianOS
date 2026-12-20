@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
-from scripts import qemu
+from scripts import qemu, virtio_test_image
 
 
 class AcceleratorTests(unittest.TestCase):
@@ -58,21 +58,36 @@ class FirmwareTests(unittest.TestCase):
         self.build = Path(folder.name)
         self.args = ["--build", folder.name]
 
-    def test_bios_uses_only_a_private_ide_disk_without_ovmf(self):
+    def make_fixture(self):
+        disk = self.build / qemu.TEST_DISK
+        disk.write_bytes(virtio_test_image.build_image())
+        return disk
+
+    def test_bios_uses_private_ide_and_virtio_disks_without_ovmf(self):
+        fixture = self.make_fixture()
         disk = self.build / "meridian-bios.img"
         disk.write_bytes(b"original")
 
         def run(cmd, check):
             self.assertTrue(check)
             self.assertIn("q35,accel=tcg", cmd)
-            self.assertEqual(cmd.count("-drive"), 1)
+            self.assertEqual(cmd.count("-drive"), 2)
             drive = cmd[cmd.index("-drive") + 1]
-            self.assertIn("if=ide", drive)
+            self.assertIn("if=none,id=meridianboot", drive)
+            self.assertIn("ide-hd,bus=ide.0,drive=meridianboot,bootindex=1", cmd)
+            self.assertIn("strict=on", cmd)
             self.assertIn("format=raw", drive)
             guest = Path(drive.split("file=")[1])
             self.assertNotEqual(disk, guest)
             self.assertEqual(guest.read_bytes(), b"original")
             guest.write_bytes(b"changed")
+            test_drive = next(arg for arg in cmd if arg.startswith(f"if=none,id={qemu.TEST_DRIVE},"))
+            self.assertIn("format=raw", test_drive)
+            guest_test = Path(test_drive.split("file=")[1])
+            self.assertEqual(guest_test.parent, guest.parent)
+            self.assertNotEqual(guest_test, fixture)
+            self.assertEqual(guest_test.read_bytes(), fixture.read_bytes())
+            guest_test.write_bytes(b"changed")
 
         with patch.object(qemu, "choose_accelerator", return_value=("tcg", "test")), \
                 patch.object(qemu, "ovmf_files") as ovmf, \
@@ -81,8 +96,10 @@ class FirmwareTests(unittest.TestCase):
             launch.assert_called_once()
             ovmf.assert_not_called()
         self.assertEqual(disk.read_bytes(), b"original")
+        self.assertEqual(fixture.read_bytes(), virtio_test_image.build_image())
 
     def test_default_still_boots_private_esp_and_ovmf_variables(self):
+        fixture = self.make_fixture()
         app = self.build / "esp/EFI/BOOT/BOOTX64.EFI"
         app.parent.mkdir(parents=True)
         app.touch()
@@ -93,12 +110,57 @@ class FirmwareTests(unittest.TestCase):
                 patch.object(qemu, "ovmf_files", return_value=(code, variables)), \
                 patch.object(qemu, "smoke") as smoke:
             qemu.main(self.args + ["smoke"])
-        cmd, build, accelerator, _, firmware = smoke.call_args.args
+        cmd, build, accelerator, _, firmware, disk = smoke.call_args.args
+        self.assertNotEqual(disk, fixture)
+        self.assertIn("ide-hd,bus=ide.0,drive=meridianboot,bootindex=1", cmd)
+        self.assertIn("strict=on", cmd)
+        self.assertIn(f"if=none,id={qemu.TEST_DRIVE},format=raw,file={disk}", cmd)
+        self.assertIn(f"virtio-blk-pci,drive={qemu.TEST_DRIVE},disable-modern=on,"
+                      "disable-legacy=off,queue-size=128,vectors=0", cmd)
         self.assertEqual((build, accelerator, firmware), (self.build, "kvm", "uefi"))
         self.assertIn("q35,accel=kvm", cmd)
         self.assertIn(f"if=pflash,format=raw,unit=0,readonly=on,file={code}", cmd)
         self.assertTrue(any("unit=1,file=" in v and str(variables) not in v for v in cmd))
         self.assertTrue(any("fat:rw:" in v and str(self.build / "esp") not in v for v in cmd))
+
+    def test_fixture_rejects_missing_linked_unmarked_or_unrestored_image(self):
+        disk = self.build / qemu.TEST_DISK
+        with self.assertRaises(RuntimeError):
+            qemu.checked_test_image(disk)
+        original = virtio_test_image.build_image()
+        linked = self.build / "other.img"
+        linked.write_bytes(original)
+        disk.symlink_to(linked)
+        with self.assertRaises(RuntimeError):
+            qemu.checked_test_image(disk)
+        disk.unlink()
+        for offset in (512, 1024, len(original) - 1):
+            altered = bytearray(original)
+            altered[offset] ^= 1
+            disk.write_bytes(altered)
+            with self.subTest(offset=offset), self.assertRaises(RuntimeError):
+                qemu.checked_test_image(disk)
+
+    def test_console_requires_alternation_and_independent_io_counters(self):
+        serial = self.build / "serial.log"
+        process = Mock()
+        process.poll.return_value = 0
+        transcript = ("MEM total_pages=40\nOS> 00:02.0 1af4:1001 class=010000\nOS> "
+                      "SCHED trace=ABABAB reclaimed=2 idle=1 ticks=2\nSCHED demo PASS\nOS> "
+                      "SCHED trace=ABABAB reclaimed=2 idle=1 ticks=2\nSCHED demo PASS\nOS> "
+                      "THREAD console state=running\nTHREAD idle state=ready\n"
+                      "SCHED cooperative reclaimed=4\nOS> "
+                      "VIRTIO-BLK: PASS lba=2 bytes=512 write/read/compare/restore\nOS> ")
+        with patch.object(qemu, "type_keys"), patch.object(qemu, "disk_stats") as counters:
+            serial.write_text(transcript)
+            counters.side_effect = [(512, 0), (2560, 1024)]
+            self.assertEqual(qemu.exercise_console(None, serial, process, 0), len(transcript))
+            counters.side_effect = [(512, 0), (512, 0)]
+            with self.assertRaisesRegex(RuntimeError, "virtio"):
+                qemu.exercise_console(None, serial, process, 0)
+            serial.write_text(transcript.replace("ABABAB", "AAABBB"))
+            with self.assertRaisesRegex(RuntimeError, "SCHED trace"):
+                qemu.exercise_console(None, serial, process, 0)
 
     def test_no_fallback_to_wrong_image(self):
         with patch.object(qemu, "choose_accelerator", return_value=("tcg", "test")):
@@ -120,11 +182,15 @@ class FirmwareTests(unittest.TestCase):
                         "Image base=0x200000\n"
                         f"{mode.upper()} memory map entries=8\n"
                         "MM: self-test passed\nMEM total_pages=40 free_pages=12 cr3=0x1000\n"
-                        "PS/2 keyboard ready\nPCI functions=5\nOS> ")
-                serial.write_text(boot * 2)
+                        "PS/2 keyboard ready\nPCI functions=5\n"
+                        "VIRTIO-BLK: ready sectors=4096 queue=128\nOS> ")
+                serial.write_text(boot.replace("queue=128", "queue=127"))
+                with self.assertRaises(RuntimeError):
+                    qemu.expect_boot(serial, process, mode)
+                serial.write_text(boot + boot.replace("queue=128", "queue=1024"))
                 offset, size, base = qemu.expect_boot(serial, process, mode)
                 self.assertEqual((offset, size, base), (len(boot), (1024, 768), 0x200000))
-                self.assertEqual(qemu.expect_boot(serial, process, mode, after=offset)[0], 2 * offset)
+                self.assertEqual(qemu.expect_boot(serial, process, mode, after=offset)[0], len(serial.read_text()))
                 with self.assertRaises(RuntimeError):
                     qemu.expect_boot(serial, process, other, after=offset)
                 with self.assertRaises(RuntimeError):

@@ -14,6 +14,13 @@ import subprocess
 import tempfile
 import time
 
+if __package__:
+    from . import virtio_test_image
+else:
+    import virtio_test_image
+
+TEST_DISK = "virtio-test.img"
+TEST_DRIVE = "meridiantest"
 
 # Linux KVM UAPI system requests: _IO(0xAE, nr).
 KVM_GET_API_VERSION = 0xAE00
@@ -59,6 +66,15 @@ def ovmf_files():
     raise RuntimeError("OVMF not found; install ovmf or set OVMF_CODE/OVMF_VARS")
 
 
+def checked_test_image(path):
+    """Accept only the exact build artifact, never an arbitrary file or device."""
+    expected = virtio_test_image.build_image()
+    if (path.is_symlink() or not path.is_file() or path.stat().st_size != len(expected)
+            or path.read_bytes() != expected):
+        raise RuntimeError(f"{TEST_DISK} missing, unsafe or modified; rebuild the test fixture")
+    return expected
+
+
 def arguments(build, work, accelerator, firmware):
     # Both guests boot from private copies. SeaBIOS is QEMU's default x86
     # firmware and needs neither OVMF variables nor a standalone ESP.
@@ -67,22 +83,33 @@ def arguments(build, work, accelerator, firmware):
         if not disk.is_file():
             raise SystemExit("BIOS disk image missing; run make bios")
         image = shutil.copyfile(disk, work / disk.name)
-        drives = ["-drive", f"if=ide,index=0,media=disk,format=raw,file={image}"]
+        drives = []
     else:
         if not (build / "esp/EFI/BOOT/BOOTX64.EFI").is_file():
             raise SystemExit("UEFI image missing; run make")
         code, variables = ovmf_files()
         nvram = shutil.copyfile(variables, work / "vars.fd")
         esp = shutil.copytree(build / "esp", work / "esp")
+        image = f"fat:rw:{esp}"
         drives = [
             "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,unit=1,file={nvram}",
-            "-drive", f"format=raw,file=fat:rw:{esp}",
         ]
+    # Without an explicit boot index OVMF can try virtio first by PCI order.
+    # Boot only from the IDE device; attach a disposable fixture via virtio.
+    disk = work / TEST_DISK
+    disk.write_bytes(checked_test_image(build / TEST_DISK))
+    drives += [
+        "-drive", f"if=none,id=meridianboot,format=raw,file={image}",
+        "-device", "ide-hd,bus=ide.0,drive=meridianboot,bootindex=1",
+        "-drive", f"if=none,id={TEST_DRIVE},format=raw,file={disk}",
+        "-device", f"virtio-blk-pci,drive={TEST_DRIVE},disable-modern=on,"
+                   "disable-legacy=off,queue-size=128,vectors=0",
+    ]
     return [
         os.environ.get("QEMU", "qemu-system-x86_64"),
         "-machine", f"q35,accel={accelerator}", "-m", "256M", "-smp", "1",
-        *drives, "-boot", "order=c", "-nic", "none", "-monitor", "none",
+        *drives, "-boot", "strict=on", "-nic", "none", "-monitor", "none",
     ]
 
 
@@ -167,7 +194,7 @@ BOOT_PATHS = {
 def expect_boot(serial, process, firmware, *, after=0):
     """Require the same full handoff and kernel checks on cold boot and reset."""
     handoff, display = BOOT_PATHS[firmware]
-    offset, _ = expect(serial, process, r"Meridian OS \| x86-64", after=after, timeout=60)
+    offset, _ = expect(serial, process, r"Meridian OS \| x86-64", after=after, timeout=90)
     offset, _ = expect(serial, process, handoff, after=offset)
     offset, size = expect(serial, process, rf"{display} ([1-9]\d*)x([1-9]\d*) pitch=[1-9]\d*",
                           after=offset)
@@ -175,13 +202,51 @@ def expect_boot(serial, process, firmware, *, after=0):
     for pattern in (
         rf"{firmware.upper()} memory map entries=[1-9]\d*", "MM: self-test passed",
         r"MEM total_pages=[1-9]\d* free_pages=[1-9]\d* cr3=0x0*[1-9a-f][0-9a-f]*",
-        "PS/2 keyboard ready", r"PCI functions=[1-9]\d*", "OS> ",
+        "PS/2 keyboard ready", r"PCI functions=[1-9]\d*",
+        rf"VIRTIO-BLK: ready sectors={virtio_test_image.SECTOR_COUNT} "
+        r"queue=(?:4|8|16|32|64|128|256|512|1024)\n", "OS> ",
     ):
         offset, _ = expect(serial, process, pattern, after=offset)
     return offset, tuple(map(int, size)), int(base, 16)
 
 
-def smoke(cmd, build, accelerator, launch_message, firmware):
+def disk_stats(stream):
+    for block in qmp_command(stream, "query-blockstats"):
+        if block.get("device") == TEST_DRIVE:
+            stats = block["stats"]
+            return stats["rd_bytes"], stats["wr_bytes"]
+    raise RuntimeError("QEMU did not expose the test drive counters")
+
+
+def exercise_console(stream, serial, process, offset):
+    def command(keys, *patterns):
+        nonlocal offset
+        type_keys(stream, keys + "\n")
+        for pattern in (*patterns, "OS> "):
+            offset, _ = expect(serial, process, pattern, after=offset)
+
+    command("meq\bm", r"MEM total_pages=[1-9]\d*")
+    command("pci", r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-7] 1af4:1001 class=")
+    # Repeat the demo to exercise thread exit and stack reuse.
+    for _ in range(2):
+        command("sched", r"SCHED trace=ABABAB reclaimed=2 idle=[1-9]\d* ticks=[1-9]\d*",
+                "SCHED demo PASS")
+    command("threads", r"THREAD console\b.*state=running", r"THREAD idle\b.*state=ready",
+            r"SCHED cooperative reclaimed=4\n")
+
+    # Account for only this command, not the firmware's reads during boot.
+    before_read, before_written = disk_stats(stream)
+    command("disk", r"VIRTIO-BLK: PASS lba=2 bytes=512 write/read/compare/restore\n")
+    read, written = disk_stats(stream)
+    delta = (read - before_read, written - before_written)
+    # Read marker, backup, check pattern and verify restoration; write twice.
+    sector = virtio_test_image.SECTOR_SIZE
+    if delta != (4 * sector, 2 * sector):
+        raise RuntimeError(f"Unexpected virtio read/write byte counts: {delta}")
+    return offset
+
+
+def smoke(cmd, build, accelerator, launch_message, firmware, test_disk):
     prefix = "qemu-bios" if firmware == "bios" else "qemu"
     serial = build / f"{prefix}-serial.log"
     stderr = build / f"{prefix}-stderr.log"
@@ -208,11 +273,7 @@ def smoke(cmd, build, accelerator, launch_message, firmware):
             print(verified, flush=True)
             launch_log.write_text(f"{launch_message}\n{verified}\n")
             offset, boot_size, _ = expect_boot(serial, process, firmware)
-            for keys, output in (("meq\bm\n", r"MEM total_pages=[1-9]\d*"),
-                                 ("pci\n", r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-7] [0-9a-f]{4}:[0-9a-f]{4} class=")):
-                type_keys(stream, keys)
-                offset, _ = expect(serial, process, output, after=offset)
-                offset, _ = expect(serial, process, "OS> ", after=offset)
+            offset = exercise_console(stream, serial, process, offset)
             qmp_command(stream, "screendump", {"filename": str(screen)})
             width, height = check_screen(screen)
             if (width, height) != boot_size:
@@ -236,9 +297,6 @@ def smoke(cmd, build, accelerator, launch_message, firmware):
             if not base or not symbol or int(rip, 16) - load_address != (
                     int(symbol[1], 16) - int(base[1], 16)):
                 raise RuntimeError("Guest exception address does not resolve to os_test_exception")
-            display = BOOT_PATHS[firmware][1]
-            print(f"PASS: {firmware.upper()}/cold boot/reset, {width}x{height} {display} console, "
-                  "page/heap checks, PCI, PS/2 key input, PIT interrupts, and #UD panic")
         except Exception:
             print(serial.read_text(errors="replace")[-8000:])
             print(stderr.read_text(errors="replace")[-4000:])
@@ -250,6 +308,13 @@ def smoke(cmd, build, accelerator, launch_message, firmware):
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
+
+    # Check every byte of the guest's copy *after* QEMU releases the file.
+    checked_test_image(test_disk)
+    display = BOOT_PATHS[firmware][1]
+    print(f"PASS: {firmware.upper()}/cold boot/reset, {width}x{height} {display} console, "
+          "page/heap checks, PCI, PS/2 key input, PIT interrupts, thread scheduling, "
+          "virtio read/write/restore and #UD panic")
 
 
 def main(argv=None):
@@ -265,7 +330,7 @@ def main(argv=None):
         launch_message = f"QEMU firmware: {args.firmware.upper()}\nQEMU accelerator: {accelerator} ({reason})"
         print(launch_message, flush=True)
         if args.mode == "smoke":
-            smoke(cmd, build, accelerator, launch_message, args.firmware)
+            smoke(cmd, build, accelerator, launch_message, args.firmware, Path(tmp) / TEST_DISK)
         else:
             cmd += ["-serial", "stdio"]
             if args.mode == "debug":
