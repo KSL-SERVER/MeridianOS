@@ -50,6 +50,7 @@ make smoke
 - [兼容性规范](docs/compatibility.md)：驱动、四大子系统、跨架构转译的目标与验收方法。
 - [研发路线图](docs/roadmap.md)：阶段、依赖、里程碑和测试标准。
 - [决策记录](docs/decisions.md)：已确认目标、建议项、未决问题。
+- [启动介质与磁盘兼容](docs/boot-media.md)：ISO 打包、MBR 分区表与 Legacy BIOS 启动策略。
 
 ## 当前技术栈
 
