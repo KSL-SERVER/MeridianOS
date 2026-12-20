@@ -25,10 +25,10 @@
 
 ## 构建与运行
 
-基线环境是 Linux x86-64，工具为 Git、GNU Make、Clang/LLD 18 或 19、宿主 C 编译器、Python 3、NASM、QEMU x86-64、SeaBIOS 和普通 OVMF（不启用 Secure Boot）。Ubuntu 24.04 可安装：
+基线环境是 Linux x86-64，工具为 GNU Make、curl 7.66 或更新版本、GNU coreutils、Clang/LLD 18 或 19、宿主 C 编译器、Python 3、NASM、QEMU x86-64、SeaBIOS 和普通 OVMF（不启用 Secure Boot）。Ubuntu 24.04 可安装：
 
 ```sh
-sudo apt-get install git ca-certificates clang-18 lld-18 make gcc python3 nasm qemu-system-x86 ovmf seabios
+sudo apt-get install curl ca-certificates coreutils clang-18 lld-18 make gcc python3 nasm qemu-system-x86 ovmf seabios
 export CLANG=clang-18 LLD_LINK=lld-link-18
 make all check
 make run       # UEFI / OVMF
@@ -36,7 +36,7 @@ make run-bios  # Legacy BIOS / SeaBIOS
 make smoke     # 两条启动链
 ```
 
-首次完整构建或测试时，Make 自动从公开的 [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive) 获取锁定版本的 `scripts/` 和 `tests/`，无需登录或手工复制。可用 `make tools` 预取；缓存、离线构建和压力测试见[阶段手册](docs/bringup.md#构建与测试工具)。
+首次完整构建或测试时，Make 用 curl 从公开的 [CNB 存档仓](https://cnb.cool/sdcom-ai/MeridianOS-archive) 按完整提交 SHA 通过 raw HTTPS 下载所需脚本和测试，并逐文件校验 SHA-256。下载工具无需 Git、登录或手工复制。可用 `make tools` 预取；缓存、离线构建和压力测试见[阶段手册](docs/bringup.md#构建与测试工具)。
 
 普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请使用上例的环境变量。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式，分别写入 `build/qemu-launch.log` 与 `build/qemu-bios-launch.log`。
 
@@ -45,7 +45,7 @@ make smoke     # 两条启动链
 - 构建生成 `build/virtio-test.img`；每次运行只挂载其临时副本，不挂载宿主磁盘。
 - `make smoke` 由 QEMU 自动验证冷启动、重启、GOP/VBE 屏幕实际像素、内存自测、双 TTY 切换、PS/2 与串口输入、行编辑与模式切换、PIT 计数、PCI 枚举、线程交替运行与回收、virtio-blk 读写和异常日志，分固件保存交互/诊断串口日志和实际 PPM 截图。可以用 `make smoke-uefi` 或 `make smoke-bios` 单独验证。
 - `make debug` / `make debug-bios` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。
-- GitHub Actions 使用相同的 Make 入口，临时保存 EFI、BIOS 镜像、符号与两条启动链的测试记录。验收证据归入 CNB 存档仓，截图使用 Git LFS。CNB `SDCOM/MeridianOS` 是单向同步镜像，不是存档仓。
+- GitHub Actions 使用相同的 Make 入口，临时保存 EFI、BIOS 镜像、符号与两条启动链的测试记录。验收证据归入 CNB 存档仓，截图和构建产物使用 Git LFS。CNB `SDCOM/MeridianOS` 是单向同步镜像，不是存档仓。
 
 主仓目录：`src/boot/` 为 UEFI 与 Legacy BIOS 引导，`src/arch/x86_64/` 为平台实现，`src/kernel/` 为通用内核模块与当前控制台，`include/os/` 为内部接口。
 
