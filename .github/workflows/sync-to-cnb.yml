@@ -29,7 +29,7 @@ jobs:
         env:
           GIT_PASSWORD: ${{ secrets.GIT_PASSWORD }}
         run: |
-          if ! git fetch --no-tags "https://cnb:${GIT_PASSWORD}@cnb.cool/SDCOM/OS.git" main; then
+          if ! git fetch --no-tags "https://cnb:${GIT_PASSWORD}@cnb.cool/SDCOM/MeridianOS.git" main; then
             echo "CNB 仓库为空或无 main 分支，首次同步。"
             echo "proceed=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -55,7 +55,7 @@ jobs:
           docker run --rm \
             -v ${{ github.workspace }}:${{ github.workspace }} \
             -w ${{ github.workspace }} \
-            -e PLUGIN_TARGET_URL="https://cnb.cool/SDCOM/OS.git" \
+            -e PLUGIN_TARGET_URL="https://cnb.cool/SDCOM/MeridianOS.git" \
             -e PLUGIN_AUTH_TYPE="https" \
             -e PLUGIN_USERNAME="cnb" \
             -e PLUGIN_PASSWORD="${{ secrets.GIT_PASSWORD }}" \

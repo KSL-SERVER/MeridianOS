@@ -12,7 +12,7 @@
 
 ## 仓库与同步
 
-- GitHub `SDCOM-0415/OS` 是主仓库，CNB `SDCOM/OS` 是 GitHub Actions 单向同步镜像。不得绕过既有流程直接推送 CNB。
+- GitHub `SDCOM-0415/MeridianOS` 是主仓库，CNB `SDCOM/MeridianOS` 是 GitHub Actions 单向同步镜像。不得绕过既有流程直接推送 CNB。
 - GitHub 与 CNB 的认证凭据分离，不得暴露 Token/SSH 密钥或在日志中输出凭据。保留同步防分叉守卫；不得擅自开启无保护覆盖、重写共享历史、强制推送或修改同步镜像策略。
 
 ## Git 提交信息规范
