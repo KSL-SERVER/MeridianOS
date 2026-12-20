@@ -9,4 +9,9 @@ struct os_pci_function {
 };
 typedef void (*os_pci_visit)(const struct os_pci_function *f, void *context);
 size_t os_pci_walk(os_pci_visit visit, void *context);
+
+/* BSP only. Keep enumeration read-only; only a driver claiming a function
+ * should change its command word. */
+uint32_t os_pci_read32(const struct os_pci_function *f, uint8_t reg);
+void os_pci_set_command(const struct os_pci_function *f, uint16_t command);
 #endif
