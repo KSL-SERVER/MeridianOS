@@ -25,7 +25,7 @@
 
 ## 仓库与同步
 
-- GitHub `SDCOM-0415/MeridianOS` 是主仓库，CNB `SDCOM/MeridianOS` 是 GitHub Actions 单向同步镜像。不得绕过既有流程直接推送该镜像。
+- GitHub `KSL-SERVER/MeridianOS` 是主仓库，CNB `SDCOM/MeridianOS` 是 GitHub Actions 单向同步镜像。不得绕过既有流程直接推送该镜像。
 - [GitHub 存档仓](https://github.com/SDCOM-0415/MeridianOS-archive) 与镜像不同：构建与运行脚本（`scripts/`）、单元测试（`tests/`）和压力脚本（`stress/`）只在存档仓维护、提交。主仓只保留系统源码、文档及必要的 Makefile 和 CI 配置，不得把脚本或测试换名、内嵌或复制回主仓。
 - 变更工具时先在存档仓发布新标签，再更新主仓 Makefile 的完整 `TOOLS_COMMIT`、逐文件 SHA-256 和展示用的 `TOOLS_REF`。不得移动已发布标签；标签只用于标记版本，不参与下载。取用存档仓脚本一律用 GitHub raw HTTPS 直取：`https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive/<TOOLS_COMMIT>/<路径>`。不 clone 存档仓、不用 `main` 或标签代替提交 SHA，也不跳过校验。文件在临时目录校验通过后才进入构建缓存；主仓不提交副本。用干净检出验证 `make all check` 和 `make smoke` 两条启动链，见[阶段手册](docs/bringup.md#构建与测试工具)。
 - 验收镜像、日志和截图只提交到存档仓的 `stage<阶段号>/<主仓完整提交 SHA>/`，与其他存档文件一样直接用普通 Git 对象保存。不得提交构建缓存；归档前检查敏感信息。提交存档仓时使用默认提交信息（默认 author/committer），不要为存档单独设置提交身份。
