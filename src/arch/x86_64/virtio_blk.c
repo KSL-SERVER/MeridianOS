@@ -472,6 +472,25 @@ static bool write_verified(uint32_t lba, const uint8_t *data) {
     return transfer(lba, false) && (match(unit->sector, data, BYTES) || fail("write verification failed"));
 }
 
+/* Quick format: scan only the specified metadata. Keep the dirty mask
+ * outside the DMA buffer because each verified write reuses that buffer. */
+static bool clear_metadata(uint32_t start, uint32_t count) {
+    _Static_assert(SCAN_SECTORS <= 64, "metadata bitmap");
+    if (start >= unit->capacity || count > unit->capacity - start) return false;
+    for (unsigned base = 0; base < count; base += SCAN_SECTORS) {
+        const unsigned left = count - base;
+        const unsigned n = left < SCAN_SECTORS ? left : SCAN_SECTORS;
+        if (!request(start + base, BLK_IN, n)) return false;
+        uint64_t dirty = 0;
+        for (unsigned j = 0; j < n; ++j)
+            if (!match(unit->sector + j * BYTES, blank_sector, BYTES)) dirty |= UINT64_C(1) << j;
+        for (unsigned j = 0; j < n; ++j)
+            if ((dirty & (UINT64_C(1) << j)) && !write_verified(start + base + j, blank_sector))
+                return false;
+    }
+    return true;
+}
+
 static unsigned language_record(const uint8_t *block) {
     static const uint8_t prefix[16] = "MERIDIAN_LANG_1";
     if (!match(block, prefix, sizeof prefix) || !os_language_valid_v1(block[16]) ||
@@ -1060,17 +1079,7 @@ static bool format_metadata(uint32_t start) {
     uint8_t boot[BYTES] = {0}, info[BYTES] = {0}, fat[BYTES] = {0};
     os_data_headers_v1(boot, info, start);
     os_data_first_fat_v1(fat);
-    for (unsigned base = 0; base <= OS_DATA_ROOT; base += SCAN_SECTORS) {
-        const unsigned left = OS_DATA_ROOT + 1 - base;
-        const unsigned n = left < SCAN_SECTORS ? left : SCAN_SECTORS;
-        if (!request(start + base, BLK_IN, n)) return false;
-        uint64_t dirty = 0;
-        for (unsigned j = 0; j < n; ++j)
-            if (!match(unit->sector + j * BYTES, blank_sector, BYTES)) dirty |= UINT64_C(1) << j;
-        for (unsigned j = 0; j < n; ++j)
-            if ((dirty & (UINT64_C(1) << j)) && !write_verified(start + base + j, blank_sector))
-                return false;
-    }
+    if (!clear_metadata(start, OS_DATA_ROOT + 1)) return false;
     return write_verified(start + OS_DATA_RESERVED_SECTORS, fat) &&
            write_verified(start + OS_DATA_RESERVED_SECTORS + OS_DATA_FAT_SECTORS, fat) &&
            write_verified(start + 1, info) && write_verified(start + 7, info) &&
