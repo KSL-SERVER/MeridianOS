@@ -1,0 +1,182 @@
+#ifndef OS_SHELL_HELP_H
+#define OS_SHELL_HELP_H
+
+/* Private Shell resource table. Keep the command spelling in one place for
+ * both the grouped index and help <command>. No dispatch callbacks here:
+ * help must never invoke an operation, even for install, disk or fault. */
+enum help_group { H_OVERVIEW, H_SYSTEM, H_RESOURCES, H_POWER, H_FILES,
+                  H_LANGUAGE, H_INSTALL, H_TERMINAL };
+
+#if OS_SHELL_LOCALE
+struct help_text { const char *en, *cn, *tw; };
+#define TR(en, cn, tw) { en, cn, tw }
+#else
+struct help_text { const char *en; };
+#define TR(en, cn, tw) { en }
+#endif
+
+struct help_topic {
+    const char *name;
+    enum help_group group;
+    struct help_text syntax, arguments, description;
+};
+
+static const struct help_text usage_label = TR("Usage: ", "用法: ", "用法: ");
+static const struct help_text arguments_label = TR("Arguments: ", "参数: ", "參數: ");
+static const struct help_text description_label = TR("Description: ", "说明: ", "說明: ");
+static const struct help_text unavailable = TR("Not available in this session.",
+                                               "当前会话不可用。", "目前工作階段無法使用。");
+static const struct help_text suggestion_label = TR("Did you mean: help ", "您是否要输入: help ", "您是否要輸入: help ");
+
+#define NO_ARGS TR("", "", ""), TR("none", "无", "無")
+static const struct help_topic topics[] = {
+    {"help", H_OVERVIEW, TR("[command]", "[命令]", "[指令]"),
+     TR("Optional command name, e.g. mkdir.", "可选命令名，例如 mkdir。", "可選指令名稱，例如 mkdir。"),
+     TR("List available commands or show one command's help.",
+        "列出可用命令或查看指定命令的帮助。", "列出可用指令或查看指定指令的說明。")},
+#if OS_SHELL_TOOLS
+    {"version", H_SYSTEM, NO_ARGS,
+     TR("Show the image version and TTY ABI.", "显示镜像版本和 TTY ABI。", "顯示映像版本與 TTY ABI。")},
+    {"clear", H_SYSTEM, NO_ARGS,
+     TR("Clear this terminal's screen without erasing its history.",
+        "清空当前终端的屏幕，保留命令历史。", "清除目前終端的畫面，保留指令歷史。")},
+    {"uptime", H_SYSTEM, NO_ARGS,
+     TR("Show time since boot as hours:minutes:seconds.",
+        "显示开机时长（时:分:秒）。", "顯示開機時間長度（時:分:秒）。")},
+    {"date", H_SYSTEM, NO_ARGS,
+     TR("Read the hardware clock without time zone conversion.",
+        "读取硬件时钟，不转换时区。", "讀取硬體時鐘，不轉換時區。")},
+    {"uname", H_SYSTEM, NO_ARGS,
+     TR("Show the system name and architecture.", "显示系统名称和架构。", "顯示系統名稱與架構。")},
+    {"whoami", H_SYSTEM, NO_ARGS,
+     TR("Show the fixed shell identity, not a login account.",
+        "显示固定的 Shell 身份，不代表登录账号。", "顯示固定的 Shell 身分，不代表登入帳號。")},
+    {"hostname", H_SYSTEM, NO_ARGS,
+     TR("Show the built-in host name.", "显示内置主机名。", "顯示內建主機名稱。")},
+    {"env", H_SYSTEM, NO_ARGS,
+     TR("Show the host, user, language and terminal.",
+        "显示主机、用户、语言和终端。", "顯示主機、使用者、語言與終端。")},
+    {"history", H_SYSTEM, NO_ARGS,
+     TR("List up to 12 recent commands on this terminal.",
+        "列出当前终端最近的 12 条命令。", "列出目前終端最近的 12 筆指令。")},
+    {"ps", H_RESOURCES, NO_ARGS,
+     TR("List kernel threads and their states, like threads.",
+        "列出内核线程及其状态，与 threads 相同。", "列出核心執行緒及狀態，與 threads 相同。")},
+    {"free", H_RESOURCES, NO_ARGS,
+     TR("Show total, used and free physical memory in KiB.",
+        "显示物理内存的总量、已用量和可用量（KiB）。", "顯示實體記憶體總量、已用量與可用量（KiB）。")},
+    {"mem", H_RESOURCES, NO_ARGS,
+     TR("Show page counts and the page table root address.",
+        "显示内存页数和页表根地址。", "顯示記憶體頁數與頁表根位址。")},
+    {"pci", H_RESOURCES, NO_ARGS,
+     TR("List PCI functions with device, vendor and class IDs.",
+        "列出 PCI 设备的功能、厂商和类别编号。", "列出 PCI 裝置的功能、廠商與類別編號。")},
+    {"ticks", H_RESOURCES, NO_ARGS,
+     TR("Show PIT ticks since boot.", "显示开机以来的 PIT 计时次数。", "顯示開機以來的 PIT 計時次數。")},
+    {"threads", H_RESOURCES, NO_ARGS,
+     TR("Show kernel thread states, dispatch counts and reclamation.",
+        "显示内核线程状态、调度次数和回收情况。", "顯示核心執行緒狀態、排程次數與回收情形。")},
+    {"sched", H_RESOURCES, NO_ARGS,
+     TR("Run the cooperative scheduling and thread cleanup test.",
+        "测试协作调度和线程回收。", "測試協作排程與執行緒回收。")},
+    {"disk", H_RESOURCES, NO_ARGS,
+     TR("Test write, read and restore on the marked virtio test disk.",
+        "在指定的 virtio 测试盘上测试写入、读取和还原。", "在指定的 virtio 測試磁碟上測試寫入、讀取與還原。")},
+    {"reboot", H_POWER, NO_ARGS,
+     TR("Restart QEMU q35 immediately. RAMFS data will be lost.",
+        "立即重启 QEMU q35，RAMFS 数据将丢失。", "立即重新啟動 QEMU q35，RAMFS 資料將遺失。")},
+    {"shutdown", H_POWER, NO_ARGS,
+     TR("Power off QEMU q35 immediately. RAMFS data will be lost.",
+        "立即关闭 QEMU q35，RAMFS 数据将丢失。", "立即關閉 QEMU q35，RAMFS 資料將遺失。")},
+    {"fault", H_POWER, NO_ARGS,
+     TR("Warning: trigger a test exception and halt the system.",
+        "警告: 触发测试异常，系统将停止运行。", "警告: 觸發測試例外，系統將停止運作。")},
+#endif
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    {"ls", H_FILES, TR("[path]", "[路径]", "[路徑]"),
+     TR("File or directory; defaults to the current directory.",
+        "文件或目录，默认使用当前目录。", "檔案或目錄，預設使用目前目錄。"),
+     TR("List a file or the contents of a directory.",
+        "列出文件名或目录内容。", "列出檔名或目錄內容。")},
+    {"cd", H_FILES, TR("[directory]", "[目录]", "[目錄]"),
+     TR("Directory; .. goes up, no argument selects /.",
+        "目录路径，.. 返回上级，省略时进入 /。", "目錄路徑，.. 回到上層，省略時進入 /。"),
+     TR("Change this terminal's working directory.",
+        "切换当前终端的工作目录。", "切換目前終端的工作目錄。")},
+    {"pwd", H_FILES, NO_ARGS,
+     TR("Show the absolute path of the working directory.",
+        "显示工作目录的绝对路径。", "顯示工作目錄的絕對路徑。")},
+    {"cat", H_FILES, TR("<file>", "<文件>", "<檔案>"),
+     TR("Path to a text file.", "文本文件路径。", "文字檔案路徑。"),
+     TR("Print the file contents.", "显示文件内容。", "顯示檔案內容。")},
+    {"write", H_FILES, TR("<file> <text>", "<文件> <文本>", "<檔案> <文字>"),
+     TR("File path and one line of nonempty ASCII text.",
+        "文件路径和一行非空 ASCII 文本。", "檔案路徑與一行非空 ASCII 文字。"),
+     TR("Create or overwrite the file, adding a final newline.",
+        "创建或覆盖文件，在末尾加入换行。", "建立或覆寫檔案，在結尾加入換行。")},
+    {"mkdir", H_FILES, TR("<directory>", "<目录>", "<目錄>"),
+     TR("New directory path; the parent must exist.",
+        "新目录的路径，上级目录必须已存在。", "新目錄的路徑，上層目錄必須已存在。"),
+     TR("Create a directory. Example: mkdir docs",
+        "创建目录。示例: mkdir docs", "建立目錄。範例: mkdir docs")},
+    {"rm", H_FILES, TR("<path>", "<路径>", "<路徑>"),
+     TR("Path to a file or an empty directory.",
+        "文件或空目录的路径。", "檔案或空目錄的路徑。"),
+     TR("Remove the item immediately without recursive deletion.",
+        "立即删除指定项，不递归删除。", "立即刪除指定項目，不遞迴刪除。")},
+    {"cp", H_FILES, TR("<file> <destination>", "<文件> <目标>", "<檔案> <目標>"),
+     TR("Source file and a new path or existing directory.",
+        "源文件和新路径或已有目录。", "來源檔案與新路徑或現有目錄。"),
+     TR("Copy one file without overwriting.", "复制文件，不覆盖已有文件。", "複製檔案，不覆寫現有檔案。")},
+    {"mv", H_FILES, TR("<source> <destination>", "<源> <目标>", "<來源> <目標>"),
+     TR("Source path and a new path or existing directory.",
+        "源路径和新路径或已有目录。", "來源路徑與新路徑或現有目錄。"),
+     TR("Move or rename without overwrite. FAT32: rename dirs in place only.",
+        "移动或改名，不覆盖。FAT32 目录仅能在原位置改名。",
+        "移動或改名，不覆寫。FAT32 目錄僅能在原位置改名。")},
+    {"touch", H_FILES, TR("<file>", "<文件>", "<檔案>"),
+     TR("File path.", "文件路径。", "檔案路徑。"),
+     TR("Create an empty file if missing. Does not update timestamps.",
+        "文件不存在时创建空文件，不更新时间戳。", "檔案不存在時建立空檔，不更新時間戳記。")},
+    {"edit", H_FILES, TR("<file>", "<文件>", "<檔案>"),
+     TR("New or existing text file.", "新建或已有的文本文件。", "新建或現有的文字檔案。"),
+     TR("Add lines: :p view, :d drop last, :clear erase, :wq save, :q cancel.",
+        "追加行。:p 预览 :d 删除末行 :clear 清空 :wq 保存退出 :q 放弃退出",
+        "追加行。:p 預覽 :d 刪除末行 :clear 清空 :wq 儲存離開 :q 放棄離開")},
+    {"df", H_FILES, NO_ARGS,
+     TR("Show the current file system, usage and limits.",
+        "显示当前文件系统的用量和限制。", "顯示目前檔案系統的用量與限制。")},
+#endif
+#if OS_SHELL_LOCALE
+    {"lang", H_LANGUAGE, TR("[en|zh-CN|zh-TW]", "[en|zh-CN|zh-TW]", "[en|zh-CN|zh-TW]"),
+     TR("English, Simplified Chinese or Traditional Chinese; omit to query.",
+        "英文、简体中文或繁体中文，省略时查看当前语言。",
+        "英文、簡體中文或繁體中文，省略時查看目前語言。"),
+     TR("Set all terminals' language. Save if a settings disk is present.",
+        "切换所有终端的语言。有可用的设置盘时保存。", "切換所有終端的語言。有可用的設定磁碟時儲存。")},
+#endif
+#if OS_SHELL_INSTALLER
+    {"install", H_INSTALL, TR("[vd0 uefi|legacy]", "[vd0 uefi|legacy]", "[vd0 uefi|legacy]"),
+     TR("Marked test disk vd0 and one boot mode; omit both to check.",
+        "指定测试盘 vd0 和一种启动模式，省略两者时查看目标。",
+        "指定測試磁碟 vd0 與一種啟動模式，省略兩者時查看目標。"),
+     TR("Install from Live media. Confirmation erases vd0. Ctrl+C cancels.",
+        "从 Live 介质安装。确认后会清除 vd0，按 Ctrl+C 取消。",
+        "從 Live 媒體安裝。確認後會清除 vd0，按 Ctrl+C 取消。")},
+#endif
+    {"tty", H_TERMINAL, NO_ARGS,
+     TR("Show terminal number, input mode, echo and interrupt settings.",
+        "显示终端编号、输入模式、回显和中断设置。", "顯示終端編號、輸入模式、回顯與中斷設定。")},
+    {"echo", H_TERMINAL, TR("on|off", "on|off", "on|off"),
+     TR("on shows typed input; off hides it.",
+        "on 显示输入，off 隐藏输入。", "on 顯示輸入，off 隱藏輸入。"),
+     TR("Set input echo on this terminal.", "设置当前终端的输入回显。", "設定目前終端的輸入回顯。")},
+    {"raw", H_TERMINAL, NO_ARGS,
+     TR("Read a raw byte, print its hex value and restore input mode.",
+        "读取一个原始字节，显示十六进制值后恢复输入模式。",
+        "讀取一個原始位元組，顯示十六進位值後恢復輸入模式。")},
+};
+#undef NO_ARGS
+#undef TR
+
+#endif

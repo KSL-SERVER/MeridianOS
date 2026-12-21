@@ -4,6 +4,7 @@
 #include <os/shell_files.h>
 #include <os/shell.h>
 #include <os/shell_tools.h>
+#include "shell_help.h"
 
 static bool equal(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
@@ -27,6 +28,8 @@ void os_shell_message_v1(struct os_shell *s, const char *key) {
         (void)os_module_release_v1(ref.token);
         return;
     }
+#elif OS_SHELL_LOCALE && defined(OS_SHELL_HOST_TEST)
+    key = os_tr_v1(key);
 #endif
     put(s, key);
 }
@@ -97,7 +100,6 @@ static void prompt(struct os_shell *s) {
     tty_name(s); put(s, " OS> ");
 }
 
-#if OS_SHELL_LOCALE || OS_SHELL_INSTALLER
 static const char *argument(const char *line, const char *key) {
     while (*key && *line == *key) { ++key; ++line; }
     if (*key || (*line && *line != ' ')) return 0;
@@ -105,7 +107,103 @@ static const char *argument(const char *line, const char *key) {
     return line;
 }
 
+static const char *help_text(const struct help_text *text, unsigned lang) {
+#if OS_SHELL_LOCALE
+    if (lang == 2) return text->cn;
+    if (lang == 3) return text->tw;
+#else
+    (void)lang;
 #endif
+    return text->en;
+}
+
+static bool help_available(enum help_group group) {
+    switch (group) {
+#if OS_SHELL_TOOLS
+    case H_SYSTEM: case H_RESOURCES: case H_POWER:
+        return module_active(OS_MOD_TOOLS);
+#endif
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    case H_FILES:
+        return os_shell_files_ready_v1();
+#endif
+#if OS_SHELL_LOCALE
+    case H_LANGUAGE:
+        return module_active(OS_MOD_LOCALE);
+#endif
+#if OS_SHELL_INSTALLER
+    case H_INSTALL:
+        return module_active(OS_MOD_INSTALLER);
+#endif
+    case H_OVERVIEW: case H_TERMINAL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void help_group(struct os_shell *s, enum help_group group, const char *title) {
+    if (!help_available(group)) return;
+    msg(s, title);
+    for (size_t i = 0; i < sizeof topics / sizeof topics[0]; ++i) {
+        if (topics[i].group != group) continue;
+        put(s, " "); put(s, topics[i].name);
+        if (group == H_LANGUAGE || group == H_INSTALL) {
+            put(s, " "); put(s, topics[i].syntax.en);
+        }
+    }
+    put(s, group == H_INSTALL ? " (Live media)\n" : "\n");
+}
+
+static void show_help(struct os_shell *s, const char *query) {
+    if (!*query) {
+        msg(s, "help - commands\n");
+        help_group(s, H_SYSTEM, "System:");
+        help_group(s, H_RESOURCES, "Resources:");
+        help_group(s, H_POWER, "Power:");
+        help_group(s, H_FILES, "Files:");
+        help_group(s, H_LANGUAGE, "Language:");
+        help_group(s, H_INSTALL, "Install:");
+        help_group(s, H_TERMINAL, "Terminal:");
+        msg(s, "Ctrl+C - cancel input    Ctrl+U - erase line\n");
+        return;
+    }
+
+    unsigned lang = language_id();
+    const char *suggestion = 0;
+    size_t matches = 0;
+    for (size_t i = 0; i < sizeof topics / sizeof topics[0]; ++i) {
+        const struct help_topic *t = &topics[i];
+        size_t n = 0;
+        while (t->name[n] && query[n] == t->name[n]) ++n;
+        if (query[n] && query[n] != ' ') continue;
+        if (t->name[n]) {
+            /* Prefix suggestions are informational, never abbreviations. */
+            if (help_available(t->group)) { ++matches; suggestion = t->name; }
+            continue;
+        }
+        while (query[n] == ' ') ++n;
+        if (query[n]) { /* Extra operands: show the help command's syntax. */
+            show_help(s, "help");
+            return;
+        }
+        put(s, help_text(&usage_label, lang)); put(s, t->name);
+        const char *syntax = help_text(&t->syntax, lang);
+        if (*syntax) { put(s, " "); put(s, syntax); }
+        put(s, "\n"); put(s, help_text(&arguments_label, lang));
+        put(s, help_text(&t->arguments, lang)); put(s, "\n");
+        put(s, help_text(&description_label, lang));
+        put(s, help_text(&t->description, lang)); put(s, "\n");
+        if (!help_available(t->group)) {
+            put(s, help_text(&unavailable, lang)); put(s, "\n");
+        }
+        return;
+    }
+    msg(s, "Unknown command. Type help.\n");
+    if (matches == 1) {
+        put(s, help_text(&suggestion_label, lang)); put(s, suggestion); put(s, "?\n");
+    }
+}
 
 #if OS_SHELL_INSTALLER
 #ifndef OS_SHELL_HOST_TEST
@@ -202,6 +300,8 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 #endif
     }
 #endif
+    const char *query = argument(line, "help");
+    if (query) { show_help(s, query); return; }
 #if OS_SHELL_INSTALLER
     if (install_command(s, line)) return;
 #endif
@@ -239,28 +339,7 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
     }
 #endif
 #endif
-    if (equal(line, "help")) {
-        msg(s, "help - commands\n");
-#if OS_SHELL_TOOLS
-        if (module_active(OS_MOD_TOOLS)) {
-            msg(s, "System: version clear uptime date uname whoami hostname env history\n");
-            msg(s, "Resources: ps free mem pci ticks threads sched disk\n");
-            msg(s, "Power: reboot shutdown fault\n");
-        }
-#endif
-#if OS_SHELL_RAMFS || OS_SHELL_FAT32
-        if (os_shell_files_ready_v1())
-            msg(s, "Files: ls cd pwd cat write mkdir rm cp mv touch edit df\n");
-#endif
-#if OS_SHELL_LOCALE
-        if (module_active(OS_MOD_LOCALE)) msg(s, "Language: lang [en|zh-CN|zh-TW]\n");
-#endif
-#if OS_SHELL_INSTALLER
-        if (module_active(OS_MOD_INSTALLER)) msg(s, "Install: install [vd0 uefi|legacy] (Live media)\n");
-#endif
-        msg(s, "Terminal: tty echo raw\n");
-        msg(s, "Ctrl+C - cancel input    Ctrl+U - erase line\n");
-    } else if (equal(line, "tty")) {
+    if (equal(line, "tty")) {
         tty_name(s);
         put(s, attrs.flags & OS_TTY_ICANON ? " canonical" : " raw");
         put(s, attrs.flags & OS_TTY_ECHO ? " echo=on" : " echo=off");
