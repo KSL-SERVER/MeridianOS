@@ -1,0 +1,29 @@
+#ifndef OS_AHCI_H
+#define OS_AHCI_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <os/pci.h>
+
+/* Private synchronous transport for the disk policy provider. Zero-based
+ * local slot numbers; no hotplug. Only direct ATA DMA disks with 512-byte
+ * logical sectors are usable. Never pass raw write access to the shell. */
+struct os_ahci_disk_v1 {
+    struct os_pci_function pci;
+    uint64_t sectors;
+    char model[41];
+    uint8_t port;
+    bool supports_flush;
+};
+
+/* Call once, on the BSP with the PIT running. A return larger than limit
+ * denotes overflow: the caller must not offer a partial target inventory. */
+unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit);
+bool os_ahci_same_v1(unsigned index);
+bool os_ahci_read_v1(unsigned index, uint64_t lba, unsigned blocks, void *data); /* 1..64 */
+bool os_ahci_write_v1(unsigned index, uint64_t lba, const void *data); /* one sector */
+bool os_ahci_flush_v1(unsigned index);
+bool os_ahci_blank_v1(unsigned index); /* Complete read-only scan. */
+void os_ahci_quarantine_v1(unsigned index);
+
+#endif
