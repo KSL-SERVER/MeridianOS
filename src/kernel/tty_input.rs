@@ -108,15 +108,21 @@ pub extern "C" fn os_tty_edit_v1(line: &mut Line, key: u32) -> bool {
                 line.cursor -= 1;
             }
             let mut carry = 0;
-            for cell in line.bytes.iter_mut().take(len).skip(line.cursor as usize).rev() {
-                core::mem::swap(cell, &mut carry);
+            let mut i = len;
+            while i > line.cursor as usize {
+                i -= 1;
+                if let Some(cell) = line.bytes.get_mut(i) {
+                    core::mem::swap(cell, &mut carry);
+                }
             }
             line.length -= 1;
         }
         0..=255 if len + 1 < CAPACITY => {
             let mut carry = key as u8;
-            for cell in line.bytes.iter_mut().take(len + 1).skip(line.cursor as usize) {
-                core::mem::swap(cell, &mut carry);
+            for i in line.cursor as usize..=len {
+                if let Some(cell) = line.bytes.get_mut(i) {
+                    core::mem::swap(cell, &mut carry);
+                }
             }
             if let Some(end) = line.bytes.get_mut(len + 1) {
                 *end = 0;
