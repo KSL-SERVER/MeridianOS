@@ -297,7 +297,7 @@ static void show_help(struct os_shell *s, const char *query) {
 #if OS_SHELL_INSTALLER
 enum {
     INSTALL_AUTO_UEFI = 1, INSTALL_AUTO_BIOS, /* marked automation, not a menu */
-    INSTALL_DISK, INSTALL_MODE, INSTALL_LANGUAGE, INSTALL_CONFIRM
+    INSTALL_DISK, INSTALL_MODE, INSTALL_LANGUAGE, INSTALL_REVIEW, INSTALL_CONFIRM
 };
 
 /* The other VT may change the global locale between any two wizard
@@ -325,21 +325,41 @@ static void install_progress(void *context, unsigned percent) {
 }
 #endif
 
-static bool installer_call(struct os_shell *s, bool execute, bool uefi,
-                           const struct os_install_disk_v1 *disk) {
+/* These paths are deliberately separate: a typed automation command can
+ * never authorize overwriting an unmarked disk, even with a stale selection. */
+static bool installer_test(struct os_shell *s, bool execute, bool uefi) {
+#ifndef OS_SHELL_HOST_TEST
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_INSTALLER, OS_MODULE_ABI_V1,
+                             offsetof(struct os_installer_module_v1, run_confirmed), &ref) != OS_MODULE_OK)
+        return false;
+    const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
+    const bool result = !execute ? api->available() :
+        api->run_localized && api->run_localized(NULL, uefi, s->install_target_language, install_progress, s);
+    (void)os_module_release_v1(ref.token);
+    return result;
+#else
+    (void)s; (void)execute; (void)uefi;
+    return false;
+#endif
+}
+
+static enum os_install_result_v1 installer_confirmed(struct os_shell *s) {
 #ifndef OS_SHELL_HOST_TEST
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_INSTALLER, OS_MODULE_ABI_V1,
                              sizeof(struct os_installer_module_v1), &ref) != OS_MODULE_OK)
-        return false;
+        return OS_INSTALL_FAILED;
     const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
-    const bool result = !execute ? api->available() :
-        api->run_localized && api->run_localized(disk, uefi, s->install_target_language, install_progress, s);
+    enum os_install_result_v1 result = OS_INSTALL_FAILED;
+    if (api->run_confirmed)
+        result = api->run_confirmed(&s->install_disks[s->install_index], s->install_uefi,
+                                    s->install_target_language, install_progress, s);
     (void)os_module_release_v1(ref.token);
     return result;
 #else
-    (void)s; (void)execute; (void)uefi; (void)disk;
-    return false;
+    (void)s;
+    return OS_INSTALL_FAILED;
 #endif
 }
 
@@ -351,8 +371,9 @@ static uint32_t installer_disks(struct os_install_disk_v1 *disks, bool *live) {
                              sizeof(struct os_installer_module_v1), &ref) != OS_MODULE_OK)
         return 0;
     const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
-    if (live) *live = true;
-    const uint32_t found = api->list(disks, OS_INSTALL_DISK_LIMIT);
+    const bool ready = api->list && api->run_confirmed;
+    if (live) *live = ready;
+    const uint32_t found = ready ? api->list(disks, OS_INSTALL_DISK_LIMIT) : 0;
     (void)os_module_release_v1(ref.token);
     return found;
 #else
@@ -412,8 +433,8 @@ void os_shell_disk_row_v1(struct os_shell *s, const struct os_install_disk_v1 *d
     put(s, "]");
     const char *state = "Unsupported";
     switch (disk->state) {
-    case OS_INSTALL_DISK_CANDIDATE: state = wizard ? "Candidate (must be blank)" : 0; break;
-    case OS_INSTALL_DISK_PROTECTED: state = wizard ? "Protected or contains data" : 0; break;
+    case OS_INSTALL_DISK_CANDIDATE: state = wizard ? "Available for installation" : 0; break;
+    case OS_INSTALL_DISK_PROTECTED: state = wizard ? "Protected" : 0; break;
     case OS_INSTALL_DISK_READONLY: state = "Read-only"; break;
     case OS_INSTALL_DISK_ERROR: state = "I/O unavailable"; break;
     }
@@ -429,10 +450,24 @@ static bool installer_cancel(struct os_shell *s) {
     return true;
 }
 
-static bool installer_result(struct os_shell *s, bool ok, bool normal) {
-    if (ok) install_msg(s, "Installation complete. Remove the live media before booting the target.\n");
-    else if (normal) install_msg(s, "Installation stopped. Check that the selected disk is unchanged and blank. Do not boot it.\n");
-    else install_msg(s, "Installation failed. Do not boot the target.\n");
+static bool installer_result(struct os_shell *s, enum os_install_result_v1 result) {
+    switch (result) {
+    case OS_INSTALL_OK:
+        install_msg(s, "Installation complete. Remove the live media before booting the target.\n");
+        break;
+    case OS_INSTALL_CHANGED:
+        install_msg(s, "Target disk changed. Select the disk again.\n");
+        break;
+    case OS_INSTALL_PROTECTED:
+        install_msg(s, "Target disk is protected or unsupported.\n");
+        break;
+    case OS_INSTALL_IO_ERROR:
+        install_msg(s, "Disk I/O error. Check the disk and its connection. Do not boot the target.\n");
+        break;
+    default:
+        install_msg(s, "Installation failed. Do not boot the target.\n");
+        break;
+    }
     return true;
 }
 
@@ -449,8 +484,8 @@ static bool eligible(const struct os_shell *s, unsigned i) {
            s->install_disks[i].state == OS_INSTALL_DISK_CANDIDATE;
 }
 
-/* Last row is Back (Cancel on the first screen), except on the final
- * screen: Back comes FIRST so repeated Enter can never authorize writes. */
+/* Both destructive choices require a fresh Down + Enter. Back comes first
+ * on those two screens so repeated Enter can never authorize writes. */
 static unsigned last_row(const struct os_shell *s) {
     switch (s->install_mode) {
     case INSTALL_DISK: return s->install_count;
@@ -471,17 +506,18 @@ static void install_summary(struct os_shell *s) {
         install_msg(s, "Boot: 62 MiB, DATA: 62 MiB. Remaining space will be unused.\n");
     char name[4];
     os_shell_disk_name_v1(disk, name);
-    install_msg(s, "All data on "); put(s, name);
-    install_msg(s, " will be erased. Boot mode: ");
+    install_msg(s, "Warning: "); put(s, name);
+    install_msg(s, " will be repartitioned. All data will be lost!\nBoot mode: ");
     put(s, s->install_uefi ? "UEFI\n" : "Legacy BIOS\n");
     install_msg(s, "Language:"); put(s, " ");
-    put(s, install_languages[s->install_target_language]); put(s, "\n\n");
+    put(s, install_languages[s->install_target_language]); put(s, "\n");
+    install_msg(s, "This is not a secure erase. Some data may be recoverable.\n\n");
 }
 
 static void install_draw(struct os_shell *s) {
     (void)os_tty_clear(&s->device);
     put(s, "Meridian OS | install ["); decimal(s, s->install_mode - INSTALL_DISK + 1);
-    put(s, "/4]\n\n");
+    put(s, "/5]\n\n");
     const unsigned last = last_row(s);
     switch (s->install_mode) {
     case INSTALL_DISK:
@@ -502,17 +538,21 @@ static void install_draw(struct os_shell *s) {
             marker(s, i); put(s, install_languages[i + 1]); put(s, "\n");
         }
         break;
+    case INSTALL_REVIEW:
     case INSTALL_CONFIRM: {
         char name[4];
         os_shell_disk_name_v1(&s->install_disks[s->install_index], name);
-        install_msg(s, "Confirm installation\n\n");
+        const bool review = s->install_mode == INSTALL_REVIEW;
+        install_msg(s, review ? "Confirm disk replacement\n\n" : "Confirm installation\n\n");
         install_summary(s);
         marker(s, 0); install_msg(s, "Back\n");
-        marker(s, 1); install_msg(s, "Erase and install on "); put(s, name); put(s, "\n");
+        marker(s, 1);
+        install_msg(s, review ? "Confirm data loss on " : "Repartition and install on ");
+        put(s, name); put(s, "\n");
         break;
     }
     }
-    if (s->install_mode != INSTALL_CONFIRM) {
+    if (s->install_mode < INSTALL_REVIEW) {
         marker(s, last);
         install_msg(s, s->install_mode == INSTALL_DISK ? "Cancel\n" : "Back\n");
     }
@@ -533,27 +573,20 @@ static void install_step(struct os_shell *s, unsigned step) {
 static void install_finish(struct os_shell *s, bool confirmed) {
     const bool closed = os_tty_menu_v1(&s->device, false);
     (void)os_tty_clear(&s->device);
-    if (!confirmed || !closed || !eligible(s, s->install_index)) {
+    if (!confirmed || s->install_mode != INSTALL_CONFIRM || !closed || !eligible(s, s->install_index)) {
         (void)installer_cancel(s);
         return;
     }
-    const struct os_install_disk_v1 *disk = &s->install_disks[s->install_index];
     s->install_mode = 0;
     install_summary(s);
-    if (disk->type == OS_INSTALL_DISK_AHCI)
-        install_msg(s, "Checking for a blank disk. Larger disks take longer.\n");
-    /* The storage provider rechecks the original identity, controller,
-     * capacity and complete blank scan before permitting any writes. */
-    (void)installer_result(s, installer_call(s, true, s->install_uefi, disk), true);
+    install_msg(s, "Checking the target disk.\n");
+    (void)installer_result(s, installer_confirmed(s));
 }
 
 static void install_event(struct os_shell *s, int event) {
     unsigned i = s->install_cursor;
     const unsigned last = last_row(s);
-    if (event == OS_TTY_MENU_RESUME) {
-        if (s->install_mode == INSTALL_CONFIRM) s->install_cursor = 0;
-        install_draw(s);
-    } else if (event == OS_TTY_MENU_UP || event == OS_TTY_MENU_DOWN) {
+    if (event == OS_TTY_MENU_UP || event == OS_TTY_MENU_DOWN) {
         /* Skip protected inventory rows. Stop at either end instead of
          * wrapping from Back onto the destructive action. */
         do {
@@ -570,7 +603,7 @@ static void install_event(struct os_shell *s, int event) {
     } else if (event == OS_TTY_INTR) {
         install_finish(s, false);
     } else if (event == OS_TTY_MENU_BACK ||
-               (event == OS_TTY_MENU_ENTER && i == (s->install_mode == INSTALL_CONFIRM ? 0 : last))) {
+               (event == OS_TTY_MENU_ENTER && i == (s->install_mode >= INSTALL_REVIEW ? 0 : last))) {
         if (s->install_mode == INSTALL_DISK) install_finish(s, false);
         else install_step(s, s->install_mode - 1);
     } else if (event == OS_TTY_MENU_ENTER) {
@@ -581,11 +614,17 @@ static void install_event(struct os_shell *s, int event) {
             break;
         case INSTALL_MODE: s->install_uefi = i == 1; break;
         case INSTALL_LANGUAGE: s->install_target_language = i + 1; break;
+        case INSTALL_REVIEW:
+            if (i != 1) { install_finish(s, false); return; }
+            break;
         case INSTALL_CONFIRM: install_finish(s, i == 1); return;
         }
         install_step(s, s->install_mode + 1);
-    } else if (s->install_mode == INSTALL_CONFIRM && i != 0) {
-        install_step(s, INSTALL_CONFIRM);
+    } else if (s->install_mode >= INSTALL_REVIEW) {
+        /* A VT switch or unexpected key invalidates BOTH approvals. */
+        install_step(s, INSTALL_REVIEW);
+    } else if (event == OS_TTY_MENU_RESUME) {
+        install_draw(s);
     }
 }
 
@@ -594,7 +633,7 @@ static bool install_command(struct os_shell *s, const char *line) {
         const bool uefi = s->install_mode == INSTALL_AUTO_UEFI;
         if (!equal(line, "ERASE vd0")) return installer_cancel(s);
         s->install_mode = 0;
-        return installer_result(s, installer_call(s, true, uefi, 0), false);
+        return installer_result(s, installer_test(s, true, uefi) ? OS_INSTALL_OK : OS_INSTALL_FAILED);
     }
     const char *arg = argument(line, "install");
     if (!arg) return false;
@@ -621,7 +660,7 @@ static bool install_command(struct os_shell *s, const char *line) {
                 os_shell_disk_row_v1(s, &s->install_disks[i], true);
             install_msg(s, found > OS_INSTALL_DISK_LIMIT ?
                 "Too many disks. Disconnect extra disks and reboot.\n" :
-                "No eligible install target. Attach a blank writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");
+                "No eligible install target. Attach a writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");
         } else if (!os_tty_menu_v1(&s->device, true)) {
             install_msg(s, "TTY busy: settings unchanged.\n");
         } else {
@@ -634,7 +673,7 @@ static bool install_command(struct os_shell *s, const char *line) {
     /* Historical, explicitly marked automation path. Not advertised to
      * normal installations and never accepts an unmarked device. */
     if (equal(arg, "--test-target")) {
-        install_msg(s, installer_call(s, false, false, 0) ?
+        install_msg(s, installer_test(s, false, false) ?
             "Available target: vd0 (marked 64/128 MiB disposable virtio disk)\n" :
             "No eligible install target. Boot live media and attach a marked disposable disk.\n");
         return true;
@@ -644,7 +683,7 @@ static bool install_command(struct os_shell *s, const char *line) {
         install_msg(s, "Usage: install\n");
         return true;
     }
-    if (installer_call(s, false, false, 0)) {
+    if (installer_test(s, false, false)) {
         s->install_mode = uefi ? INSTALL_AUTO_UEFI : INSTALL_AUTO_BIOS;
         install_msg(s, "All data on vd0 will be erased. Type ERASE vd0 to continue or Ctrl+C to cancel.\n");
     } else {
