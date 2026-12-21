@@ -1,5 +1,5 @@
 #include <os/arch.h>
-#include <os/data_io.h>
+#include <os/disk_layout.h>
 #include <os/interrupts.h>
 #include <os/install_io.h>
 #include <os/locale.h>
@@ -68,7 +68,7 @@ struct drive {
     struct os_pci_function pci;
     const char *failure;
     enum disk_kind kind;
-    uint32_t capacity, features, bar, subsystem, revision;
+    uint32_t capacity, features, bar, subsystem, revision, epoch;
     uint64_t reported_sectors, identity;
     uint16_t count, io, previous_command;
     uint8_t status, type, state, port, sata_index;
@@ -89,11 +89,34 @@ static bool operational(void) {
 static struct drive *transaction;
 #endif
 
+/* Serialized BSP-only requests. No user-supplied LBA reaches a write.
+ * The selected FAT32 service sees only partition-relative data sectors.
+ * A management transaction has a separate, short-lived metadata window. */
+static struct drive *mounted;
+static uint32_t mount_start;
+static bool auto_released;
+static struct drive *editing;
+static uint32_t edit_start;
+
+static bool manager_writable_lba(uint32_t lba) {
+    if (unit != editing || unit == mounted || unit->installing ||
+        (unit->kind != PROTECTED && unit->kind != BLANK)) return false;
+    if (!edit_start) return lba == 0;
+    return lba >= edit_start && lba - edit_start <= OS_DATA_ROOT;
+}
+
 #if OS_SHELL_FAT32
+static struct drive *data_provider(void) {
+    return mounted ? mounted : (auto_released ? NULL : local_disk);
+}
+static uint32_t data_start(void) {
+    return mounted ? mount_start : OS_DATA_PARTITION_START;
+}
 static bool data_writable_lba(uint32_t lba) {
-    return unit->data_ready && unit->kind == INSTALLED && unit->capacity >= OS_INSTALL_DATA_SECTORS &&
-           lba >= OS_DATA_PARTITION_START + OS_DATA_RESERVED_SECTORS &&
-           lba < OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS;
+    const uint32_t start = data_start();
+    return unit == data_provider() && unit->data_ready &&
+           (unit->kind == INSTALLED || (unit == mounted && unit->kind == PROTECTED)) &&
+           lba >= start + OS_DATA_RESERVED_SECTORS && lba < start + OS_DATA_PARTITION_SECTORS;
 }
 #else
 #define data_writable_lba(lba) false
@@ -142,7 +165,7 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
             !((unit->kind == DEMO && (lba == TEST_LBA || lba == DEMO_LANGUAGE)) ||
               ((unit->kind == TARGET || unit->kind == INSTALLED) && lba == TARGET_LANGUAGE) ||
               (unit->installing && ((unit->kind == TARGET && lba != TARGET_MARKER) ||
-                                     unit->kind == BLANK)) || data_writable_lba(lba)))))
+                                     unit->kind == BLANK)) || data_writable_lba(lba) || manager_writable_lba(lba)))))
         return fail("invalid request or device not ready");
 
 #if OS_AHCI
@@ -204,6 +227,14 @@ static const uint8_t *install_marker(void) {
 static bool capacity_ok(void) {
     return unit->reported_sectors == unit->capacity &&
            os_install_capacity_v1(unit->type, unit->reported_sectors);
+}
+
+/* Transitional Virtio data-only disks need not have the installer's
+ * exact fixture sizes. Keep the existing installer gates unchanged. */
+static bool data_capacity(void) {
+    return capacity_ok() || (unit->type == OS_INSTALL_DISK_VIRTIO &&
+        unit->capacity == unit->reported_sectors && unit->capacity >= OS_INSTALL_SECTORS &&
+        unit->capacity <= OS_INSTALL_AHCI_MAX_SECTORS);
 }
 
 static bool same_device(void);
@@ -296,7 +327,7 @@ static bool probe_drive(unsigned index) {
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     unit->identity = ((uint64_t)hi << 32 | lo) ^ ((uint64_t)(index + 1) << 48);
     if (!unit->identity) unit->identity = index + 1;
-    if (capacity_ok()) {
+    if (data_capacity()) {
         if (!unit->supports_flush) return true;
         if (!transfer(TARGET_MARKER, false)) return false;
         const bool marked = match(unit->sector, install_marker(), BYTES);
@@ -306,12 +337,12 @@ static bool probe_drive(unsigned index) {
         if (match(unit->sector, blank_sector, BYTES)) {
             /* A marker alone can never grant SATA write access. Only the
              * existing Virtio single-disk fixture supports automated setup. */
-            if (marked && unit->type == OS_INSTALL_DISK_VIRTIO) unit->kind = TARGET;
+            if (marked && capacity_ok() && unit->type == OS_INSTALL_DISK_VIRTIO) unit->kind = TARGET;
             else if (no_marker) {
                 unit->kind = BLANK;
-                unit->state = OS_INSTALL_DISK_CANDIDATE;
+                if (capacity_ok()) unit->state = OS_INSTALL_DISK_CANDIDATE;
             }
-        } else if (marked && unit->sector[510] == 0x55 && unit->sector[511] == 0xaa &&
+        } else if (marked && capacity_ok() && unit->sector[510] == 0x55 && unit->sector[511] == 0xaa &&
                    match(unit->sector + 440, (const uint8_t *)"MRDN", 4)) {
             unit->kind = INSTALLED;
         } else unit->kind = PROTECTED;
@@ -451,7 +482,7 @@ static unsigned language_record(const uint8_t *block) {
 }
 
 static bool same_device(void) {
-    if (!operational() || !unit->supports_flush || !capacity_ok()) return false;
+    if (!operational() || !unit->supports_flush || !data_capacity()) return false;
 #if OS_AHCI
     if (unit->type == OS_INSTALL_DISK_AHCI)
         return os_ahci_same_v1(unit->sata_index) || fail("disk identity changed");
@@ -485,11 +516,11 @@ static bool blank_target(bool marked) {
         return same_device();
     }
 #endif
-    _Static_assert(OS_INSTALL_SECTORS % SCAN_SECTORS == 0 &&
-                   OS_INSTALL_DATA_SECTORS % SCAN_SECTORS == 0, "whole target scan");
     for (unsigned lba = 0; lba < unit->capacity; lba += SCAN_SECTORS) {
-        if (!request(lba, BLK_IN, SCAN_SECTORS)) return false;
-        for (unsigned i = 0; i < SCAN_SECTORS; ++i) {
+        const unsigned left = unit->capacity - lba;
+        const unsigned blocks = left < SCAN_SECTORS ? left : SCAN_SECTORS;
+        if (!request(lba, BLK_IN, blocks)) return false;
+        for (unsigned i = 0; i < blocks; ++i) {
             const uint8_t *p = unit->sector + i * BYTES;
             if (marked && lba + i == TARGET_MARKER && match(p, install_marker(), BYTES)) continue;
             if (marked && lba + i == TARGET_LANGUAGE && language_record(p)) continue;
@@ -590,26 +621,30 @@ static bool installed_layout(void) {
 }
 
 #if OS_SHELL_FAT32
-static bool data_bpb(uint32_t lba) {
+static bool data_bpb(uint32_t lba, uint32_t start) {
     return transfer(lba, false) && unit->sector[11] == 0 && unit->sector[12] == 2 && unit->sector[13] == 1 &&
            unit->sector[14] == OS_DATA_RESERVED_SECTORS && unit->sector[15] == 0 && unit->sector[16] == 2 &&
            disk_u32(unit->sector + 17) == 0 && unit->sector[21] == 0xf8 && !unit->sector[22] && !unit->sector[23] &&
-           disk_u32(unit->sector + 28) == OS_DATA_PARTITION_START &&
-           disk_u32(unit->sector + 32) == OS_DATA_PARTITION_SECTORS && disk_u32(unit->sector + 36) == 1024 &&
+           disk_u32(unit->sector + 28) == start &&
+           disk_u32(unit->sector + 32) == OS_DATA_PARTITION_SECTORS && disk_u32(unit->sector + 36) == OS_DATA_FAT_SECTORS &&
            disk_u32(unit->sector + 40) == 0 && disk_u32(unit->sector + 44) == 2 &&
            disk_u32(unit->sector + 48) == 0x00060001 && !unit->sector[64 + 1] && unit->sector[66] == 0x29 &&
            match(unit->sector + 67, (const uint8_t *)"MRDD", 4) && unit->sector[510] == 0x55 && unit->sector[511] == 0xaa;
 }
 
+static bool valid_data_headers(uint32_t start) {
+    return data_bpb(start, start) && data_bpb(start + 6, start);
+}
+
 static bool data_device(uint64_t *volume_sectors) {
-    if (!local_disk) return false;
-    unit = local_disk;
-    if (!operational() || unit->installing || !unit->supports_flush || !volume_sectors || unit->kind != INSTALLED ||
-        unit->capacity < OS_INSTALL_DATA_SECTORS)
+    unit = data_provider();
+    if (!unit || !operational() || unit->installing || !unit->supports_flush || !volume_sectors)
         return false;
     if (!unit->data_ready) {
+        if (mounted || unit->kind != INSTALLED || unit->capacity < OS_INSTALL_DATA_SECTORS)
+            return false;
         unit->data_ready = marked_target() && installed_layout() &&
-                     data_bpb(OS_DATA_PARTITION_START) && data_bpb(OS_DATA_PARTITION_START + 6);
+                           valid_data_headers(OS_DATA_PARTITION_START);
         if (!unit->data_ready) return false;
     }
     *volume_sectors = OS_DATA_PARTITION_SECTORS;
@@ -617,10 +652,9 @@ static bool data_device(uint64_t *volume_sectors) {
 }
 
 static bool data_read(uint32_t relative_sector, void *block) {
-    if (!local_disk) return false;
-    unit = local_disk;
-    if (!operational() || !unit->data_ready || unit->installing || !block || relative_sector >= OS_DATA_PARTITION_SECTORS ||
-        !transfer(OS_DATA_PARTITION_START + relative_sector, false))
+    unit = data_provider();
+    if (!unit || !operational() || !unit->data_ready || unit->installing || !block ||
+        relative_sector >= OS_DATA_PARTITION_SECTORS || !transfer(data_start() + relative_sector, false))
         return false;
     uint8_t *out = block;
     for (unsigned i = 0; i < BYTES; ++i) out[i] = unit->sector[i];
@@ -628,18 +662,16 @@ static bool data_read(uint32_t relative_sector, void *block) {
 }
 
 static bool data_write(uint32_t relative_sector, const void *block) {
-    if (!local_disk) return false;
-    unit = local_disk;
-    if (!operational() || !unit->data_ready || unit->installing || !block || relative_sector < OS_DATA_RESERVED_SECTORS ||
-        relative_sector >= OS_DATA_PARTITION_SECTORS)
+    unit = data_provider();
+    if (!unit || !operational() || !unit->data_ready || unit->installing || !block ||
+        relative_sector < OS_DATA_RESERVED_SECTORS || relative_sector >= OS_DATA_PARTITION_SECTORS)
         return false;
-    return write_verified(OS_DATA_PARTITION_START + relative_sector, block);
+    return write_verified(data_start() + relative_sector, block);
 }
 
 static bool data_flush(void) {
-    if (!local_disk) return false;
-    unit = local_disk;
-    return operational() && unit->data_ready && !unit->installing && request(0, BLK_FLUSH, 0);
+    unit = data_provider();
+    return unit && operational() && unit->data_ready && !unit->installing && request(0, BLK_FLUSH, 0);
 }
 
 const struct os_data_io_v1 *os_data_interface_v1(void) {
@@ -737,7 +769,7 @@ static bool os_target_begin_selected(const struct os_install_disk_v1 *selection)
     if (transaction || !selection || !selection->ordinal || selection->ordinal > found ||
         found > OS_INSTALL_DISK_LIMIT) return false;
     unit = &drives[selection->ordinal - 1];
-    if (unit->state != OS_INSTALL_DISK_CANDIDATE || selection->identity != unit->identity ||
+    if (!capacity_ok() || unit->state != OS_INSTALL_DISK_CANDIDATE || selection->identity != unit->identity ||
         selection->sectors != unit->reported_sectors || selection->type != unit->type ||
         selection->bus != unit->pci.bus || selection->device != unit->pci.device ||
         selection->function != unit->pci.function ||
@@ -826,3 +858,144 @@ const struct os_install_io_v1 *os_target_interface_v1(void) {
     return &operations;
 }
 #endif
+
+/* Disk manager. Use exactly the installer's BSP queues, device identities,
+ * scan, verification and barrier operations. Never give the Shell a handle
+ * for unrestricted writes, nor accept a caller-supplied offset for edits. */
+static const uint8_t *read_sectors(uint32_t lba, unsigned count) {
+    return request(lba, BLK_IN, count) ? unit->sector : NULL;
+}
+
+static bool disk_selected(const struct os_install_disk_v1 *selection) {
+    if (editing || !selection || !selection->ordinal || selection->ordinal > found ||
+        found > OS_INSTALL_DISK_LIMIT) return false;
+#if OS_SHELL_INSTALLER
+    if (transaction) return false;
+#endif
+    unit = &drives[selection->ordinal - 1];
+    return !unit->installing && selection->identity && selection->identity == unit->identity &&
+           selection->sectors == unit->reported_sectors && selection->type == unit->type &&
+           selection->bus == unit->pci.bus && selection->device == unit->pci.device &&
+           selection->function == unit->pci.function && selection->port == unit->port &&
+           same_device();
+}
+
+static bool empty_sector(uint32_t lba) {
+    return transfer(lba, false) && match(unit->sector, blank_sector, BYTES);
+}
+
+static bool managed_layout(const uint8_t mbr[512], struct os_managed_layout_v1 *layout) {
+    return unit->kind == PROTECTED && os_disk_decode_mbr_v1(mbr, unit->capacity, layout) &&
+           empty_sector(TARGET_MARKER) && empty_sector(TARGET_LANGUAGE) &&
+           empty_sector(1) && empty_sector(unit->capacity - 1);
+}
+
+static bool inspect(const struct os_install_disk_v1 *disk, struct os_disk_view_v1 *out,
+                    struct os_managed_layout_v1 *layout) {
+    if (!disk_selected(disk) || !transfer(0, false)) return false;
+    uint8_t mbr[BYTES];
+    for (unsigned i = 0; i < BYTES; ++i) mbr[i] = unit->sector[i];
+    *out = (struct os_disk_view_v1){
+        .disk = *disk, .generation = (uint64_t)unit->epoch << 32 | gpt_crc(mbr, BYTES)
+    };
+    if (!os_disk_read_table_v1(out, mbr, read_sectors)) return false;
+    const bool blank = unit->kind == BLANK && out->table == OS_DISK_TABLE_EMPTY;
+    const bool managed = out->table == OS_DISK_TABLE_MBR && managed_layout(mbr, layout);
+    if (blank) *layout = (struct os_managed_layout_v1){0};
+    out->can_create = OS_SHELL_FAT32 && mounted != unit && (blank || managed) &&
+                      layout->used != os_disk_slots_v1(unit->capacity);
+#if OS_SHELL_FAT32
+    const bool system_data = unit == local_disk && unit->kind == INSTALLED &&
+        unit->capacity >= OS_INSTALL_DATA_SECTORS && marked_target() && installed_layout();
+#endif
+    for (uint32_t i = 0; i < out->count; ++i) {
+        struct os_disk_partition_v1 *p = &out->parts[i];
+        const uint32_t start = (uint32_t)p->start;
+        if (!transfer(start, false)) return false;
+        p->fs = os_disk_fs_signature_v1(unit->sector);
+        p->mounted = mounted == unit && mount_start == start;
+        p->managed = managed && OS_SHELL_FAT32;
+        // Never expose stale FAT metadata after deleting and recreating a slot.
+        if (managed && !(layout->formatted & (1u << (p->number - 1)))) p->fs = OS_DISK_FS_NONE;
+#if OS_SHELL_FAT32
+        if ((managed || (system_data && start == OS_DATA_PARTITION_START)) &&
+            p->fs == OS_DISK_FS_FAT32 && p->sectors == OS_DATA_PARTITION_SECTORS &&
+            !mounted && valid_data_headers(start)) p->mountable = true;
+#endif
+    }
+    return operational();
+}
+
+bool os_disk_inspect_v1(const struct os_install_disk_v1 *disk, struct os_disk_view_v1 *out) {
+    struct os_managed_layout_v1 layout;
+    struct os_disk_view_v1 snapshot;
+    if (!out) return false;
+    const bool ok = inspect(disk, &snapshot, &layout);
+    *out = ok ? snapshot : (struct os_disk_view_v1){0};
+    return ok;
+}
+
+/* Reject stale menus (including another VT creating, removing, mounting
+ * or reformatting a partition between confirmation steps). Always resolve
+ * LBAs from the fresh, validated view, never from the user's snapshot. */
+static bool current(const struct os_disk_view_v1 *view, struct os_disk_view_v1 *fresh,
+                    struct os_managed_layout_v1 *layout) {
+    if (!view || !inspect(&view->disk, fresh, layout) ||
+        view->generation != fresh->generation || view->table != fresh->table ||
+        view->count != fresh->count || view->truncated || fresh->truncated ||
+        view->can_create != fresh->can_create) return false;
+    for (uint32_t i = 0; i < fresh->count; ++i) {
+        const struct os_disk_partition_v1 *p = &view->parts[i], *q = &fresh->parts[i];
+        if (p->number != q->number || p->start != q->start || p->sectors != q->sectors ||
+            p->type != q->type || p->fs != q->fs || p->managed != q->managed ||
+            p->mounted != q->mounted || p->mountable != q->mountable) return false;
+    }
+    return true;
+}
+
+static const struct os_disk_partition_v1 *partition(const struct os_disk_view_v1 *view, uint32_t number) {
+    for (uint32_t i = 0; i < view->count; ++i)
+        if (view->parts[i].number == number) return &view->parts[i];
+    return NULL;
+}
+
+void os_disk_auto_mounted_v1(bool active) {
+    if (active && !mounted && !auto_released && local_disk && local_disk->data_ready) {
+        mounted = local_disk;
+        mount_start = OS_DATA_PARTITION_START;
+        ++mounted->epoch;
+    }
+}
+
+bool os_disk_acquire_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    struct os_disk_view_v1 fresh;
+    struct os_managed_layout_v1 layout;
+    if (mounted || !current(view, &fresh, &layout)) return false;
+    const struct os_disk_partition_v1 *p = partition(&fresh, number);
+    if (!p || !p->mountable) return false;
+    mounted = unit;
+    mount_start = (uint32_t)p->start;
+    mounted->data_ready = true;
+    ++mounted->epoch;
+    return true;
+}
+
+bool os_disk_matches_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    struct os_disk_view_v1 fresh;
+    struct os_managed_layout_v1 layout;
+    if (!mounted || !current(view, &fresh, &layout)) return false;
+    const struct os_disk_partition_v1 *p = partition(&fresh, number);
+    return p && p->mounted;
+}
+
+bool os_disk_release_v1(void) {
+    if (!mounted) return false;
+    // All file mutations already flush synchronously. Never let a callback
+    // from a closed volume silently fall through to the boot volume.
+    mounted->data_ready = false;
+    ++mounted->epoch;
+    mounted = NULL;
+    mount_start = 0;
+    auto_released = true;
+    return true;
+}
