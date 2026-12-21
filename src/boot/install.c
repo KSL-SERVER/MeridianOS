@@ -64,7 +64,9 @@ enum {
     ROOT = FIRST_FAT + 2 * FAT_SECTORS, FILE_CLUSTER = 5,
     FILE_LBA = ROOT + FILE_CLUSTER - 2,
     CLUSTERS = PART_SIZE - RESERVED - 2 * FAT_SECTORS,
-    PE_LIMIT = 0x70000, GPT_SECTORS = 32
+    // Stage 2 now stages the payload between 1 MiB and the 2 MiB PE base.
+    // The image builder also enforces the narrower Live USB prefix limit.
+    PE_LIMIT = 0x200000 - 0x100000, GPT_SECTORS = 32
 };
 _Static_assert(OS_DATA_PARTITION_START >= PART + PART_SIZE &&
                OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS + GPT_SECTORS < OS_INSTALL_DATA_SECTORS,
