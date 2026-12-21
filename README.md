@@ -58,7 +58,7 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 | 阶段 2 TTY/Shell 核心 | 已验收 | 2026-12-20 双固件与压力测试证据 |
 | 阶段 2 FAT32、Shell 和三语 | 已验证受控范围 | FAT32 DATA 持久化、语言重启保留，非通用存储栈 |
 | S2-MOD 模块基础 | 已验收 | 版本化静态注册、依赖与故障回滚，不含运行时二进制装载 |
-| S2-INST-1 虚拟盘安装 | 受控范围通过 | QEMU 标记空盘的安装与异常路径 |
+| S2-INST-1 虚拟盘安装 | 受控范围通过 | QEMU 空白 virtio 盘安装、双确认和异常路径 |
 | S2-INST-2 Live 介质 | QEMU 双固件通过 | 光盘 ISO 与独立 raw USB 各自从固件启动到 TTY；不宣称真机 |
 | S2-INST-3 CLI 安装 | QEMU 双固件通过 | ISO/USB 安装后均断开介质，从虚拟盘独立启动 |
 | S3-MEM / S3-USER / S3-IPC | 均待完成 | 内存保护、用户进程与进程通信 |

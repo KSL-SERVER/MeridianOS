@@ -85,22 +85,23 @@ make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 IN
 
 ### 安装到隔离的 QEMU 磁盘
 
-`make iso` 构建双启动 Live ISO。默认使用一个 128 MiB、明确标记、其余为空的 transitional virtio-blk 文件镜像，不用宿主块设备、已有磁盘或分区：
+`make iso` 构建双启动 Live ISO。用新建的 128 MiB 空白 transitional virtio-blk 文件镜像，无需预写标记。不要挂载宿主块设备、已有磁盘或分区：
 
 ```sh
 test ! -e meridian-target.img || exit 1
 truncate -s 128M meridian-target.img
-printf %s MERIDIAN_INSTALL_DATA_TARGET_V1 | dd of=meridian-target.img bs=512 seek=34 conv=notrunc
 qemu-system-x86_64 -machine q35 -m 256M -boot order=d \
   -cdrom build/MeridianOS-x86_64.iso \
   -drive if=none,id=vd0,format=raw,file=meridian-target.img \
   -device virtio-blk-pci,drive=vd0,disable-modern=off,disable-legacy=off,vectors=0
 ```
 
-在 Shell 里输入 `install` 查看目标；输入 `install vd0 legacy` 或 `install vd0 uefi` 二选一，确认时准确输入 `ERASE vd0`，或按 Ctrl+C 取消。安装进度到达 100% 后移除 ISO，按安装时选定的固件从该盘启动（UEFI 用普通 OVMF 并提供对应的 pflash 固件/变量文件）。Legacy 使用活动 MBR 分区与 FAT32，UEFI 使用 GPT 与 FAT32 ESP；仅安装所选方式的引导。128 MiB 目标还会格式化独立 FAT32 DATA 卷，与引导分区同格式但分区隔离；语言仍保存在预留设置扇区。原有 64 MiB + `MERIDIAN_INSTALL_TARGET_V1` 测试盘仍可单引导安装，但没有 DATA 卷，文件命令使用 RAMFS。Legacy 引导从分区内固定连续位置读 `KERNEL.BIN`，请勿整理碎片或移动它。
+输入 `install` 启动向导。按编号选择磁盘，清单显示容量、类型、PCI 地址及是否可选；再选 Legacy BIOS 或 UEFI。向导会重申目标与清空风险。先输入 `yes`，再按提示输入与所选盘一致的 `ERASE vdN`（例如 `ERASE vd0`）；也可按 Ctrl+C 取消。确认完成后显示写入进度。安装成功后先移除 ISO，再用所选固件从该盘启动（UEFI 提供匹配的 OVMF pflash 固件及变量文件）。
+
+Legacy 使用活动 MBR 分区与 FAT32，UEFI 使用 GPT 与 FAT32 ESP；只安装所选方式的引导。128 MiB 目标另有 FAT32 DATA 卷，和引导区分隔；64 MiB 目标没有 DATA 卷，文件命令使用 RAMFS。旧的 `install vd0 legacy|uefi` 命令仅为单盘、有标记的回归夹具保留，不是正常安装步骤。Legacy 从分区内固定连续位置读 `KERNEL.BIN`，请勿整理碎片或移动它。
 QEMU 请保留 virtio 的现代和传统接口：固件可走现代接口，内核当前走传统接口。使用 QEMU 10.0.13 测试时，SeaBIOS 不接受设备上传统接口的 1024 项队列。
 
-安装前检查全盘；写入逐扇区读回，最后写入启动记录并刷盘。I/O 失败不宣称成功；失败或中途断电后丢弃该测试镜像，重新创建空盘。当前不提供事务回滚、真实硬盘选择、任意容量、Secure Boot 或生产磁盘驱动。
+当前最多列出四个 virtio 磁盘；可安装范围仍是可写、支持刷盘且全盘空白的 64 或 128 MiB transitional virtio-blk。已有内容、现代接口专用设备、ATA/SATA/NVMe 及宿主真实块设备不支持。确认后重新核对所选设备和全盘空白，写入逐扇区读回，最后提交启动记录并刷盘。不承诺失败或断电时回滚；隔离虚拟盘失败后丢弃镜像、另建空盘。
 
 ### 使用 QEMU 启动 Live USB
 
@@ -112,7 +113,7 @@ qemu-system-x86_64 -machine q35 -m 256M -boot strict=on \
   -device usb-storage,bus=xhci.0,drive=liveusb,removable=on,bootindex=1
 ```
 
-以上用 SeaBIOS；UEFI 另提供匹配的普通 OVMF `CODE` 和独立 `VARS` 文件，按阶段手册的固件要求接入。需要验证 USB 安装时，另外为该 VM 挂载上一节生成的标记空白 virtio 文件镜像；不要把 USB 本身设为安装目标。安装完成先关机，断开 USB 后按目标盘所选固件重启。只有固件用 USB 读启动映像，进入内核后测试 PS/2 和串口，不把它称为内核 USB 存储驱动。
+以上用 SeaBIOS；UEFI 另提供匹配的普通 OVMF `CODE` 和独立 `VARS` 文件，按阶段手册的固件要求接入。需要验证 USB 安装时，另外为该 VM 挂载上一节生成的空白 virtio 文件镜像；不要把 USB 本身设为安装目标。安装完成先关机，断开 USB 后按目标盘所选固件重启。只有固件用 USB 读启动映像，进入内核后测试 PS/2 和串口，不把它称为内核 USB 存储驱动。
 
 ## 构建与测试工具
 
