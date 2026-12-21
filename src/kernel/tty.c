@@ -250,6 +250,15 @@ void os_tty_cancel_escape_v1(struct os_tty *tty) {
     tty->escape = 0;
 }
 
+void os_tty_menu_focus_v1(struct os_tty *tty, bool focused) {
+    if (!tty || !tty->menu) return;
+    /* The input pump drains all VTs, including hidden ones. Drop old
+     * confirmations before the next read, even on loss of focus. */
+    tty->head = tty->count = 0;
+    tty->escape = 0;
+    if (focused) enqueue(tty, OS_TTY_MENU_RESUME);
+}
+
 bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled) {
     if (!dev || dev->ops != &tty_ops || !dev->device) return false;
     struct os_tty *tty = dev->device;
@@ -258,10 +267,7 @@ bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled) {
         if (!(tty->attrs.flags & OS_TTY_ICANON) || tty->count || tty->line.length ||
             tty->overflow || tty->bad_key || tty->escape) return false;
     } else {
-        /* The menu owns this FIFO exclusively. Never replay buffered
-         * confirmations or a partial serial key into the line editor. */
-        tty->head = tty->count = 0;
-        tty->escape = 0;
+        os_tty_menu_focus_v1(tty, false);
     }
     tty->menu = enabled;
     return true;

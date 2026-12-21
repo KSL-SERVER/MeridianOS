@@ -23,6 +23,7 @@ enum { OS_CHARDEV_INVALID = -1, OS_TTY_INTR = -2, OS_TTY_OVERFLOW = -3, OS_TTY_B
 enum {
     OS_TTY_MENU_UP = -5, OS_TTY_MENU_DOWN = -6,
     OS_TTY_MENU_ENTER = -7, OS_TTY_MENU_BACK = -8,
+    OS_TTY_MENU_RESUME = -9, /* redraw and disarm dangerous choices */
 };
 /* Byte count, zero if empty/zero length, or a negative error/event. */
 int os_chardev_read(const struct os_chardev *dev, void *dst, size_t capacity);
@@ -90,6 +91,8 @@ bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
  * OS_TTY_BAD_KEY so clients can disarm destructive choices. Leaving discards
  * any remaining menu events and escape prefix; termios is not changed. */
 bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled);
+/* Discard stale menu keys across a VT switch; never flush ordinary input. */
+void os_tty_menu_focus_v1(struct os_tty *tty, bool focused);
 /* After a serial idle gap: true only when a pending event was delivered. */
 bool os_tty_menu_timeout_v1(struct os_tty *tty);
 /* false = backpressure, drain before retrying this byte. An overlong line

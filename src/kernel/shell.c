@@ -587,7 +587,10 @@ static void install_finish(struct os_shell *s, bool confirmed) {
 static void install_event(struct os_shell *s, int event) {
     unsigned i = s->install_cursor;
     const unsigned last = last_row(s);
-    if (event == OS_TTY_MENU_UP || event == OS_TTY_MENU_DOWN) {
+    if (event == OS_TTY_MENU_RESUME) {
+        if (s->install_mode == INSTALL_CONFIRM) s->install_cursor = 0;
+        install_draw(s);
+    } else if (event == OS_TTY_MENU_UP || event == OS_TTY_MENU_DOWN) {
         /* Skip protected inventory rows. Stop at either end instead of
          * wrapping from Back onto the destructive action. */
         do {

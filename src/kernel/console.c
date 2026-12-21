@@ -38,7 +38,8 @@ static void clear(void *context) {
 static void select_vt(unsigned index) {
     /* CRLF belongs to the UART even if a keyboard switch intervenes. */
     serial_prefix = false;
-    os_tty_cancel_escape_v1(&vt[active].tty);
+    if (vt[active].tty.menu) os_tty_menu_focus_v1(&vt[active].tty, false);
+    else os_tty_cancel_escape_v1(&vt[active].tty);
     os_text_hide(&vt[active].screen);
     active = index;
     os_text_show(&vt[index].screen);
@@ -46,6 +47,11 @@ static void select_vt(unsigned index) {
      * The framebuffer, not COM1, replays the full display. */
     const char *mark = index == 0 ? "\r\n[VT1]\r\n" : "\r\n[VT2]\r\n";
     while (*mark) os_serial_putchar(*mark++);
+    if (vt[index].tty.menu) {
+        /* Menus need a full redraw on COM1, not just the last line. */
+        os_tty_menu_focus_v1(&vt[index].tty, true);
+        return;
+    }
     os_text_replay_line(&vt[index].screen, os_serial_putchar);
     os_tty_replay_tail_v1(&vt[index].tty, os_serial_putchar);
 }
