@@ -142,8 +142,115 @@ static bool help_available(enum help_group group) {
     }
 }
 
+/* Collect before printing. The biggest Stage 2 directory has 32 entries
+ * of 31 bytes, plus a slash and two separators each. Never treat a partial
+ * directory scan or a full buffer as proof of a unique match. */
+struct completions {
+    const struct os_tty_line_v1 *line;
+    unsigned start, end, count, used, column;
+    bool directories, overflow;
+    char names[32 * (31 + 1 + 2) + 1];
+};
+
+static bool same_letter(char a, char b, bool fold) {
+    if (fold && a >= 'a' && a <= 'z') a -= 'a' - 'A';
+    if (fold && b >= 'a' && b <= 'z') b -= 'a' - 'A';
+    return a == b;
+}
+
+static void candidate(void *ctx, const char *name, size_t len, bool directory, bool fold) {
+    struct completions *c = ctx;
+    const struct os_tty_line_v1 *line = c->line;
+    if (c->directories && !directory) return;
+    if (!name || !len || len >= OS_TTY_LINE_MAX) { c->overflow = true; return; }
+    const unsigned left = line->cursor - c->start, right = c->end - line->cursor;
+    if (len < left + right) return;
+    for (size_t i = 0; i < len; ++i) {
+        if (name[i] <= ' ' || name[i] > '~' || name[i] == '/') { c->overflow = true; return; }
+        if (i < left && !same_letter(line->bytes[c->start + i], name[i], fold)) return;
+        if (i >= len - right && !same_letter(line->bytes[c->end - (len - i)], name[i], fold)) return;
+    }
+    if (c->used + 2 + len + directory >= sizeof c->names) { c->overflow = true; return; }
+    if (c->count++) {
+        if (c->column + 2 + len + directory > 72) {
+            c->names[c->used++] = '\n';
+            c->column = 0;
+        } else {
+            c->names[c->used++] = ' ';
+            c->names[c->used++] = ' ';
+            c->column += 2;
+        }
+    }
+    for (size_t i = 0; i < len; ++i) c->names[c->used++] = name[i];
+    if (directory) c->names[c->used++] = '/';
+    c->column += len + directory;
+    c->names[c->used] = 0;
+}
+
+/* Complete just the component at the cursor. Check both halves of a split
+ * word so editing "he|p" yields "help", never "helpp" or a lost suffix. */
 static bool complete(struct os_shell *s, struct os_tty_line_v1 *line) {
-    (void)s; (void)line;
+    if (!line || line->length >= sizeof line->bytes || line->cursor > line->length ||
+        line->bytes[line->length]) return false;
+    char *text = line->bytes;
+    for (unsigned i = 0; i < line->length; ++i)
+        if (text[i] < ' ' || text[i] > '~') return false;
+    unsigned token = 0, arg = 0;
+    while (token < line->cursor && text[token] == ' ') ++token;
+    const char *cmd = text + token;
+    for (unsigned i = token; i < line->cursor; ++i) {
+        if (text[i] != ' ') continue;
+        while (i + 1 < line->cursor && text[i + 1] == ' ') ++i;
+        token = i + 1;
+        ++arg;
+    }
+
+    struct completions c = {.line = line, .start = token, .end = line->cursor};
+    while (c.end < line->length && text[c.end] != ' ' && text[c.end] != '/') ++c.end;
+    const bool slash = text[c.end] == '/';
+    if (!arg || (arg == 1 && argument(cmd, "help"))) {
+        if (slash) return false;
+        for (size_t i = 0; i < sizeof topics / sizeof topics[0]; ++i) {
+            const struct help_topic *t = &topics[i];
+            if (!help_available(t->group)) continue;
+            size_t n = 0;
+            while (t->name[n]) ++n;
+            candidate(&c, t->name, n, false, false);
+        }
+    } else {
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+        /* Only file operands: never complete write's body or non-file commands. */
+        const bool transfer = argument(cmd, "cp") || argument(cmd, "mv");
+        if (arg > (transfer ? 2u : 1u)) return false;
+        const bool folder = argument(cmd, "cd") || argument(cmd, "mkdir");
+        c.directories = slash || folder;
+        if (!transfer && !folder &&
+            !argument(cmd, "cat") && !argument(cmd, "write") && !argument(cmd, "edit") &&
+            !argument(cmd, "ls") && !argument(cmd, "touch") && !argument(cmd, "rm")) return false;
+        for (unsigned i = token; i < line->cursor; ++i)
+            if (text[i] == '/') c.start = i + 1;
+        unsigned parent = c.start - token;
+        if (!os_shell_files_read_dir_v1(s->index, parent ? text + token : ".",
+                                         parent ? parent : 1, candidate, &c)) return false;
+#else
+        return false;
+#endif
+    }
+    if (!c.count || c.overflow) return false;
+    if (c.count > 1) {
+        put(s, "\n"); put(s, c.names); put(s, "\n");
+        return true;
+    }
+
+    /* Move the remaining arguments and NUL intact; never truncate the line. */
+    const unsigned after = c.end + slash;
+    if (c.used < after - c.start) return false;
+    const unsigned extra = c.used - (after - c.start);
+    if (line->length + extra >= sizeof line->bytes) return false;
+    for (unsigned i = line->length + 1; i > after; --i) text[i - 1 + extra] = text[i - 1];
+    for (unsigned i = 0; i < c.used; ++i) text[c.start + i] = c.names[i];
+    line->length += extra;
+    line->cursor = c.start + c.used;
     return false;
 }
 
