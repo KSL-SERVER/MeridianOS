@@ -121,7 +121,19 @@ packet:
 
 ; Keep all live code/data below 0x8000, where the stage 2 transfer starts.
 times 440 - ($ - $$) db 0
-times 70 db 0                   ; Signature/reserved and partition table space
+%ifdef BOOT_USB
+    %if USB_ESP_LBA != 2048 || USB_ESP_SECTORS != 129024
+        %error Unsupported Live USB partition geometry
+    %endif
+    db 'MRDU'                   ; Disk signature distinct from installed media.
+    dw 0
+    ; Active MBR ESP. BIOS enters via EDD above, not via the FAT32 VBR.
+    db 0x80, 32, 33, 0, 0xef, 0xfe, 0xff, 0xff
+    dd USB_ESP_LBA, USB_ESP_SECTORS
+    times 48 db 0
+%else
+    times 70 db 0                ; Signature/reserved and partition table space.
+%endif
 dw 0xaa55
 %ifdef BOOT_CD
 times 2048 - ($ - $$) db 0

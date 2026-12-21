@@ -48,6 +48,11 @@ BIOS := $(BUILD)/meridian-bios.img
 BIOS_MBR := $(BUILD)/bios-mbr.bin
 BIOS_STAGE2 := $(BUILD)/bios-stage2.bin
 ISO := $(BUILD)/MeridianOS-x86_64.iso
+USB := $(BUILD)/MeridianOS-x86_64-usb.img
+USB_MBR := $(BUILD)/bios-usb-mbr.bin
+USB_STAGE2 := $(BUILD)/bios-usb-stage2.bin
+USB_ESP_LBA := 2048
+USB_ESP_SECTORS := 129024
 LIVE := $(BUILD)/live
 LIVE_EFI := $(LIVE)/BOOTX64.EFI
 INSTALL_LBA := 4131
@@ -94,7 +99,7 @@ HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
-.PHONY: all iso tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
+.PHONY: all iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
 
 .PHONY: shell-config-force
@@ -105,6 +110,7 @@ $(SHELL_CONFIG): shell-config-force
 uefi: $(EFI)
 bios: $(BIOS)
 iso: $(ISO)
+live-usb usb: $(USB)
 
 tools-dir:
 	@printf '%s\n' '$(TOOLS)'
@@ -211,30 +217,30 @@ $(LIVE_EFI): $(LIVE_OBJECTS) Makefile $(SHELL_CONFIG)
 $(LIVE)/bios-kernel.inc: $(TOOLS)/scripts/bios_image.py $(LIVE_EFI)
 	$(PYTHON) -B $< layout $(LIVE_EFI) $@
 
-OPTICAL_EFI := $(LIVE_EFI)
-OPTICAL_LAYOUT := $(LIVE)/bios-kernel.inc
-OPTICAL_INCLUDE := $(LIVE)
+MEDIA_EFI := $(LIVE_EFI)
+MEDIA_LAYOUT := $(LIVE)/bios-kernel.inc
+MEDIA_INCLUDE := $(LIVE)
 else
-OPTICAL_EFI := $(EFI)
-OPTICAL_LAYOUT := $(BIOS_LAYOUT)
-OPTICAL_INCLUDE := $(BUILD)
+MEDIA_EFI := $(EFI)
+MEDIA_LAYOUT := $(BIOS_LAYOUT)
+MEDIA_INCLUDE := $(BUILD)
 endif
 
-$(CD_STAGE2): src/boot/bios/stage2.asm $(OPTICAL_LAYOUT) Makefile $(SHELL_CONFIG)
-	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(OPTICAL_INCLUDE)/ $< -o $@
+$(CD_STAGE2): src/boot/bios/stage2.asm $(MEDIA_LAYOUT) Makefile $(SHELL_CONFIG)
+	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(MEDIA_INCLUDE)/ $< -o $@
 
 # Optical image only: an El Torito CD is not a disk-emulation or hybrid USB image.
-$(ISO): $(OPTICAL_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
+$(ISO): $(MEDIA_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
 	@set -eu; dir=$$(mktemp -d '$(@D)/iso.XXXXXX'); trap 'rm -rf "$$dir"' EXIT; \
 	  mkdir -p "$$dir/root/EFI/BOOT"; \
-	  cp '$(OPTICAL_EFI)' "$$dir/root/EFI/BOOT/BOOTX64.EFI"; \
+	  cp '$(MEDIA_EFI)' "$$dir/root/EFI/BOOT/BOOTX64.EFI"; \
 	  cp '$(BIOS)' "$$dir/root/meridian-bios.img"; \
-	  cat '$(CD_BOOT)' '$(CD_STAGE2)' '$(OPTICAL_EFI)' > "$$dir/root/bios-cd.img"; \
+	  cat '$(CD_BOOT)' '$(CD_STAGE2)' '$(MEDIA_EFI)' > "$$dir/root/bios-cd.img"; \
 	  truncate -s %2048 "$$dir/root/bios-cd.img"; \
 	  truncate -s 16M "$$dir/root/esp.img"; \
 	  mkfs.vfat -F 16 -s 1 "$$dir/root/esp.img"; \
 	  mmd -i "$$dir/root/esp.img" ::/EFI ::/EFI/BOOT; \
-	  mcopy -i "$$dir/root/esp.img" '$(OPTICAL_EFI)' ::/EFI/BOOT/; \
+	  mcopy -i "$$dir/root/esp.img" '$(MEDIA_EFI)' ::/EFI/BOOT/; \
 	  $(XORRISO) -as mkisofs -iso-level 3 -full-iso9660-filenames -volid MERIDIANOS \
 	    -b bios-cd.img -no-emul-boot -boot-load-size 4 -boot-info-table \
 	    -eltorito-alt-boot -e esp.img -no-emul-boot -boot-load-size 32768 \
@@ -245,6 +251,32 @@ $(ISO): $(OPTICAL_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
 	       /^El Torito boot img :/ && $$6 == 2 && $$7 == "UEFI" && $$8 == "y" && $$9 == "none" && $$12 == 32768 { e=1 } \
 	       END { exit !(b && e) }' "$$dir/catalog"; \
 	  mv "$$dir/meridian.iso" '$@'
+
+# Raw USB disk, not the optical ISO. Use the same Live PE in the BIOS
+# gap and removable-media EFI filesystem; neither depends on a target disk.
+$(USB_MBR): src/boot/bios/mbr.asm Makefile
+	@mkdir -p $(@D)
+	$(NASM) -DBOOT_USB=1 -DUSB_ESP_LBA=$(USB_ESP_LBA) -DUSB_ESP_SECTORS=$(USB_ESP_SECTORS) \
+		-f bin -Wall -Werror $< -o $@
+
+$(USB_STAGE2): src/boot/bios/stage2.asm $(MEDIA_LAYOUT) Makefile $(SHELL_CONFIG)
+	$(NASM) -f bin -Wall -Werror -I$(MEDIA_INCLUDE)/ $< -o $@
+
+$(USB): $(TOOLS)/scripts/bios_image.py $(MEDIA_EFI) $(USB_MBR) $(USB_STAGE2) Makefile
+	@set -eu; dir=$$(mktemp -d '$(@D)/usb.XXXXXXXX'); trap 'rm -rf -- "$$dir"' EXIT; \
+	  prefix_bytes=$$(( $(USB_ESP_LBA) * 512 )); esp_bytes=$$(( $(USB_ESP_SECTORS) * 512 )); \
+	  $(PYTHON) -B '$<' image '$(MEDIA_EFI)' '$(USB_MBR)' '$(USB_STAGE2)' "$$dir/prefix"; \
+	  test "$$(wc -c < "$$dir/prefix")" -le "$$prefix_bytes"; \
+	  truncate -s "$$prefix_bytes" "$$dir/prefix"; \
+	  truncate -s "$$esp_bytes" "$$dir/esp"; \
+	  mkfs.vfat --invariant -F 32 -S 512 -s 1 -h $(USB_ESP_LBA) "$$dir/esp"; \
+	  mmd -i "$$dir/esp" ::/EFI ::/EFI/BOOT; \
+	  mcopy -i "$$dir/esp" '$(MEDIA_EFI)' ::/EFI/BOOT/BOOTX64.EFI; \
+	  mcopy -i "$$dir/esp" ::/EFI/BOOT/BOOTX64.EFI "$$dir/efi-copy"; \
+	  cmp '$(MEDIA_EFI)' "$$dir/efi-copy"; \
+	  cat "$$dir/prefix" "$$dir/esp" > "$$dir/meridian.img"; \
+	  test "$$(wc -c < "$$dir/meridian.img")" -eq "$$(( prefix_bytes + esp_bytes ))"; \
+	  mv "$$dir/meridian.img" '$@'
 
 $(VIRTIO_TEST): $(TOOLS)/scripts/virtio_test_image.py Makefile
 	@mkdir -p $(@D)
