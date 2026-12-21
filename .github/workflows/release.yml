@@ -1,9 +1,12 @@
 name: Release ISO
 
-# 手动打包：只有维护者明确要求打包时才在 Actions 里手动运行本工作流。
-# 不监听 push/tag，不自动推送。tag 与 Release 标题只用版本号，如 v0.0.1。
+# 打包发布：推送 v* tag 时自动构建并发布 GitHub Release；也可手动运行输入版本号。
+# CNB 的 tag 由本流水线同步创建。tag 与 Release 标题只用版本号，如 v0.0.1。
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -26,7 +29,7 @@ jobs:
           persist-credentials: false
       - name: Validate version
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -46,7 +49,7 @@ jobs:
         run: make CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 smoke
       - name: Package ISO
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           make CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 iso
@@ -68,7 +71,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: release-${{ inputs.version }}
+      group: release-${{ github.event_name == 'push' && github.ref_name || inputs.version }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -79,7 +82,7 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -100,7 +103,7 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      group: cnb-release-${{ inputs.version }}
+      group: cnb-release-${{ github.event_name == 'push' && github.ref_name || inputs.version }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +116,7 @@ jobs:
       - name: Sync release tag to CNB
         env:
           CNB_GIT_TOKEN: ${{ secrets.GIT_PASSWORD }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           : "${CNB_GIT_TOKEN:?Missing GIT_PASSWORD secret}"
@@ -134,7 +137,7 @@ jobs:
       - name: Ensure CNB Release exists
         env:
           CNB_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN || secrets.GIT_PASSWORD }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           url="https://api.cnb.cool/SDCOM/MeridianOS/-/releases"
@@ -156,7 +159,7 @@ jobs:
       - name: Upload attachments to CNB Release
         env:
           CNB_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN || secrets.GIT_PASSWORD }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           files=$(cd release-files && ls | paste -sd, -)
