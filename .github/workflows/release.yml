@@ -97,7 +97,8 @@ jobs:
 
   cnb-release:
     name: Mirror to CNB Release
-    needs: release
+    # 与 GitHub Release 并行：只依赖构建，不等 GitHub 发布完成。
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
