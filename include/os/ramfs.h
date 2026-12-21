@@ -1,6 +1,7 @@
 #ifndef OS_RAMFS_H
 #define OS_RAMFS_H
 
+#include <os/dirent.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -18,4 +19,5 @@ void os_ramfs_cancel_v1(unsigned tty);
 bool os_ramfs_command_v1(unsigned tty, const char *line, size_t len, unsigned lang,
                          os_ramfs_emit_v1 emit, void *ctx);
 
+os_read_dir_v1 os_ramfs_read_dir_v1;
 #endif

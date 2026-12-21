@@ -99,14 +99,14 @@ static void locale_fini(void *ctx) {
 #if OS_SHELL_RAMFS
 static const struct os_files_module_v1 ram = {
     ABI(os_files_module_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
-    os_ramfs_cancel_v1, os_ramfs_command_v1
+    os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1
 };
 #endif
 
 #if OS_SHELL_FAT32
 static const struct os_files_module_v1 fat = {
     ABI(os_files_module_v1), true, os_fat32_open_v1, os_fat32_editing_v1,
-    os_fat32_cancel_v1, os_fat32_command_v1
+    os_fat32_cancel_v1, os_fat32_command_v1, os_fat32_read_dir_v1
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;

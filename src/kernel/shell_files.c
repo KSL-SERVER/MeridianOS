@@ -10,8 +10,9 @@ static const struct {
     void (*cancel)(unsigned);
     bool (*command)(unsigned, const char *, size_t, unsigned,
                     void (*)(void *, const char *, size_t), void *);
+    os_read_dir_v1 *read_dir;
 } host_files = {false, os_ramfs_open_v1, os_ramfs_editing_v1,
-                os_ramfs_cancel_v1, os_ramfs_command_v1};
+                os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1};
 #define files (&host_files)
 #else
 #include <os/module_services.h>
@@ -70,4 +71,10 @@ void os_shell_files_cancel_v1(unsigned tty) {
 bool os_shell_files_command_v1(unsigned tty, const char *line, size_t len, unsigned lang,
                               void (*emit)(void *, const char *, size_t), void *context) {
     return os_shell_files_ready_v1() && files->command(tty, line, len, lang, emit, context);
+}
+
+bool os_shell_files_read_dir_v1(unsigned tty, const char *path, size_t len,
+                                os_dir_entry_v1 emit, void *ctx) {
+    return os_shell_files_ready_v1() && files->read_dir &&
+           files->read_dir(tty, path, len, emit, ctx);
 }

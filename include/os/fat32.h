@@ -1,6 +1,7 @@
 #ifndef OS_FAT32_H
 #define OS_FAT32_H
 
+#include <os/dirent.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <os/data_io.h>
@@ -18,4 +19,5 @@ bool os_fat32_editing_v1(unsigned tty);
 bool os_fat32_command_v1(unsigned tty, const char *line, size_t len, unsigned lang,
                          os_fat32_emit_v1 emit, void *ctx);
 
+os_read_dir_v1 os_fat32_read_dir_v1;
 #endif

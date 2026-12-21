@@ -1,6 +1,7 @@
 #ifndef OS_MODULE_SERVICES_H
 #define OS_MODULE_SERVICES_H
 
+#include <os/dirent.h>
 #include <os/module.h>
 #include <os/boot.h>
 #include <os/tty.h>
@@ -42,6 +43,7 @@ struct os_files_module_v1 {
     void (*cancel)(unsigned);
     bool (*command)(unsigned, const char *, size_t, unsigned,
                     void (*)(void *, const char *, size_t), void *);
+    os_read_dir_v1 *read_dir;
 };
 
 struct os_installer_module_v1 {

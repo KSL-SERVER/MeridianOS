@@ -105,6 +105,7 @@ impl Message {
     }
 }
 
+type DirEntry = extern "C" fn(*mut c_void, *const u8, usize, bool, bool);
 type Emit = extern "C" fn(*mut c_void, *const u8, usize);
 struct Output { lang: u32, emit: Emit, ctx: *mut c_void }
 
@@ -202,6 +203,10 @@ impl Fs {
         Ok(())
     }
 
+    fn children(&self, id: usize) -> impl Iterator<Item = &Node> {
+        self.nodes.iter().skip(1).filter(move |n| n.kind != 0 && n.parent == id)
+    }
+
     fn list(&self, id: usize, out: &Output) -> Result<()> {
         let entry = self.get(id)?;
         if entry.kind == FILE {
@@ -210,7 +215,7 @@ impl Fs {
             return Ok(());
         }
         let mut empty = true;
-        for n in self.nodes.iter().skip(1).filter(|n| n.kind != 0 && n.parent == id) {
+        for n in self.children(id) {
             empty = false;
             out.write(n.name.bytes());
             out.write(if n.kind == DIR { b"/\n" } else { b"\n" });
@@ -439,3 +444,28 @@ pub unsafe extern "C" fn os_ramfs_command_v1(
     })
 }
 
+/// # Safety
+/// Kernel callers provide a readable path and a synchronous, non-reentrant
+/// callback. The name passed to it is borrowed for that invocation only.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_read_dir_v1(
+    tty: u32, path: *const u8, len: usize, emit: Option<DirEntry>, ctx: *mut c_void,
+) -> bool {
+    let Some(emit) = emit else { return false; };
+    if path.is_null() || len == 0 || len >= 128 || tty as usize >= TTYS { return false; }
+    let path = unsafe { core::slice::from_raw_parts(path, len) };
+    if !path.iter().all(|b| (b'!'..=b'~').contains(b)) { return false; }
+    access(tty, |fs, i| {
+        let Some(session) = fs.sessions.get(i) else { return false; };
+        if session.draft.kind != 0 { return false; }
+        let Ok(Place { id: Some(id), .. }) = fs.locate(session.cwd, path, false) else {
+            return false;
+        };
+        if !fs.get(id).is_ok_and(|n| n.kind == DIR) { return false; }
+        for n in fs.children(id) {
+            let bytes = n.name.bytes();
+            emit(ctx, bytes.as_ptr(), bytes.len(), n.kind == DIR, false);
+        }
+        true
+    })
+}

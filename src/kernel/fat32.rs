@@ -29,6 +29,7 @@ type Read = extern "C" fn(u32, *mut u8) -> bool;
 type Write = extern "C" fn(u32, *const u8) -> bool;
 type Flush = extern "C" fn() -> bool;
 type Device = extern "C" fn(*mut u64) -> bool;
+type DirEntry = extern "C" fn(*mut c_void, *const u8, usize, bool, bool);
 type Emit = extern "C" fn(*mut c_void, *const u8, usize);
 
 #[repr(C)]
@@ -190,6 +191,12 @@ const STATE: State = State {
     check_dirs: [(0,0,0);OWNED_MAX], check_seen: [0;OWNED_MAX],
 };
 impl State {
+    fn on_error(&mut self, error: Error) {
+        if matches!(error, Invalid | Io) {
+            self.offlined = true;
+            for session in &mut self.sessions { session.draft = None; }
+        }
+    }
     fn disk(&self) -> Result<Disk> { if self.offlined { Err(Unavailable) } else { self.disk.ok_or(Unavailable) } }
     fn contents(&self, c: u32, b: &mut Block) -> Result<()> { self.disk()?.read(cluster_lba(c)?, b) }
     fn fat_sector(&mut self, f: u32) -> Result<&mut Block> {
@@ -452,18 +459,24 @@ impl State {
             Some(s) if !s.entry.is_dir => { out.name(&s.entry.name); out.write(b"\n"); return Ok(()); }
             _ => p.directory()?,
         };
+        let count = self.entries(dir, |name, folder| {
+            out.write(name);
+            out.write(if folder {b"/\n"} else {b"\n"});
+        })?;
+        if count == 0 { out.tr("(empty)\n","（空）\n","（空）\n"); }
+        Ok(())
+    }
+    fn entries(&self, dir: u32, mut emit: impl FnMut(&[u8], bool)) -> Result<usize> {
         let mut b = [0;SECTOR];
         self.contents(dir, &mut b)?;
         let mut count = 0;
         for item in slots_in(dir, &b) {
             let e = item?.entry;
             if same(&e.name,&DOT) || same(&e.name,&DOTDOT) { continue; }
-            out.name(&e.name);
-            out.write(if e.is_dir {b"/\n"} else {b"\n"});
+            emit(display_name(&e.name, &mut [0; 12]), e.is_dir);
             count += 1;
         }
-        if count == 0 { out.tr("(empty)\n","（空）\n","（空）\n"); }
-        Ok(())
+        Ok(count)
     }
     fn busy(&self, dir:u32, name:&Name) -> bool {
         self.sessions.iter().filter_map(|s| s.draft)
@@ -637,6 +650,19 @@ impl Place {
     }
 }
 
+// Render a validated 8.3 name exactly as ls/pwd do, without padding.
+fn display_name<'a>(name: &Name, buf: &'a mut [u8; 12]) -> &'a [u8] {
+    let mut len = 0;
+    for part in name.chunks(8) {
+        let n = part.iter().position(|&c| c == b' ').unwrap_or(part.len());
+        if n == 0 { continue; }
+        if len != 0 { set(buf, len, b"."); len += 1; }
+        set(buf, len, part.get(..n).unwrap_or_default());
+        len += n;
+    }
+    buf.get(..len).unwrap_or_default()
+}
+
 struct Output {lang:u32,emit:Emit,ctx:*mut c_void}
 impl Output {
     fn write(&self, b:&[u8]) { if !b.is_empty() {(self.emit)(self.ctx,b.as_ptr(),b.len());} }
@@ -656,12 +682,7 @@ impl Output {
         self.write(&[b'0'+(n%10) as u8]);
     }
     fn name(&self, name:&Name) {
-        for (i,part) in name.chunks(8).enumerate() {
-            if part.first()!=Some(&b' ') {
-                if i==1 { self.write(b"."); }
-                for &c in part.iter().take_while(|&&c|c!=b' ') { self.write(&[c]); }
-            }
-        }
+        self.write(display_name(name, &mut [0; 12]));
     }
     fn error(&self, e:Error) {
         match e {
@@ -772,12 +793,32 @@ pub unsafe extern "C" fn os_fat32_command_v1(tty:u32,line:*const u8,len:usize,la
     access(|s|match s.dispatch(tty as usize,line,&out) {
         Ok(handled)=>handled,
         Err(e)=>{
-            if matches!(e, Invalid|Io) {
-                s.offlined=true;
-                for q in &mut s.sessions {q.draft=None;}
-            }
+            s.on_error(e);
             out.error(e);true
         }
     })
 }
 
+/// # Safety
+/// Kernel callers provide a readable path and a synchronous, non-reentrant
+/// callback. The name passed to it is borrowed for that invocation only.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_fat32_read_dir_v1(
+    tty: u32, path: *const u8, len: usize, emit: Option<DirEntry>, ctx: *mut c_void,
+) -> bool {
+    let Some(emit) = emit else { return false; };
+    if path.is_null() || len == 0 || len >= 128 || tty as usize >= TTYS { return false; }
+    let path = unsafe { core::slice::from_raw_parts(path, len) };
+    if !path.iter().all(|b| (b'!'..=b'~').contains(b)) { return false; }
+    access(|s| {
+        let Some(session) = s.sessions.get(tty as usize) else { return false; };
+        if session.draft.is_some() { return false; }
+        let dir = s.place(session.cwd, path, false).and_then(Place::directory);
+        match dir.and_then(|d| s.entries(d, |name, folder| {
+            emit(ctx, name.as_ptr(), name.len(), folder, true);
+        })) {
+            Ok(_) => true,
+            Err(e) => { s.on_error(e); false }
+        }
+    })
+}
