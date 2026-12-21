@@ -66,7 +66,7 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 | S3-GFX / S3-GUI | 均待完成 | 图形基础与真实双窗口桌面分别验收 |
 | S3-INST 与平台集成 | 待完成 | 复用安装核心、HAL、真机 GUI 启动 |
 
-详细依赖、分层测试和阶段 4–6 P1–P5（应用）/D1–D5（驱动）矩阵见 [研发路线图](docs/roadmap.md) 和 [兼容性规范](docs/compatibility.md)。阶段 2 已按其范围关闭，阶段 3 GUI 与阶段 6 ARM64 顺序不变；既有验收证据继续有效。
+阶段任务见 [研发路线图](docs/roadmap.md)，应用与驱动的技术兼容目标见 [兼容性规范](docs/compatibility.md)。完整验收政策及证据见 [存档仓 ACCEPTANCE.md](https://github.com/SDCOM-0415/MeridianOS-archive/blob/main/ACCEPTANCE.md)。阶段 2 已按其范围关闭，阶段 3 GUI 与阶段 6 ARM64 顺序不变；既有验收证据继续有效。
 
 ## 文档导航
 
@@ -74,7 +74,8 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 - [兼容性规范](docs/compatibility.md)：驱动、四大子系统、跨架构转译的目标与验收方法。
 - [研发路线图](docs/roadmap.md)：阶段、依赖、里程碑和测试标准。
 - [决策记录](docs/decisions.md)：已确认目标、建议项、未决问题。
-- [启动介质与磁盘兼容](docs/boot-media.md)：ISO 打包、MBR 分区表与 Legacy BIOS 启动策略。
+- [验收制度与记录](https://github.com/SDCOM-0415/MeridianOS-archive/blob/main/ACCEPTANCE.md)：跨阶段验收门槛及证据索引（存档仓）。
+- [启动、安装与介质手册](docs/bringup.md)：构建、QEMU、Live ISO/USB 和磁盘布局。
 
 ## 当前技术栈
 
