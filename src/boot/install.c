@@ -1,4 +1,4 @@
-#include <os/data_io.h>
+#include <os/data_layout.h>
 #include <os/install.h>
 #include <os/install_io.h>
 #include <os/locale.h>
@@ -53,7 +53,7 @@ bool os_install_bind_v1(const struct os_install_io_v1 *provider) {
 enum {
     SECTOR = OS_INSTALL_SECTOR_BYTES,
     PART = 2048, PART_SIZE = OS_INSTALL_SECTORS - 2 * PART,
-    RESERVED = 32, FAT_SECTORS = 1024, FIRST_FAT = PART + RESERVED,
+    RESERVED = OS_DATA_RESERVED_SECTORS, FAT_SECTORS = OS_DATA_FAT_SECTORS, FIRST_FAT = PART + RESERVED,
     ROOT = FIRST_FAT + 2 * FAT_SECTORS, FILE_CLUSTER = 5,
     FILE_LBA = ROOT + FILE_CLUSTER - 2,
     CLUSTERS = PART_SIZE - RESERVED - 2 * FAT_SECTORS,
@@ -181,32 +181,14 @@ static bool gpt(uint32_t sectors) {
 }
 
 static bool format_volume(uint32_t start, bool uefi) {
-    uint8_t b[SECTOR] = {0xeb,0x58,0x90};
-    copy(b + 3, "MERIDIAN", 8);
-    put16(b + 11, SECTOR);
-    b[13] = 1; // sectors per cluster
-    put16(b + 14, RESERVED);
-    b[16] = 2; b[21] = 0xf8;
-    put16(b + 24, 63); put16(b + 26, 255);
-    put32(b + 28, start);
-    put32(b + 32, PART_SIZE);
-    put32(b + 36, FAT_SECTORS);
-    put32(b + 44, 2); // root directory
-    put16(b + 48, 1); put16(b + 50, 6);
-    b[64] = 0x80; b[66] = 0x29;
-    copy(b + 67, start == PART ? "MRDN" : "MRDD", 4);
-    copy(b + 71, "NO NAME    FAT32   ", 19);
-    b[90] = 0xcd; b[91] = 0x18; // No partition boot path.
-    put16(b + 510, 0xaa55);
-    uint8_t info[SECTOR] = {0};
-    put32(info, 0x41615252);
-    put32(info + 484, 0x61417272);
-    const unsigned blocks = (os_install_pe_size + SECTOR - 1) / SECTOR;
-    // DATA clients may not update reserved sectors; leave FAT32 FSInfo hints
-    // unknown instead of making them stale after the first filesystem write.
-    put32(info + 488, start == PART ? CLUSTERS - (uefi ? 3 : 1) - blocks : UINT32_MAX);
-    put32(info + 492, start != PART ? UINT32_MAX : (uefi ? FILE_CLUSTER + blocks : 3));
-    put32(info + 508, 0xaa550000);
+    uint8_t b[SECTOR] = {0}, info[SECTOR] = {0};
+    os_data_headers_v1(b, info, start);
+    if (start == PART) {
+        const unsigned blocks = (os_install_pe_size + SECTOR - 1) / SECTOR;
+        copy(b + 67, "MRDN", 4);
+        put32(info + 488, CLUSTERS - (uefi ? 3 : 1) - blocks);
+        put32(info + 492, uefi ? FILE_CLUSTER + blocks : 3);
+    }
     return target->write(start, b) && target->write(start + 6, b) &&
            target->write(start + 1, info) && target->write(start + 7, info);
 }
@@ -214,9 +196,7 @@ static bool format_volume(uint32_t start, bool uefi) {
 static bool format_data(void) {
     const uint32_t start = OS_DATA_PARTITION_START;
     uint8_t fat[SECTOR] = {0};
-    put32(fat, 0x0ffffff8);
-    put32(fat + 4, 0x0fffffff);
-    put32(fat + 8, 0x0fffffff); // Root directory's single empty cluster.
+    os_data_first_fat_v1(fat);
     return format_volume(start, false) &&
            target->write(start + RESERVED, fat) &&
            target->write(start + RESERVED + FAT_SECTORS, fat);
