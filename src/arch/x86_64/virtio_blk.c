@@ -7,6 +7,11 @@
 #include <os/log.h>
 #include <os/pci.h>
 #include <os/virtio_blk.h>
+#if OS_AHCI
+#include <os/ahci.h>
+#endif
+
+_Static_assert(sizeof(struct os_install_disk_v1) == 32, "inventory v1 stride");
 
 /* QEMU virtio-blk-pci, legacy I/O BAR, MSI-X disabled, queue zero only.
  * Virtio 1.2 §§2.7, 4.1, 5.2 (legacy interface). Bounded device inventory,
@@ -66,19 +71,27 @@ struct drive {
     uint32_t capacity, features, bar, subsystem, revision;
     uint64_t reported_sectors, identity;
     uint16_t count, io, previous_command;
-    uint8_t status, type, state;
+    uint8_t status, type, state, port, sata_index;
     bool installing, data_ready, supports_flush;
 };
 static struct drive drives[OS_INSTALL_DISK_LIMIT];
 static struct drive *unit, *fixture, *local_disk;
 static unsigned found;
+#if OS_AHCI
+static struct os_ahci_disk_v1 sata[OS_INSTALL_DISK_LIMIT];
+#endif
+
+static bool operational(void) {
+    return !unit->failure && (unit->io || unit->type == OS_INSTALL_DISK_AHCI);
+}
+
 #if OS_SHELL_INSTALLER
 static struct drive *transaction;
 #endif
 
 #if OS_SHELL_FAT32
 static bool data_writable_lba(uint32_t lba) {
-    return unit->data_ready && unit->kind == INSTALLED && unit->capacity == OS_INSTALL_DATA_SECTORS &&
+    return unit->data_ready && unit->kind == INSTALLED && unit->capacity >= OS_INSTALL_DATA_SECTORS &&
            lba >= OS_DATA_PARTITION_START + OS_DATA_RESERVED_SECTORS &&
            lba < OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS;
 }
@@ -89,6 +102,13 @@ static bool data_writable_lba(uint32_t lba) {
 static bool fail(const char *why) {
     unit->failure = why;
     unit->state = OS_INSTALL_DISK_ERROR;
+#if OS_AHCI
+    if (unit->type == OS_INSTALL_DISK_AHCI) {
+        os_ahci_quarantine_v1(unit->sata_index);
+        os_log("AHCI: FAIL "); os_log(why); os_log("\n");
+        return false;
+    }
+#endif
     if (unit->io) {
         os_out8(unit->io + STATUS, 0);
         os_pci_set_command(&unit->pci, unit->previous_command & ~PCI_MASTER);
@@ -111,12 +131,11 @@ static void identify(const struct os_pci_function *f, void *unused) {
     ++found;
 }
 
-/* One request in flight. A release publishes the entire chain before the
- * index, and acquire pairs completion with the device's writes to memory.
- * The two 16-bit indices intentionally wrap, independently of ring slots. */
+/* Both transports use the same bounds, write capabilities, readback and
+ * flush policy. Only the platform owns raw device handles. */
 static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
     const bool write = op == BLK_OUT, flush = op == BLK_FLUSH;
-    if (!unit->io || os_in8(unit->io + STATUS) != READY || blocks > SCAN_SECTORS ||
+    if (!operational() || (op != BLK_IN && !write && !flush) || blocks > SCAN_SECTORS ||
         (!flush && (!blocks || lba >= unit->capacity || blocks > unit->capacity - lba)) ||
         (flush && (!unit->supports_flush || lba || blocks)) ||
         (write && (blocks != 1 ||
@@ -126,6 +145,19 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
                                      unit->kind == BLANK)) || data_writable_lba(lba)))))
         return fail("invalid request or device not ready");
 
+#if OS_AHCI
+    if (unit->type == OS_INSTALL_DISK_AHCI) {
+        const unsigned index = unit->sata_index;
+        const bool ok = flush ? os_ahci_flush_v1(index) :
+                        write ? os_ahci_write_v1(index, lba, unit->sector) :
+                                os_ahci_read_v1(index, lba, blocks, unit->sector);
+        return ok || fail("request failed");
+    }
+#endif
+    if (os_in8(unit->io + STATUS) != READY) return fail("Virtio device not ready");
+    /* One request in flight. A release publishes the entire chain before
+     * the index, acquire pairs completion with the device's writes. The
+     * two 16-bit indices wrap independently of ring slots. */
     struct descriptor *desc = (void *)unit->queue;
     unit->header = (struct request_header){op, 0, lba};
     unit->status = 0xff;
@@ -166,17 +198,18 @@ static const uint8_t blank_sector[BYTES], mark64[BYTES] = "MERIDIAN_INSTALL_TARG
                      mark128[BYTES] = "MERIDIAN_INSTALL_DATA_TARGET_V1";
 
 static const uint8_t *install_marker(void) {
-    return unit->capacity == OS_INSTALL_DATA_SECTORS ? mark128 : mark64;
+    return unit->capacity >= OS_INSTALL_DATA_SECTORS ? mark128 : mark64;
 }
 
 static bool capacity_ok(void) {
-    return unit->capacity == OS_INSTALL_SECTORS || unit->capacity == OS_INSTALL_DATA_SECTORS;
+    return unit->reported_sectors == unit->capacity &&
+           os_install_capacity_v1(unit->type, unit->reported_sectors);
 }
 
+static bool same_device(void);
+
 static bool marked_target(void) {
-    return unit->io && capacity_ok() &&
-           os_in32(unit->io + CAPACITY) == unit->capacity &&
-           !os_in32(unit->io + CAPACITY + 4) && transfer(TARGET_MARKER, false) &&
+    return same_device() && transfer(TARGET_MARKER, false) &&
            match(unit->sector, install_marker(), BYTES);
 }
 
@@ -192,7 +225,7 @@ static bool check_fixture(void) {
     return true;
 }
 
-static bool probe_drive(unsigned index) {
+static bool setup_virtio(unsigned index) {
     if (unit->type != OS_INSTALL_DISK_VIRTIO) return false;
     unit->bar = os_pci_read32(&unit->pci, 0x10);
     unit->subsystem = os_pci_read32(&unit->pci, 0x2c);
@@ -252,6 +285,13 @@ static bool probe_drive(unsigned index) {
         return fail("queue address rejected");
     os_pci_set_command(&unit->pci, command | PCI_MASTER);
     os_out8(unit->io + STATUS, READY);
+    return true;
+}
+
+static bool probe_drive(unsigned index) {
+    if (unit->type == OS_INSTALL_DISK_VIRTIO) {
+        if (!setup_virtio(index)) return false;
+    } else if (unit->type != OS_INSTALL_DISK_AHCI) return false;
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     unit->identity = ((uint64_t)hi << 32 | lo) ^ ((uint64_t)(index + 1) << 48);
@@ -264,7 +304,9 @@ static bool probe_drive(unsigned index) {
         if (!transfer(0, false)) return false;
         unit->state = OS_INSTALL_DISK_PROTECTED;
         if (match(unit->sector, blank_sector, BYTES)) {
-            if (marked) unit->kind = TARGET;
+            /* A marker alone can never grant SATA write access. Only the
+             * existing Virtio single-disk fixture supports automated setup. */
+            if (marked && unit->type == OS_INSTALL_DISK_VIRTIO) unit->kind = TARGET;
             else if (no_marker) {
                 unit->kind = BLANK;
                 unit->state = OS_INSTALL_DISK_CANDIDATE;
@@ -273,17 +315,17 @@ static bool probe_drive(unsigned index) {
                    match(unit->sector + 440, (const uint8_t *)"MRDN", 4)) {
             unit->kind = INSTALLED;
         } else unit->kind = PROTECTED;
-        os_log("VIRTIO-BLK: vd"); os_log_uint(index);
+        os_log(unit->type == OS_INSTALL_DISK_AHCI ? "AHCI: sd" : "VIRTIO-BLK: vd"); os_log_uint(index);
         switch (unit->kind) {
         case TARGET: os_log(" marked target "); break;
         case INSTALLED: os_log(" installed "); break;
         case BLANK: os_log(" unmarked candidate "); break;
         default: os_log(" protected "); break;
         }
-        os_log(unit->capacity == OS_INSTALL_DATA_SECTORS ? "128 MiB\n" : "64 MiB\n");
+        os_log_uint(unit->capacity / 2048); os_log(" MiB\n");
         return true;
     }
-    if (unit->capacity != SECTORS) return true;
+    if (unit->type != OS_INSTALL_DISK_VIRTIO || unit->capacity != SECTORS) return true;
     if (!check_fixture()) return false;
     unit->kind = DEMO;
     unit->state = OS_INSTALL_DISK_PROTECTED;
@@ -291,15 +333,35 @@ static bool probe_drive(unsigned index) {
     return true;
 }
 
-bool os_virtio_blk_init(void) {
+bool os_disk_init_v1(void) {
     /* A failed queue remains quarantined for the rest of this boot. */
     static bool probed;
     if (probed) return found != 0;
     probed = true;
     os_pci_walk(identify, NULL);
+#if OS_AHCI
+    /* Append deterministic port order after Virtio to preserve existing vdN
+     * ordinals. Disable all writes on inventory overflow, never truncate the
+     * caller's view into an apparently safe single-disk setup. */
+    const unsigned count = os_ahci_probe_v1(sata, OS_INSTALL_DISK_LIMIT);
+    for (unsigned i = 0; i < count && found + i < OS_INSTALL_DISK_LIMIT; ++i) {
+        struct drive *d = &drives[found + i];
+        d->pci = sata[i].pci;
+        d->type = OS_INSTALL_DISK_AHCI;
+        d->port = sata[i].port;
+        d->sata_index = (uint8_t)i;
+        d->state = OS_INSTALL_DISK_UNSUPPORTED;
+        d->reported_sectors = sata[i].sectors;
+        if (os_install_capacity_v1(d->type, d->reported_sectors)) {
+            d->capacity = (uint32_t)d->reported_sectors;
+            d->supports_flush = sata[i].supports_flush;
+        }
+    }
+    found += count;
+#endif
     if (!found) return false;
     if (found > OS_INSTALL_DISK_LIMIT) {
-        os_log("VIRTIO-BLK: inventory limit; no targets enabled\n");
+        os_log("STORAGE: inventory limit; no targets enabled\n");
         return true;
     }
     unsigned demos = 0, locals = 0;
@@ -316,6 +378,10 @@ bool os_virtio_blk_init(void) {
     if (locals != 1) local_disk = NULL;
     unit = NULL;
     return true;
+}
+
+bool os_virtio_blk_init(void) {
+    return os_disk_init_v1();
 }
 
 static bool test_disk(void) {
@@ -385,7 +451,11 @@ static unsigned language_record(const uint8_t *block) {
 }
 
 static bool same_device(void) {
-    if (!unit->io || !unit->supports_flush || !capacity_ok()) return false;
+    if (!operational() || !unit->supports_flush || !capacity_ok()) return false;
+#if OS_AHCI
+    if (unit->type == OS_INSTALL_DISK_AHCI)
+        return os_ahci_same_v1(unit->sata_index) || fail("disk identity changed");
+#endif
     const uint32_t id = unit->pci.vendor_id | (uint32_t)unit->pci.device_id << 16;
     return os_pci_read32(&unit->pci, 0) == id &&
            os_pci_read32(&unit->pci, 0x10) == unit->bar &&
@@ -401,6 +471,20 @@ static bool same_device(void) {
 static bool blank_target(bool marked) {
     if (!same_device() || unit->installing ||
         unit->kind != (marked ? TARGET : BLANK)) return false;
+#if OS_AHCI
+    if (unit->type == OS_INSTALL_DISK_AHCI) {
+        /* No marker exemption here. Check every sector in DMA-sized chunks
+         * and re-identify the selected port before granting write access. */
+        if (marked) return false;
+        if (!os_ahci_blank_v1(unit->sata_index)) {
+            unit->kind = PROTECTED;
+            unit->state = OS_INSTALL_DISK_PROTECTED;
+            os_log("AHCI: cannot verify empty install target\n");
+            return false;
+        }
+        return same_device();
+    }
+#endif
     _Static_assert(OS_INSTALL_SECTORS % SCAN_SECTORS == 0 &&
                    OS_INSTALL_DATA_SECTORS % SCAN_SECTORS == 0, "whole target scan");
     for (unsigned lba = 0; lba < unit->capacity; lba += SCAN_SECTORS) {
@@ -455,7 +539,7 @@ static bool installed_layout(void) {
         0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,
         0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7
     };
-    const bool data = unit->capacity == OS_INSTALL_DATA_SECTORS;
+    const bool data = unit->capacity >= OS_INSTALL_DATA_SECTORS;
     if (!transfer(0, false) || !match(unit->sector + 440, (const uint8_t *)"MRDN", 4) ||
         unit->sector[510] != 0x55 || unit->sector[511] != 0xaa)
         return false;
@@ -520,8 +604,8 @@ static bool data_bpb(uint32_t lba) {
 static bool data_device(uint64_t *volume_sectors) {
     if (!local_disk) return false;
     unit = local_disk;
-    if (!unit->io || unit->installing || !unit->supports_flush || !volume_sectors || unit->kind != INSTALLED ||
-        unit->capacity != OS_INSTALL_DATA_SECTORS)
+    if (!operational() || unit->installing || !unit->supports_flush || !volume_sectors || unit->kind != INSTALLED ||
+        unit->capacity < OS_INSTALL_DATA_SECTORS)
         return false;
     if (!unit->data_ready) {
         unit->data_ready = marked_target() && installed_layout() &&
@@ -535,7 +619,7 @@ static bool data_device(uint64_t *volume_sectors) {
 static bool data_read(uint32_t relative_sector, void *block) {
     if (!local_disk) return false;
     unit = local_disk;
-    if (!unit->io || !unit->data_ready || unit->installing || !block || relative_sector >= OS_DATA_PARTITION_SECTORS ||
+    if (!operational() || !unit->data_ready || unit->installing || !block || relative_sector >= OS_DATA_PARTITION_SECTORS ||
         !transfer(OS_DATA_PARTITION_START + relative_sector, false))
         return false;
     uint8_t *out = block;
@@ -546,7 +630,7 @@ static bool data_read(uint32_t relative_sector, void *block) {
 static bool data_write(uint32_t relative_sector, const void *block) {
     if (!local_disk) return false;
     unit = local_disk;
-    if (!unit->io || !unit->data_ready || unit->installing || !block || relative_sector < OS_DATA_RESERVED_SECTORS ||
+    if (!operational() || !unit->data_ready || unit->installing || !block || relative_sector < OS_DATA_RESERVED_SECTORS ||
         relative_sector >= OS_DATA_PARTITION_SECTORS)
         return false;
     return write_verified(OS_DATA_PARTITION_START + relative_sector, block);
@@ -555,7 +639,7 @@ static bool data_write(uint32_t relative_sector, const void *block) {
 static bool data_flush(void) {
     if (!local_disk) return false;
     unit = local_disk;
-    return unit->io && unit->data_ready && !unit->installing && request(0, BLK_FLUSH, 0);
+    return operational() && unit->data_ready && !unit->installing && request(0, BLK_FLUSH, 0);
 }
 
 const struct os_data_io_v1 *os_data_interface_v1(void) {
@@ -571,7 +655,7 @@ const struct os_data_io_v1 *os_data_interface_v1(void) {
 static bool language_slot(bool writing) {
     if (!local_disk) return false;
     unit = local_disk;
-    if (!unit->io || unit->installing || !unit->supports_flush) return false;
+    if (!operational() || unit->installing || !unit->supports_flush) return false;
     static const uint8_t empty[BYTES];
     if (unit->kind == DEMO)
         return check_fixture() && transfer(0, false) && match(unit->sector, empty, BYTES) &&
@@ -599,6 +683,36 @@ bool os_language_save_v1(unsigned language) {
            request(0, BLK_FLUSH, 0);
 }
 
+uint32_t os_disk_list_v1(struct os_install_disk_v1 *out, uint32_t limit) {
+    if (!out) return 0;
+#if OS_SHELL_INSTALLER
+    if (transaction) return 0;
+#endif
+    for (uint32_t i = 0; i < found && i < limit && i < OS_INSTALL_DISK_LIMIT; ++i) {
+        const struct drive *d = &drives[i];
+        out[i] = (struct os_install_disk_v1){
+            d->reported_sectors, d->identity, i + 1,
+            found > OS_INSTALL_DISK_LIMIT ? OS_INSTALL_DISK_UNSUPPORTED : d->state,
+            d->pci.bus, d->pci.device, d->pci.function, d->type, d->port
+        };
+    }
+    return found;
+}
+
+const char *os_disk_model_v1(const struct os_install_disk_v1 *disk) {
+#if OS_AHCI
+    if (disk && disk->ordinal && disk->ordinal <= found && disk->ordinal <= OS_INSTALL_DISK_LIMIT) {
+        const struct drive *d = &drives[disk->ordinal - 1];
+        if (d->type == OS_INSTALL_DISK_AHCI && disk->type == d->type &&
+            disk->identity == d->identity && disk->port == d->port)
+            return sata[d->sata_index].model;
+    }
+#else
+    (void)disk;
+#endif
+    return NULL;
+}
+
 #if OS_SHELL_INSTALLER
 static bool os_target_available(void) {
     if (found != 1 || transaction) return false;
@@ -610,19 +724,6 @@ static uint64_t os_target_stamp(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
-}
-
-static uint32_t os_target_list(struct os_install_disk_v1 *out, uint32_t limit) {
-    if (transaction || !out) return 0;
-    for (uint32_t i = 0; i < found && i < limit && i < OS_INSTALL_DISK_LIMIT; ++i) {
-        const struct drive *d = &drives[i];
-        out[i] = (struct os_install_disk_v1){
-            d->reported_sectors, d->identity, i + 1,
-            found > OS_INSTALL_DISK_LIMIT ? OS_INSTALL_DISK_UNSUPPORTED : d->state,
-            d->pci.bus, d->pci.device, d->pci.function, d->type
-        };
-    }
-    return found;
 }
 
 static bool os_target_begin(void) {
@@ -639,17 +740,31 @@ static bool os_target_begin_selected(const struct os_install_disk_v1 *selection)
     if (unit->state != OS_INSTALL_DISK_CANDIDATE || selection->identity != unit->identity ||
         selection->sectors != unit->reported_sectors || selection->type != unit->type ||
         selection->bus != unit->pci.bus || selection->device != unit->pci.device ||
-        selection->function != unit->pci.function || !blank_target(false)) return false;
+        selection->function != unit->pci.function ||
+        (unit->type == OS_INSTALL_DISK_AHCI && selection->port != unit->port) ||
+        !blank_target(false)) return false;
     unit->installing = true;
     transaction = unit;
     return true;
 }
 
+/* Do not turn an active install into general write access to the gap
+ * between the fixed partitions and a large disk's backup GPT. Keep the
+ * final boot record, marker and locale private to commit_target(). */
+static bool permitted_install_lba(uint32_t lba) {
+    const uint32_t last = unit->capacity - 1;
+    return (lba >= 1 && lba <= 32) ||
+           (lba >= 2048 && lba < OS_INSTALL_SECTORS - 2048) ||
+           (unit->capacity >= OS_INSTALL_DATA_SECTORS && lba >= OS_DATA_PARTITION_START &&
+            lba < OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS) ||
+           lba == last - 32 || lba == last;
+}
+
 static bool os_target_write(uint32_t lba, const uint8_t data[BYTES]) {
     if (!transaction) return false;
     unit = transaction;
-    return unit->installing && unit->io && data && lba && lba < unit->capacity &&
-           lba != TARGET_MARKER && lba != TARGET_LANGUAGE && write_verified(lba, data);
+    return unit->installing && operational() && data && permitted_install_lba(lba) &&
+           write_verified(lba, data);
 }
 
 /* A timeout or failed flush quarantines this drive. Final-flush failure
@@ -705,7 +820,7 @@ const struct os_install_io_v1 *os_target_interface_v1(void) {
         .stamp = os_target_stamp, .available = os_target_available,
         .begin = os_target_begin, .write = os_target_write,
         .commit = os_target_commit, .cancel = os_target_cancel, .sectors = os_target_capacity,
-        .list = os_target_list, .begin_selected = os_target_begin_selected,
+        .list = os_disk_list_v1, .begin_selected = os_target_begin_selected,
         .commit_localized = os_target_commit_localized
     };
     return &operations;

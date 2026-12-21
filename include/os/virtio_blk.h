@@ -2,9 +2,18 @@
 #define OS_VIRTIO_BLK_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
-/* One synchronous BSP caller, with PIT running. Probing enumerates the
- * bounded Virtio inventory without writing to disk. */
+/* One synchronous BSP caller, with PIT running. The shared platform
+ * inventory combines Virtio and optional AHCI; no installation writes on
+ * probe. Queries are available on both Live and installed systems. */
+struct os_install_disk_v1;
+bool os_disk_init_v1(void);
+uint32_t os_disk_list_v1(struct os_install_disk_v1 *disks, uint32_t limit);
+/* Returns a boot-lifetime string, or NULL if the model is unavailable. */
+const char *os_disk_model_v1(const struct os_install_disk_v1 *disk);
+
+/* Compatibility entry point. Diagnostics still use only a Virtio fixture. */
 bool os_virtio_blk_init(void);
 /* True means the read/write check passed. False with a null reason means
  * no diagnostic disk was accepted and no check was attempted; a non-null
