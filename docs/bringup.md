@@ -79,13 +79,13 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 INSTALLER=0 all iso
 ```
 
-`SHELL_TOOLS` 调用 TTY 和平台服务，`SHELL_RAMFS` 依赖 TTY 写出与所选语言 ID（无语言包时为英文），`SHELL_FAT32` 绑定受限的 `os_data_io_v1` 并要求合格 DATA 卷，语言模块可选用合格 virtio 设置盘，安装模块绑定 `os_install_io_v1` 且仅 Live 映像携带安装数据。无匹配块设备时，语言切换只在本次有效，安装拒绝执行；不会退回无约束磁盘写入。
+`SHELL_TOOLS` 调用 TTY 和平台服务，`SHELL_RAMFS` 依赖 TTY 写出与所选语言 ID（无语言包时为英文），`SHELL_FAT32` 绑定受限的 `os_data_io_v1` 并要求合格 DATA 卷，语言模块可选用合格 Virtio 或 SATA 设置盘，安装模块绑定 `os_install_io_v1` 且仅 Live 映像携带安装数据。无匹配块设备时，语言切换只在本次有效，安装拒绝执行；不会退回无约束磁盘写入。
 
 注册表按依赖顺序初始化内置能力；检查版本与表大小、重复项、缺失或循环依赖和有界资源。初始失败清理自身以及本次新启动的依赖，可选能力故障只记录后降级；必需 TTY 失败则回滚并安全停机。只有没有活动引用/依赖方且未受保护的模块才能在内核内停止、重新启动；停止不卸载代码。FAT32 或 RAMFS 挂载后由 Shell 持有服务引用，I/O 失败不会切换卷。模块自测及失败注入脚本在存档仓，不进入主仓。
 
 ### 安装到隔离的 QEMU 磁盘
 
-`make iso` 构建双启动 Live ISO。用新建的 128 MiB 空白 transitional virtio-blk 文件镜像，无需预写标记。不要挂载宿主块设备、已有磁盘或分区：
+`make iso` 构建双启动 Live ISO。下面任选一种 QEMU 文件磁盘，无需预写标记。不要挂载宿主块设备、已有磁盘或分区：
 
 ```sh
 test ! -e meridian-target.img || exit 1
@@ -96,12 +96,28 @@ qemu-system-x86_64 -machine q35 -m 256M -boot order=d \
   -device virtio-blk-pci,drive=vd0,disable-modern=off,disable-legacy=off,vectors=0
 ```
 
-输入 `install` 启动向导。向导沿用进入时的系统语言（包括已用 `lang` 切换但尚未保存的语言）。这项选择在本次向导中保持不变；安装成功后写入目标盘，首次从该盘独立启动即使用该语言。取消安装不改写目标语言。按编号选择磁盘，清单显示容量、类型、PCI 地址及是否可选；再选 Legacy BIOS 或 UEFI。向导会重申目标与清空风险。先输入 `yes`，再按提示输入与所选盘一致的 `ERASE vdN`（例如 `ERASE vd0`）；也可按 Ctrl+C 取消。确认完成后显示写入进度。安装成功后先移除 ISO，再用所选固件从该盘启动（UEFI 提供匹配的 OVMF pflash 固件及变量文件）。
+也可以使用 q35 自带的 AHCI 控制器。光驱与目标 SATA 盘使用不同端口：
+
+```sh
+test ! -e meridian-sata.img || exit 1
+truncate -s 10G meridian-sata.img
+qemu-system-x86_64 -machine q35 -m 256M -boot strict=on \
+  -drive if=none,id=live,format=raw,media=cdrom,readonly=on,file=build/MeridianOS-x86_64.iso \
+  -device ide-cd,bus=ide.5,drive=live,bootindex=1 \
+  -drive if=none,id=target,format=raw,file=meridian-sata.img \
+  -device ide-hd,bus=ide.0,drive=target
+```
+
+这里 QEMU 的 `ide-hd` 通过 `q35` 的 `ide.0` 挂在 **AHCI/SATA** 端口，并不是传统 PATA/IDE 控制器。UEFI 测试需额外提供匹配的 OVMF CODE 和独立 VARS；安装完成后移除光驱，从 SATA 盘启动。用 `disk` 核对容量、型号和 SATA 端口，用 `df` 核对 FAT32 DATA 挂载。
+
+输入 `install` 启动向导。向导沿用进入时的系统语言（包括已用 `lang` 切换但尚未保存的语言）。这项选择在本次向导中保持不变；安装成功后写入目标盘，首次从该盘独立启动即使用该语言。取消安装不改写目标语言。按编号选择磁盘，清单显示容量、类型、PCI 地址、SATA 端口与型号及是否可选；再选 Legacy BIOS 或 UEFI。向导会重申目标与清空风险。先输入 `yes`，再按提示输入与所选盘一致的 `ERASE vdN` 或 `ERASE sdN`（例如 `ERASE sd0`）；也可按 Ctrl+C 取消。确认完成后显示写入进度。安装成功后先移除 ISO，再用所选固件从该盘启动（UEFI 提供匹配的 OVMF pflash 固件及变量文件）。
 
 Legacy 使用活动 MBR 分区与 FAT32，UEFI 使用 GPT 与 FAT32 ESP；只安装所选方式的引导。128 MiB 目标另有 FAT32 DATA 卷，和引导区分隔；64 MiB 目标没有 DATA 卷，文件命令使用 RAMFS。旧的 `install vd0 legacy|uefi` 命令仅为单盘、有标记的回归夹具保留，不是正常安装步骤。Legacy 从分区内固定连续位置读 `KERNEL.BIN`，请勿整理碎片或移动它。
 QEMU 请保留 virtio 的现代和传统接口：固件可走现代接口，内核当前走传统接口。使用 QEMU 10.0.13 测试时，SeaBIOS 不接受设备上传统接口的 1024 项队列。
 
-当前最多列出四个 virtio 磁盘；可安装范围仍是可写、支持刷盘且全盘空白的 64 或 128 MiB transitional virtio-blk。已有内容、现代接口专用设备、ATA/SATA/NVMe 及宿主真实块设备不支持。确认后重新核对所选设备和全盘空白，写入逐扇区读回，最后提交启动记录并刷盘。不承诺失败或断电时回滚；隔离虚拟盘失败后丢弃镜像、另建空盘。
+当前最多列出四个磁盘。可安装目标为支持刷盘的全空盘：transitional Virtio 64/128 MiB，或 512 字节逻辑扇区的 AHCI SATA 盘（128 MiB–64 GiB）。SATA 盘使用固定 62 MiB 引导卷和独立 62 MiB FAT32 DATA 卷，余量暂不分配；UEFI 的备份 GPT 在物理最后一扇区。确认后再次核对设备身份（SATA 包括控制器与端口）并全盘只读扫描，再开始写入；大盘扫描需要时间。写入逐扇区读回，最后提交启动记录并刷盘。不承诺失败或断电时回滚；隔离虚拟盘失败后丢弃镜像、另建空盘。
+
+`make AHCI=0` 可裁剪 AHCI。当前不支持既有数据盘、4Kn、热插拔、端口倍增、ATA/IDE 兼容模式、RAID/RST、SCSI 或 NVMe 安装；不要用于宿主真盘。VMware 与真机另行验收。
 
 ### 使用 QEMU 启动 Live USB
 
@@ -198,13 +214,13 @@ make smoke
 - 首条为 Legacy BIOS，引导目录载入 4 个 512 字节单位。引导信息表给出 CD 启动映像所在的 ISO LBA；引导器用 CD 的 2048 字节 EDD 读取二阶段和共用 PE 内核。第二条为 UEFI，指向 16 MiB FAT16 ESP，目录载入计数为 32768，含 `EFI/BOOT/BOOTX64.EFI`。构建会检查两条目录项的类型与计数。
 - ISO 内另附 `meridian-bios.img`，用于原有裸硬盘启动；它不是 El Torito 的首条引导映像。光盘双启动不等同于将 ISO 原样写入 USB 或 Secure Boot，也不替代 VMware 与真机实测。
 - **已有 ISO 能力（受控验证）**：`make iso` 可构建双 El Torito 引导项；文档记录 QEMU OVMF/SeaBIOS 经 ISO 光盘进入 TTY/Shell 并执行受控安装的验收。ISO 能构建、ISO 能启动、完整 Live 安装、USB 启动和真实硬件引导是不同验收项。
-- 默认构建的 Live ISO 与 Live USB 都自带阶段 2 CLI 安装器。它只接受明确标记且全空的 virtio 测试镜像，自动安装单一固件引导；128 MiB 目标另格式化独立 FAT32 DATA 分区。真实硬件与通用存储不在此验收范围，见[安装步骤](#安装到隔离的-qemu-磁盘)；阶段 3 的图形化安装器复用同一安装核心。
+- 默认构建的 Live ISO 与 Live USB 都自带阶段 2 CLI 安装器。普通交互向导无需预写标记，只接受满足上述容量与写入条件的空白 Virtio 或 SATA 盘，自动安装单一固件引导；标记盘只用于旧的自动化回归。真实硬件与通用存储不在此验收范围，见[安装步骤](#安装到隔离的-qemu-磁盘)；阶段 3 的图形化安装器复用同一安装核心。
 
 ## Live USB 镜像
 
 - `make live-usb`（或 `make usb`）生成 `build/MeridianOS-x86_64-usb.img`；需要 `dosfstools` 和 `mtools`。这是 64 MiB 的 **raw 磁盘镜像**，不是光盘 ISO，也不需要对 ISO 做混合化处理。
 - Legacy BIOS 通过 MBR 和 EDD 读取 LBA 1–32 的二阶段及 LBA 33 起的 Live PE。UEFI 从 LBA 2048 的活动 MBR FAT32 ESP（分区类型 `0xEF`）加载可移动介质回退入口 `EFI/BOOT/BOOTX64.EFI`；两处使用同一份 Live PE，构建时校验在 FAT32 中的副本。
-- QEMU 把该镜像接为只读 USB 大容量设备；启动及安装无需预装系统或光驱。OVMF 和 SeaBIOS 均验证从 USB 进入 Shell、输入命令、安装到独立标记虚拟盘以及拔除 USB 后从目标盘冷启动。关闭 `INSTALLER` 或裁剪可选模块不影响 USB 进入基础 TTY。
+- QEMU 把该镜像接为只读 USB 大容量设备；启动及安装无需预装系统或光驱。OVMF 和 SeaBIOS 均验证从 USB 进入 Shell、输入命令、安装到独立的回归虚拟盘以及拔除 USB 后从目标盘冷启动。关闭 `INSTALLER` 或裁剪可选模块不影响 USB 进入基础 TTY。
 - USB 访问仅发生于**固件引导阶段**；内核接管后仍用 PS/2 或 COM1 输入，不提供通用 USB 驱动。未测试真机、Secure Boot、任意 USB 控制器，也不宣称把 ISO 原样写入 USB 可启动。不可启动的 USB 由固件拒绝，能否自动回退到别的磁盘是固件行为。
 - Live 测试仅使用 QEMU 文件镜像，不挂载真实宿主块设备。异常镜像拒绝危险写入；既写入的数据不承诺自动回滚。见[阶段手册](#使用-qemu-启动-live-usb)。
 
