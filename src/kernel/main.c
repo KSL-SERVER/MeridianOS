@@ -59,6 +59,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_scheduler_init();
     // The test device is optional. Boot never writes to disk.
     (void)os_virtio_blk_init();
+    os_shell_modules_init_v1();
     if (!os_console_init(&info->framebuffer)) os_panic("TTY console initialization failed");
     os_log("TTY: virtual consoles ready count="); os_log_uint(OS_CONSOLE_COUNT); os_log("\n");
     run_terminals();
