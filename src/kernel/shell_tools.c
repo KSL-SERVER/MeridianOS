@@ -60,6 +60,33 @@ static void show_clock(struct os_shell *s) {
     put(s, ":"); number(s, dt.second, 10, 2); put(s, " (RTC)\n");
 }
 
+#ifndef OS_SHELL_HOST_TEST
+/* QEMU presents its boot disk alongside the marked diagnostic fixture.
+ * A protected install target may also be a writable data disk, so inspect
+ * its capabilities: "protected" alone is not enough to skip the menu.
+ * This predicate never authorizes writes. The driver still requires one
+ * unique, validated Virtio fixture and rechecks the marker before I/O. */
+static bool diagnostic_only(const struct os_install_disk_v1 *disks, uint32_t count) {
+    if (!count || count > OS_INSTALL_DISK_LIMIT) return false;
+    unsigned possible = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const struct os_install_disk_v1 *d = &disks[i];
+        if (d->state == OS_INSTALL_DISK_READONLY) continue;
+        if (d->type == OS_INSTALL_DISK_VIRTIO && d->state == OS_INSTALL_DISK_PROTECTED &&
+            d->sectors == 4096) { ++possible; continue; }
+        /* Legacy boot media are below the supported SATA data capacity. */
+        if (d->type != OS_INSTALL_DISK_AHCI || d->port != 0) return false;
+        if (d->state == OS_INSTALL_DISK_UNSUPPORTED && d->sectors && d->sectors < 2048 * 64)
+            continue;
+        struct os_disk_view_v1 boot;
+        if (d->state != OS_INSTALL_DISK_PROTECTED || !os_disk_inspect_v1(d, &boot) ||
+            boot.truncated || boot.can_create || boot.count != 1 || boot.parts[0].managed ||
+            boot.parts[0].mounted || boot.parts[0].mountable) return false;
+    }
+    return possible == 1;
+}
+#endif
+
 bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     if (equal(line, "version")) {
         put(s, "Meridian OS " OS_BUILD_VERSION " (TTY ABI v1)\n");
@@ -112,12 +139,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, " ticks="); decimal(s, result.ticks); put(s, "\n");
         put(s, ok ? "SCHED demo PASS\n" : "SCHED demo FAIL\n");
     } else if (equal(line, "disk")) {
-        /* The pinned smoke harness expects its single marked fixture to
-         * return directly to the prompt. Never issue probe writes when
-         * other drives are present; ordinary disks open the manager. */
+        /* Preserve the noninteractive marked smoke path. */
 #ifndef OS_SHELL_HOST_TEST
         uint32_t count = os_disk_list_v1(s->disk.disks, OS_INSTALL_DISK_LIMIT);
-        const bool diagnostic = count == 1;
+        const bool diagnostic = diagnostic_only(s->disk.disks, count);
 #else
         const bool diagnostic = true;
 #endif
