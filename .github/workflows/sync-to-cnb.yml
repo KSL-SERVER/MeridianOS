@@ -1,14 +1,13 @@
 name: sync-to-cnb
 
-# GitHub -> CNB 单向同步：main 推送后同步到 CNB 镜像仓库。
-# 需要仓库 Secret：GIT_PASSWORD（CNB 访问令牌）。
-# 防覆盖守卫：同步前检查 CNB 的 HEAD 是否为本地历史的祖先，
-# 两边分叉时中止并报错，避免 force push 覆盖对方的新提交。
-
+# GitHub main → CNB main 单向同步。仓库 Secret：GIT_PASSWORD。
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: sync-to-cnb
@@ -16,6 +15,7 @@ concurrency:
 
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,44 +23,55 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Guard against overwriting CNB
-        id: guard
+      - name: Fast-forward CNB main
         env:
-          GIT_PASSWORD: ${{ secrets.GIT_PASSWORD }}
+          CNB_GIT_TOKEN: ${{ secrets.GIT_PASSWORD }}
+          CNB_REMOTE: https://cnb.cool/SDCOM/MeridianOS.git
         run: |
-          if ! git fetch --no-tags "https://cnb:${GIT_PASSWORD}@cnb.cool/SDCOM/MeridianOS.git" main; then
-            echo "CNB 仓库为空或无 main 分支，首次同步。"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          TARGET=$(git rev-parse FETCH_HEAD)
-          LOCAL=$(git rev-parse HEAD)
-          echo "CNB HEAD:    $TARGET"
-          echo "GitHub HEAD: $LOCAL"
-          if [ "$TARGET" = "$LOCAL" ]; then
-            echo "两边一致，无需同步。"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          elif git merge-base --is-ancestor "$TARGET" "$LOCAL"; then
-            echo "CNB 落后于 GitHub，正常同步。"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          : "${CNB_GIT_TOKEN:?缺少 GIT_PASSWORD，停止 CNB 同步。}"
+          export LC_ALL=C GIT_TERMINAL_PROMPT=0
+          askpass=$(mktemp "$RUNNER_TEMP/cnb-askpass.XXXXXXXX")
+          trap 'rm -f -- "$askpass"' EXIT
+          cat > "$askpass" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' cnb ;;
+            *Password*) printf '%s\n' "$CNB_GIT_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod 700 "$askpass"
+          export GIT_ASKPASS="$askpass"
+
+          cnb_git() { git -c credential.helper= "$@"; }
+          ref=refs/heads/main
+          if cnb_git ls-remote --exit-code --refs "$CNB_REMOTE" "$ref" >/dev/null; then
+            if ! cnb_git fetch --no-tags "$CNB_REMOTE" "$ref"; then
+              echo "::error::读取 CNB main 失败，未推送。"
+              exit 1
+            fi
+            target=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+            local_head=$(git rev-parse --verify 'HEAD^{commit}')
+            if [ "$target" = "$local_head" ]; then
+              echo "两边一致，无需同步。"
+              exit 0
+            fi
+            if ! git merge-base --is-ancestor "$target" "$local_head"; then
+              echo "::error::CNB main 不是 GitHub HEAD 的祖先，停止同步。"
+              exit 1
+            fi
           else
-            echo "::error::GitHub 与 CNB 已分叉（CNB HEAD 不在 GitHub 历史中），中止同步以避免覆盖。请手动合并两边后重试。"
-            exit 1
+            status=$?
+            # 返回 2 表示远端没有匹配的 ref；其他非零状态视为失败。
+            if [ "$status" -ne 2 ]; then
+              echo "::error::无法确认 CNB main 状态（git ls-remote：$status），未推送。"
+              exit "$status"
+            fi
+            echo "已确认远端没有 main，尝试首次创建。"
           fi
 
-      - name: Sync to CNB Repository
-        if: steps.guard.outputs.proceed == 'true'
-        run: |
-          docker run --rm \
-            -v ${{ github.workspace }}:${{ github.workspace }} \
-            -w ${{ github.workspace }} \
-            -e PLUGIN_TARGET_URL="https://cnb.cool/SDCOM/MeridianOS.git" \
-            -e PLUGIN_AUTH_TYPE="https" \
-            -e PLUGIN_USERNAME="cnb" \
-            -e PLUGIN_PASSWORD="${{ secrets.GIT_PASSWORD }}" \
-            -e PLUGIN_GIT_USER="SDCOM" \
-            -e PLUGIN_GIT_EMAIL="sdcom@sdcom.top" \
-            -e PLUGIN_FORCE="true" \
-            -e PLUGIN_BRANCH="main" \
-            tencentcom/git-sync
+          # 不加 --force 或 +refspec；检查后远端若发生分叉，普通推送也会被拒绝。
+          cnb_git push "$CNB_REMOTE" "HEAD:$ref"
