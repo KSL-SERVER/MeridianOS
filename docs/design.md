@@ -77,7 +77,7 @@
 
 第三方内核驱动视为不可信。初期仅在运行 Meridian OS 本体的可快照测试虚拟机中验证；这与通过客体内核运行外部驱动不同，后者不属于驱动兼容。部署前必须定义崩溃日志、异常处理、DMA 保护、可信来源和兼容版本清单。内核态第三方代码可能破坏系统，不能保证进程级隔离。
 
-详见 [兼容性规范](compatibility.md)。
+详见 [兼容性规范](compatibility.md)；验收规则与原始证据参见[存档仓 ACCEPTANCE.md](https://github.com/SDCOM-0415/MeridianOS-archive/blob/main/ACCEPTANCE.md)。
 
 ## 6. 应用子系统
 
