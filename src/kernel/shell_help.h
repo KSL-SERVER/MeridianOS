@@ -80,9 +80,12 @@ static const struct help_topic topics[] = {
      TR("Run the cooperative scheduling and thread cleanup test.",
         "测试协作调度和线程回收。", "測試協作排程與執行緒回收。")},
     {"disk", H_RESOURCES, NO_ARGS,
-     TR("List SATA and Virtio disks. Test writes only on the marked Virtio test disk.",
-        "列出 SATA 和 Virtio 磁盘。只在指定的 Virtio 测试盘上测试读写。",
-        "列出 SATA 與 Virtio 磁碟。僅在指定的 Virtio 測試磁碟上測試讀寫。")},
+     TR("Manage SATA and Virtio partitions. Up/Down: move, Enter: select, Esc: back.\n"
+        "Create, format, mount, unmount or delete. Format and delete need two confirmations.",
+        "管理 SATA 和 Virtio 分区。Up/Down 选择，Enter 确认，Esc 返回。\n"
+        "可创建、格式化、挂载、卸载或删除。格式化和删除需两次确认。",
+        "管理 SATA 和 Virtio 分割區。Up/Down 選取，Enter 確認，Esc 返回。\n"
+        "可建立、格式化、掛載、卸載或刪除。格式化和刪除需兩次確認。")},
     {"reboot", H_POWER, NO_ARGS,
      TR("Restart immediately. RAMFS data will be lost.",
         "立即重启，RAMFS 数据将丢失。", "立即重新啟動，RAMFS 資料將遺失。")},
