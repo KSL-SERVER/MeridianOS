@@ -6,9 +6,9 @@
 #include <stddef.h>
 #include <os/data_io.h>
 
-/* One separately bounded FAT32 DATA volume. On successful mount, dispatch
- * all file commands here until reboot, even if later I/O errors cause the
- * module to go offline. Never switch silently to a different copy of files.
+/* One separately bounded FAT32 DATA volume. Dispatch all file commands
+ * here until explicit unmount, even if later I/O errors take the module
+ * offline. Never switch silently to a different copy of files.
  * Device and command callbacks are synchronous and must not reenter. */
 typedef void (*os_fat32_emit_v1)(void *ctx, const char *bytes, size_t len);
 void os_fat32_unmount_v1(void);

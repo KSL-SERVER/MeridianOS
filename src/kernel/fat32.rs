@@ -2,7 +2,7 @@
 
 // Direct FAT32 DATA volume for the stage-2 Shell. It is intentionally not
 // a VFS or a driver for arbitrary disks. The versioned device ABI exposes
-// only the separate installer-created DATA partition, with verified bounds.
+// one installer- or disk-manager-created DATA partition, with verified bounds.
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
 const SECTOR: usize = 512;

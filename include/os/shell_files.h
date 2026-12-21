@@ -3,12 +3,19 @@
 #include <os/dirent.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* Stage 2 Shell's private backend selection, not the future VFS. The
- * selection never changes during an edit or after a persistent I/O error. */
+ * selection never changes during an edit or as a side effect of I/O errors. */
 bool os_shell_files_init_v1(void);
 bool os_shell_files_ready_v1(void);
 bool os_shell_files_persistent_v1(void);
+/* Serialized menu actions: exactly one shared root, no raw block access.
+ * A successful switch resets both working directories, not RAMFS data. */
+struct os_disk_view_v1;
+bool os_shell_files_can_switch_v1(void);
+bool os_shell_files_mount_v1(const struct os_disk_view_v1 *view, uint32_t number);
+bool os_shell_files_unmount_v1(const struct os_disk_view_v1 *view, uint32_t number);
 void os_shell_files_open_v1(unsigned tty);
 bool os_shell_files_editing_v1(unsigned tty);
 void os_shell_files_cancel_v1(unsigned tty);

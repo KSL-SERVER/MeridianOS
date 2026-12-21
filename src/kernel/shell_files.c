@@ -16,23 +16,27 @@ static const struct {
 #define files (&host_files)
 #else
 #include <os/module_services.h>
-static struct os_module_ref_v1 file_ref;
+#include <os/console.h>
+#include <os/disk_manager.h>
+static struct os_module_ref_v1 ram_ref, fat_ref;
+static const struct os_files_module_v1 *provider(uint32_t id, struct os_module_ref_v1 *ref) {
+    if (!ref->token && os_module_acquire_v1(id, OS_MODULE_ABI_V1,
+            sizeof(struct os_files_module_v1), ref) != OS_MODULE_OK) return NULL;
+    return (const struct os_files_module_v1 *)ref->iface;
+}
 static const struct os_files_module_v1 *files;
 #endif
 
 bool os_shell_files_init_v1(void) {
 #ifndef OS_SHELL_HOST_TEST
-    /* One backend per boot. Hold its lease while either TTY or an edit draft
-     * may use it. Runtime I/O errors stay on the selected backend. */
+    /* Pin the boot volume only after FAT32 validated the whole tree.
+     * A rejected DATA candidate must never appear mounted. */
     if (!files) {
-        const uint32_t providers[] = {OS_MOD_FAT32, OS_MOD_RAMFS};
-        for (unsigned i = 0; i < sizeof providers / sizeof providers[0]; ++i) {
-            if (os_module_acquire_v1(providers[i], OS_MODULE_ABI_V1,
-                                     sizeof *files, &file_ref) == OS_MODULE_OK) {
-                files = (const struct os_files_module_v1 *)file_ref.iface;
-                break;
-            }
-        }
+        files = provider(OS_MOD_FAT32, &fat_ref);
+#if OS_SHELL_FAT32
+        if (files) os_disk_auto_mounted_v1(true);
+#endif
+        if (!files) files = provider(OS_MOD_RAMFS, &ram_ref);
     }
     return files != 0;
 #else
@@ -78,3 +82,72 @@ bool os_shell_files_read_dir_v1(unsigned tty, const char *path, size_t len,
     return os_shell_files_ready_v1() && files->read_dir &&
            files->read_dir(tty, path, len, emit, ctx);
 }
+
+#if OS_SHELL_FAT32 && !defined(OS_SHELL_HOST_TEST)
+bool os_shell_files_can_switch_v1(void) {
+    /* The root is shared by all terminals. A half-typed "rm" on an
+     * inactive terminal is just as important as an open editor. */
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_TTY, OS_MODULE_ABI_V1,
+                             sizeof(struct os_terminal_module_v1), &ref) != OS_MODULE_OK)
+        return false;
+    const struct os_terminal_module_v1 *term = (const struct os_terminal_module_v1 *)ref.iface;
+    bool idle = true;
+    for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i)
+        if (os_shell_files_editing_v1(i) || os_tty_input_pending_v1(term->tty(i))) idle = false;
+    (void)os_module_release_v1(ref.token);
+    return idle;
+}
+
+static void switch_root(const struct os_files_module_v1 *target) {
+    files = target;
+    for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) os_shell_files_open_v1(i);
+}
+
+bool os_shell_files_mount_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    if (!view || os_module_active_v1(OS_MOD_FAT32) || !os_shell_files_can_switch_v1() ||
+        !os_disk_acquire_v1(view, number)) return false;
+    /* Start reruns the same volume validation as auto-mount. Leave RAMFS
+     * and both of its working directories untouched on any failure. */
+    if (os_module_start_v1(OS_MOD_FAT32) == OS_MODULE_OK) {
+        const struct os_files_module_v1 *fat = provider(OS_MOD_FAT32, &fat_ref);
+        if (fat) {
+            switch_root(fat);
+            return true;
+        }
+        (void)os_module_stop_v1(OS_MOD_FAT32);
+    }
+    (void)os_disk_release_v1();
+    return false;
+}
+
+bool os_shell_files_unmount_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    if (!view || !fat_ref.token || !os_shell_files_can_switch_v1() ||
+        !os_disk_matches_v1(view, number)) return false;
+    /* Keep RAMFS pinned across switches. All FAT writes are synchronous
+     * and flushed per command. Stop invalidates caches before dropping the
+     * partition capability. Another module's live lease vetoes the stop. */
+    const struct os_files_module_v1 *ram = provider(OS_MOD_RAMFS, &ram_ref);
+#if OS_SHELL_RAMFS
+    if (!ram) return false;
+#endif
+    if (os_module_release_v1(fat_ref.token) != OS_MODULE_OK) return false;
+    fat_ref = (struct os_module_ref_v1){0};
+    if (os_module_stop_v1(OS_MOD_FAT32) != OS_MODULE_OK) {
+        files = provider(OS_MOD_FAT32, &fat_ref);
+        return false;
+    }
+    files = NULL;
+    if (!os_disk_release_v1()) return false;
+    switch_root(ram);
+    return true;
+}
+#else
+bool os_shell_files_can_switch_v1(void) { return false; }
+bool os_shell_files_mount_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    (void)view; (void)number; return false;
+}
+bool os_shell_files_unmount_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    (void)view; (void)number; return false;
+}
+#endif

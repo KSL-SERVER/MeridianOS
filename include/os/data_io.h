@@ -23,7 +23,8 @@ struct os_data_io_v1 {
     bool (*flush)(void);
 };
 
-/* Platform provider, valid for this boot; NULL for all unsupported devices. */
+/* Borrowed provider for the pinned DATA volume. Retire the filesystem
+ * before releasing the pin. NULL for all unsupported devices. */
 const struct os_data_io_v1 *os_data_interface_v1(void);
 
 #endif

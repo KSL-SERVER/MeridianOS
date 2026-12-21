@@ -83,6 +83,11 @@ struct os_tty {
     unsigned head, count;
 };
 
+/* A pending command must never cross a shared filesystem root change. */
+static inline bool os_tty_input_pending_v1(const struct os_tty *tty) {
+    return !tty || tty->line.length || tty->count || tty->overflow || tty->bad_key || tty->escape;
+}
+
 bool os_tty_init(struct os_tty *tty, os_tty_emit emit, void *context);
 bool os_tty_clear(const struct os_chardev *dev);
 bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
