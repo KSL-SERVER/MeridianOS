@@ -96,7 +96,8 @@ bool os_tty_setattr(const struct os_chardev *dev, const struct os_termios *attrs
         attrs->version != OS_TERMIOS_VERSION || attrs->size != sizeof *attrs ||
         (attrs->flags & ~TTY_FLAGS)) return false;
     struct os_tty *tty = dev->device;
-    if (tty->count || tty->line.length || tty->overflow || tty->bad_key || tty->escape) return false;
+    if (tty->menu || tty->count || tty->line.length || tty->overflow || tty->bad_key || tty->escape)
+        return false;
     const uint8_t controls[] = { attrs->erase, attrs->erase2, attrs->kill, attrs->intr };
     for (unsigned i = 0; i < sizeof controls; ++i) {
         if (controls[i] == '\n' || controls[i] == '\r') return false;
@@ -245,8 +246,55 @@ _Static_assert(OS_TTY_ICANON == 1 && OS_TTY_ISIG == 4 && OS_TTY_ICRNL == 8,
                "TTY classifier ABI v1 flags changed");
 
 void os_tty_cancel_escape_v1(struct os_tty *tty) {
-    if (tty->escape) tty->bad_key = true;
+    if (tty->escape && !tty->menu) tty->bad_key = true;
     tty->escape = 0;
+}
+
+bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled) {
+    if (!dev || dev->ops != &tty_ops || !dev->device) return false;
+    struct os_tty *tty = dev->device;
+    if (tty->menu == enabled) return true;
+    if (enabled) {
+        if (!(tty->attrs.flags & OS_TTY_ICANON) || tty->count || tty->line.length ||
+            tty->overflow || tty->bad_key || tty->escape) return false;
+    } else {
+        /* The menu owns this FIFO exclusively. Never replay buffered
+         * confirmations or a partial serial key into the line editor. */
+        tty->head = tty->count = 0;
+        tty->escape = 0;
+    }
+    tty->menu = enabled;
+    return true;
+}
+
+static bool menu_key(struct os_tty *tty, unsigned key, bool serial) {
+    if (tty->count == OS_TTY_QUEUE_MAX) return false;
+    if ((tty->attrs.flags & OS_TTY_ISIG) && key == tty->attrs.intr) {
+        tty->escape = 0;
+        enqueue(tty, OS_TTY_INTR);
+        return true;
+    }
+    if (serial) {
+        const uint32_t decoded = os_tty_menu_decode_v1(tty->escape, key);
+        tty->escape = decoded >> 16;
+        key = decoded & 0xffffu;
+        if (key == OS_TTY_KEY_WAIT) return true;
+    } else {
+        /* A PS/2 key is complete, never a continuation of a UART prefix. */
+        tty->escape = 0;
+    }
+    switch (key) {
+    case OS_TTY_KEY_UP:   enqueue(tty, OS_TTY_MENU_UP); break;
+    case OS_TTY_KEY_DOWN: enqueue(tty, OS_TTY_MENU_DOWN); break;
+    case '\r': case '\n':  enqueue(tty, OS_TTY_MENU_ENTER); break;
+    case 27:              enqueue(tty, OS_TTY_MENU_BACK); break;
+    default:              enqueue(tty, OS_TTY_BAD_KEY); break;
+    }
+    return true;
+}
+
+bool os_tty_menu_timeout_v1(struct os_tty *tty) {
+    return tty && tty->menu && tty->escape && menu_key(tty, OS_TTY_KEY_WAIT, true);
 }
 
 static bool receive(struct os_tty *tty, uint8_t byte, bool serial) {
@@ -287,11 +335,13 @@ static bool receive(struct os_tty *tty, uint8_t byte, bool serial) {
 }
 
 bool os_tty_receive(struct os_tty *tty, uint8_t byte) {
-    return tty && tty->emit && receive(tty, byte, true);
+    if (!tty || !tty->emit) return false;
+    return tty->menu ? menu_key(tty, byte, true) : receive(tty, byte, true);
 }
 
 bool os_tty_keyboard_v1(struct os_tty *tty, unsigned key) {
     if (!tty || !tty->emit) return false;
+    if (tty->menu) return menu_key(tty, key, false);
     if (key <= 255) return receive(tty, (uint8_t)key, false);
     if (tty->editor && (tty->attrs.flags & OS_TTY_ICANON) &&
         key >= OS_TTY_KEY_UP && key <= OS_TTY_KEY_DELETE) edit(tty, key);

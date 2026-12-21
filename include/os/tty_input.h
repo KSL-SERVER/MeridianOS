@@ -28,5 +28,8 @@ enum {
 };
 struct os_tty_line_v1;
 uint32_t os_tty_decode_v1(uint32_t state, uint8_t byte);
+/* Same packed result. Serial menu input accepts an octet or
+ * OS_TTY_KEY_WAIT to finish a pending sequence after an idle gap. */
+uint32_t os_tty_menu_decode_v1(uint32_t state, uint32_t input);
 bool os_tty_edit_v1(struct os_tty_line_v1 *line, uint32_t key);
 #endif

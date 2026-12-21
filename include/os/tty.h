@@ -19,6 +19,11 @@ struct os_chardev {
 };
 
 enum { OS_CHARDEV_INVALID = -1, OS_TTY_INTR = -2, OS_TTY_OVERFLOW = -3, OS_TTY_BAD_KEY = -4 };
+/* Only delivered to clients explicitly using os_tty_menu_v1(). */
+enum {
+    OS_TTY_MENU_UP = -5, OS_TTY_MENU_DOWN = -6,
+    OS_TTY_MENU_ENTER = -7, OS_TTY_MENU_BACK = -8,
+};
 /* Byte count, zero if empty/zero length, or a negative error/event. */
 int os_chardev_read(const struct os_chardev *dev, void *dst, size_t capacity);
 int os_chardev_write(const struct os_chardev *dev, const void *src, size_t size);
@@ -72,7 +77,7 @@ struct os_tty {
     void *client;
     struct os_tty_line_v1 line;
     uint32_t escape;
-    bool overflow, bad_key;
+    bool overflow, bad_key, menu;
     int16_t ready[OS_TTY_QUEUE_MAX]; /* octets or ordered negative events */
     unsigned head, count;
 };
@@ -80,6 +85,13 @@ struct os_tty {
 bool os_tty_init(struct os_tty *tty, os_tty_emit emit, void *context);
 bool os_tty_clear(const struct os_chardev *dev);
 bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
+/* Enter only at an idle canonical record boundary. Read returns one negative
+ * event per key, without echo, history or completion. Unknown keys report
+ * OS_TTY_BAD_KEY so clients can disarm destructive choices. Leaving discards
+ * any remaining menu events and escape prefix; termios is not changed. */
+bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled);
+/* After a serial idle gap: true only when a pending event was delivered. */
+bool os_tty_menu_timeout_v1(struct os_tty *tty);
 /* false = backpressure, drain before retrying this byte. An overlong line
  * is rejected as a whole on Enter (OS_TTY_OVERFLOW); ^U or ^C cancels it. */
 bool os_tty_receive(struct os_tty *tty, uint8_t byte);

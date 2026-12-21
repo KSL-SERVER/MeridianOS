@@ -46,13 +46,14 @@ const BACKSPACE: u32 = 0x117;
 const WAIT: u32 = 0x118;
 const INVALID: u32 = 0x119;
 
-// Only canonical editor clients opt in. One state word per input stream;
+const ESC: u32 = 1;
+
+// Only canonical editor clients and menus opt in. One state word per input stream;
 // malformed/unsupported prefixes cannot consume the next line terminator.
 // The C pump handles termios controls (including CR/LF) before this decoder.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn os_tty_decode_v1(state: u32, byte: u8) -> u32 {
-    const ESC: u32 = 1;
     const CSI: u32 = 2;
     const SS3: u32 = 3;
     const DIGIT: u32 = 4;
@@ -75,6 +76,22 @@ pub extern "C" fn os_tty_decode_v1(state: u32, byte: u8) -> u32 {
             3 => DELETE,
             _ => INVALID,
         },
+        _ => INVALID,
+    }
+}
+
+// In a menu, a bare Esc means Back, but an incomplete CSI/SS3 must
+// never turn into Back or Confirm. Two Esc bytes mean Back and a fresh
+// prefix (e.g. Esc immediately followed by an arrow). Treat Esc+Enter
+// as Back only, never pass a stray confirmation to the previous screen.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn os_tty_menu_decode_v1(state: u32, input: u32) -> u32 {
+    match (state, input) {
+        (ESC, WAIT | 10 | 13) => 27,
+        (ESC, 27) => (ESC << 16) | 27,
+        (s, 27) if s != 0 => (ESC << 16) | INVALID,
+        (_, 0..=255) => os_tty_decode_v1(state, input as u8),
         _ => INVALID,
     }
 }
