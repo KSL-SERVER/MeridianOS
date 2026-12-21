@@ -60,7 +60,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_log("PCI functions="); os_log_uint(count); os_log("\n");
     os_scheduler_init();
     // The test device is optional. Boot never writes to disk.
-    const bool storage = os_virtio_blk_init();
+    const bool storage = os_disk_init_v1();
     if (os_builtin_modules_boot_v1(&info->framebuffer, storage) != OS_MODULE_OK)
         os_panic("required module initialization failed; boot stopped");
     struct os_module_ref_v1 tty = {0};
