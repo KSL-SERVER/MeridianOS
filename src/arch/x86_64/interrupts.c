@@ -1,6 +1,7 @@
 #include <os/arch.h>
 #include <os/interrupts.h>
 #include <os/log.h>
+#include <os/tty_input.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -187,7 +188,20 @@ static void keyboard_byte(uint8_t code) {
         *modifier = code & 0x80 ? *modifier & ~bit : *modifier | bit;
         return;
     }
-    if (right && key != 0x1c) return; /* keypad Enter only */
+    if (right && key != 0x1c) {
+        /* One event per extended make code. Never split an escape sequence
+         * in the IRQ FIFO or interleave it with COM1. Ignore break codes. */
+        switch (code) {
+        case 0x47: enqueue(OS_TTY_KEY_HOME); break;
+        case 0x48: enqueue(OS_TTY_KEY_UP); break;
+        case 0x4b: enqueue(OS_TTY_KEY_LEFT); break;
+        case 0x4d: enqueue(OS_TTY_KEY_RIGHT); break;
+        case 0x4f: enqueue(OS_TTY_KEY_END); break;
+        case 0x50: enqueue(OS_TTY_KEY_DOWN); break;
+        case 0x53: enqueue(OS_TTY_KEY_DELETE); break;
+        }
+        return;
+    }
     if (key == 0x2a || key == 0x36) {
         unsigned bit = key == 0x2a ? 1u : 2u;
         shift = code & 0x80 ? shift & ~bit : shift | bit;

@@ -14,7 +14,7 @@ void os_interrupts_init(void);
 void os_interrupts_disable(void);
 uint64_t os_ticks(void);
 
-/* Nonblocking US ASCII bytes and out-of-band virtual console shortcuts.
+/* Nonblocking US ASCII bytes, OS_TTY_KEY_* edits and VT shortcuts.
  * Enter = '\n', Backspace = '\b', empty = -1. */
 enum { OS_KEY_ALT_F1 = 256, OS_KEY_ALT_F2 };
 int os_keyboard_pop(void);

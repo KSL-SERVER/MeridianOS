@@ -11,6 +11,7 @@ static struct vt {
 static unsigned active;
 static bool serial_first, serial_cr, serial_prefix;
 static int pending = -1;
+static bool pending_serial;
 
 static void emit(void *context, char ch) {
     struct vt *plane = context;
@@ -33,6 +34,7 @@ static void clear(void *context) {
 static void select_vt(unsigned index) {
     /* CRLF belongs to the UART even if a keyboard switch intervenes. */
     serial_prefix = false;
+    os_tty_cancel_escape_v1(&vt[active].tty);
     os_text_hide(&vt[active].screen);
     active = index;
     os_text_show(&vt[index].screen);
@@ -41,6 +43,7 @@ static void select_vt(unsigned index) {
     const char *mark = index == 0 ? "\r\n[VT1]\r\n" : "\r\n[VT2]\r\n";
     while (*mark) os_serial_putchar(*mark++);
     os_text_replay_line(&vt[index].screen, os_serial_putchar);
+    os_tty_replay_tail_v1(&vt[index].tty, os_serial_putchar);
 }
 
 void os_console_reset_v1(void) {
@@ -100,10 +103,15 @@ static bool serial_control(uint8_t byte) {
     return false;
 }
 
+static bool receive(bool serial, int event) {
+    struct os_tty *tty = &vt[active].tty;
+    return serial ? os_tty_receive(tty, (uint8_t)event) : os_tty_keyboard_v1(tty, (unsigned)event);
+}
+
 bool os_console_poll(void) {
     /* Backpressure preserves the byte and its VT until the consumer reads. */
     if (pending >= 0) {
-        if (!os_tty_receive(&vt[active].tty, (uint8_t)pending)) return false;
+        if (!receive(pending_serial, pending)) return false;
         pending = -1;
         return true;
     }
@@ -121,7 +129,10 @@ bool os_console_poll(void) {
         unsigned index = event == OS_KEY_ALT_F1 ? 0 : 1;
         if (index != active) select_vt(index);
     } else if (!serial || !serial_control((uint8_t)event)) {
-        if (!os_tty_receive(&vt[active].tty, (uint8_t)event)) pending = event;
+        if (!receive(serial, event)) {
+            pending = event;
+            pending_serial = serial;
+        }
     }
     return true;
 }
