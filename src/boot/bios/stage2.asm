@@ -14,6 +14,13 @@ org 0x8000
     %error Invalid BIOS disk layout or oversized staging buffer
 %endif
 
+; The installed FAT32 image stores KERNEL.BIN in a fixed contiguous extent.
+; Raw disk and optical builds retain their existing layout.
+%ifdef INSTALL_LBA
+    %undef KERNEL_LBA
+    %define KERNEL_LBA INSTALL_LBA
+%endif
+
 %ifdef BOOT_CD
     %define BLOCK_BYTES 2048
     %define KERNEL_BLOCKS ((KERNEL_SECTORS + 3) / 4)
