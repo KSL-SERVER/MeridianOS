@@ -42,6 +42,21 @@ bool os_tty_setattr(const struct os_chardev *dev, const struct os_termios *attrs
 
 #define OS_TTY_LINE_MAX 128u /* including LF; no NUL appended */
 #define OS_TTY_QUEUE_MAX 256u
+/* Optional canonical line editor. A snapshot excludes LF, is NUL terminated
+ * and uses byte offsets (0 <= cursor <= length < OS_TTY_LINE_MAX).
+ * The callback runs synchronously in the input pump, never in an IRQ.
+ * It may write candidates + prompt to this terminal and return true to
+ * restart echo there. Otherwise the TTY redraws the changed suffix only. */
+struct os_tty_line_v1 {
+    unsigned length, cursor;
+    char bytes[OS_TTY_LINE_MAX];
+};
+enum os_tty_request_v1 {
+    OS_TTY_PREVIOUS, OS_TTY_NEXT, OS_TTY_COMPLETE, OS_TTY_RESET,
+};
+typedef bool (*os_tty_editor_v1)(void *client, enum os_tty_request_v1 request,
+                                 struct os_tty_line_v1 *line);
+
 typedef void (*os_tty_emit)(void *context, char ch);
 /* Private state in caller-owned lifetime storage. Each instance has its own
  * settings, unfinished line and FIFO. Serialize in the input pump, not IRQs;
