@@ -48,7 +48,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
 - `help` 分组列出指令。用 `version`、`uname` 查看映像构建版本和体系结构；`uptime` 显示 PIT 计时，`date` 读取 CMOS RTC（无时区转换，年份限 2000–2099）。`hostname` 和 `whoami` 显示当前内核 Shell 的固定标识，不代表用户账户或网络配置；`env` 显示内建会话变量。
 - `history` 显示每个 TTY 最近 12 条命令（不含编辑内容和安装确认，不落盘），`clear` 清除当前 TTY 的显示，`ps` 是内核线程视图，`free` 以 KiB 显示物理页分配器统计。
-- `reboot`、`shutdown` 会立即重启或关机，RAMFS 不保留。UEFI 启动优先用 `ResetSystem`（冷重启或关机），在已验证的运行时描述符范围内保持物理地址映射；不调用离开引导服务前的协议。Legacy 或 UEFI 运行时不可用时，复位走 8042（必要时回退到固件声明的复位端口），关机从 RSDT/XSDT → FADT → DSDT 取 ACPI S5 参数。只支持传统 16 位 SystemIO PM1a/可选 PM1b 和静态 `_S5_` 包，不解释任意 AML 方法或硬件精简 ACPI。缺少可用后端或请求无效时返回 Shell。
+- `reboot`、`shutdown` 会立即重启或关机，RAMFS 不保留。UEFI 启动优先用 `ResetSystem`（冷重启或关机），在已验证的运行时描述符范围内保持物理地址映射；不调用离开引导服务前的协议。Legacy 或 UEFI 运行时不可用时，复位走 8042（必要时回退到固件声明的复位端口），关机从 RSDT/XSDT → FADT → DSDT 取 ACPI S5 参数。只支持传统 16 位 SystemIO PM1a/可选 PM1b 和静态 `_S5_` 包，不解释任意 AML 方法或硬件精简 ACPI。传统模式若需要切换 ACPI，只使用固件声明的 PC SMI 端口 `0xb2`。UEFI 运行时表需通过 CRC 校验，仅支持低半区、合计不超过 256 MiB 的运行时代码、数据与 MMIO，按固件声明的 WB 或 UC 能力映射，MMIO 使用 UC。缺少可用后端或请求无效时返回 Shell。
 - 验收时在 QEMU q35 与 i440FX 各挂载双启动 ISO，分别用 SeaBIOS 和 OVMF 在 Shell 输入 `reboot`，确认 QMP 收到 guest-reset 且再次进入 TTY，再输入 `shutdown`，确认 guest-shutdown 且进程正常退出。不能用监控器复位、关闭进程或仅检查命令回显代替。VMware 与真机需独立验证。
 - 文件命令：`ls [路径]`、`cd [目录]`、`pwd`、`cat 文件`、`write 文件 文本`（覆盖并追加换行）、`mkdir 目录`、`rm 路径`（不递归）、`cp 源文件 目标`、`mv 源 目标`、`touch 文件`。路径和内容输入目前限 ASCII；复制与移动拒绝覆盖，`touch` 不实现文件时间戳。
 - `edit 文件` 打开行编辑器；输入文本追加行，`:p` 预览、`:d` 删除末行、`:clear` 清空草稿、`:wq` 保存退出、`:q` 或 Ctrl+C 丢弃。两个 TTY 共享根目录，各自保留工作目录与编辑草稿。`df` 标识当前文件系统：`FAT32` 下使用 8.3 短文件名，文件和目录存于 DATA 分区，重启保留；没有受支持的数据分区时降级为易失 `RAMFS`（最多 32 个条目、名称 31 字节）。两者均仅接收 ASCII 输入，文本文件上限 1024 字节（含换行），不暴露引导分区。阶段 3 再引入统一 VFS。

@@ -27,14 +27,23 @@ static struct efi_memory_descriptor descriptor(size_t offset) {
     return d;
 }
 
+/* The handoff decoder has already checked these bounds. Recheck the final
+ * raw map before consuming it in the optional runtime and ACPI paths. */
+static bool valid_descriptor(struct efi_memory_descriptor d) {
+    return d.pages && d.physical_start % OS_PAGE_SIZE == 0 &&
+           d.pages <= (UINT64_MAX - d.physical_start) / OS_PAGE_SIZE;
+}
+
 static bool contains(struct efi_memory_descriptor d, uint64_t address, size_t n) {
+    if (!valid_descriptor(d)) return false;
     const uint64_t bytes = d.pages * OS_PAGE_SIZE;
     return address >= d.physical_start && n <= bytes && address - d.physical_start <= bytes - n;
 }
 
 static const uint8_t *uefi_view(const void *unused, uint64_t address, size_t n) {
     (void)unused;
-    if (address < OS_PAGE_SIZE || address >= (UINT64_C(1) << 47)) return NULL;
+    if (address < OS_PAGE_SIZE || address >= (UINT64_C(1) << 47) ||
+        n > (UINT64_C(1) << 47) - address) return NULL;
     for (size_t i = 0; i < map_size_bytes; i += descriptor_stride) {
         struct efi_memory_descriptor d = descriptor(i);
         if ((d.type == ACPI_RECLAIM || d.type == ACPI_NVS || d.type == RUNTIME_DATA) &&
@@ -69,7 +78,25 @@ static void find_acpi(const struct efi_system_table *table) {
     }
 }
 
+/* UEFI §4.2: the table CRC covers HeaderSize bytes, treating CRC32 as zero.
+ * Never modify the live firmware table or call boot services to compute it. */
+static bool runtime_crc(const struct efi_runtime_services *rt) {
+    const uint8_t *p = (const uint8_t *)rt;
+    const size_t crc_offset = offsetof(struct efi_table_header, crc32);
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0; i < rt->header.size; ++i) {
+        if (i < crc_offset || i >= crc_offset + sizeof(uint32_t)) crc ^= p[i];
+        for (unsigned b = 0; b < 8; ++b)
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0);
+    }
+    return ~crc == rt->header.crc32;
+}
+
 void os_uefi_map_power_v1(uint64_t *root, os_runtime_map_v1 map) {
+    reset = NULL;
+    if (!map || descriptor_stride < sizeof(struct efi_memory_descriptor) ||
+        !map_size_bytes || map_size_bytes > sizeof map_buffer ||
+        map_size_bytes % descriptor_stride) return;
     const struct efi_runtime_services *rt = (const void *)runtime_address;
     if (!runtime_address || runtime_address % _Alignof(struct efi_runtime_services)) return;
     bool valid_table = false, valid_code = false;
@@ -79,16 +106,18 @@ void os_uefi_map_power_v1(uint64_t *root, os_runtime_map_v1 map) {
         if (!(d.attributes & EFI_MEMORY_RUNTIME)) continue;
         // Refuse oversized, unreadable, overlapping or unknown ranges without
         // blocking boot. Runtime pages never come from the allocator.
-        if (d.physical_start < OS_PAGE_SIZE ||
+        if (!valid_descriptor(d) || d.physical_start < OS_PAGE_SIZE ||
             d.physical_start + d.pages * OS_PAGE_SIZE > (UINT64_C(1) << 47) ||
             (d.type != RUNTIME_CODE && d.type != RUNTIME_DATA && d.type != MMIO) ||
             (d.attributes & 0x2000u) || (d.type == RUNTIME_CODE && (d.attributes & 0x4000u)) ||
             (d.type != MMIO && !(d.attributes & (1u | 8u))) ||
             (pages += d.pages) > 65536) return;
-        if (d.type == RUNTIME_DATA && contains(d, runtime_address, sizeof *rt)) valid_table = true;
+        if (d.type == RUNTIME_DATA && contains(d, runtime_address, sizeof *rt) &&
+            rt->header.size >= sizeof *rt && rt->header.size <= OS_PAGE_SIZE &&
+            contains(d, runtime_address, rt->header.size)) valid_table = true;
     }
     if (!valid_table || rt->header.signature != UINT64_C(0x56524553544e5552) ||
-        rt->header.size < sizeof *rt || !rt->reset_system) return;
+        !runtime_crc(rt) || !rt->reset_system) return;
     for (size_t i = 0; i < map_size_bytes; i += descriptor_stride) {
         struct efi_memory_descriptor d = descriptor(i);
         if (!(d.attributes & EFI_MEMORY_RUNTIME)) continue;
