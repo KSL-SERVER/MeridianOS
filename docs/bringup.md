@@ -110,7 +110,9 @@ qemu-system-x86_64 -machine q35 -m 256M -boot strict=on \
 
 这里 QEMU 的 `ide-hd` 通过 `q35` 的 `ide.0` 挂在 **AHCI/SATA** 端口，并不是传统 PATA/IDE 控制器。UEFI 测试需额外提供匹配的 OVMF CODE 和独立 VARS；安装完成后移除光驱，从 SATA 盘启动。用 `disk` 核对容量、型号和 SATA 端口，用 `df` 核对 FAT32 DATA 挂载。
 
-输入 `install` 启动向导。向导沿用进入时的系统语言（包括已用 `lang` 切换但尚未保存的语言）。这项选择在本次向导中保持不变；安装成功后写入目标盘，首次从该盘独立启动即使用该语言。取消安装不改写目标语言。按编号选择磁盘，清单显示容量、类型、PCI 地址、SATA 端口与型号及是否可选；再选 Legacy BIOS 或 UEFI。向导会重申目标与清空风险。先输入 `yes`，再按提示输入与所选盘一致的 `ERASE vdN` 或 `ERASE sdN`（例如 `ERASE sd0`）；也可按 Ctrl+C 取消。确认完成后显示写入进度。安装成功后先移除 ISO，再用所选固件从该盘启动（UEFI 提供匹配的 OVMF pflash 固件及变量文件）。
+输入 `install` 启动向导。选盘、启动方式（Legacy BIOS 或 UEFI）、安装语言及清盘确认都用上下方向键移动选中项，按 Enter 确认，按 Esc 返回上一步。串口终端也可使用相同的按键。磁盘清单显示容量、类型、PCI 地址、SATA 端口、型号及是否可选。无需输入磁盘编号、`yes` 或 `ERASE`。
+
+语言默认是进入向导时的系统语言，可在向导中改选安装后的默认语言；改选不会切换当前 Live 系统的语言。清盘确认会再次显示目标和风险，默认不执行；只有明确选中清盘并确认才会开始核验和写入。取消不改写磁盘或设置。安装完成后移除 ISO，再以所选固件从该盘独立启动（UEFI 需匹配的 OVMF CODE 和独立 VARS）。
 
 Legacy 使用活动 MBR 分区与 FAT32，UEFI 使用 GPT 与 FAT32 ESP；只安装所选方式的引导。128 MiB 目标另有 FAT32 DATA 卷，和引导区分隔；64 MiB 目标没有 DATA 卷，文件命令使用 RAMFS。旧的 `install vd0 legacy|uefi` 命令仅为单盘、有标记的回归夹具保留，不是正常安装步骤。Legacy 从分区内固定连续位置读 `KERNEL.BIN`，请勿整理碎片或移动它。
 QEMU 请保留 virtio 的现代和传统接口：固件可走现代接口，内核当前走传统接口。使用 QEMU 10.0.13 测试时，SeaBIOS 不接受设备上传统接口的 1024 项队列。
