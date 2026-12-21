@@ -1,6 +1,7 @@
 #include <os/arch.h>
 #include <os/boot.h>
 #include <os/memory.h>
+#include <os/x86_power.h>
 
 #define PRESENT  UINT64_C(1)
 #define WRITABLE UINT64_C(2)
@@ -57,6 +58,14 @@ static uint64_t read_msr(uint32_t id) {
     return low | ((uint64_t)high << 32);
 }
 
+#if OS_SHELL_TOOLS
+static bool map_runtime(uint64_t *root, uint64_t start, uint64_t end,
+                        bool code, bool uncached) {
+    const uint64_t nx = (read_msr(0xc0000080) & (1u << 11)) ? UINT64_C(1) << 63 : 0;
+    return identity_map(root, start, end, (code ? 0 : nx) | (uncached ? UNCACHED : 0));
+}
+#endif
+
 bool os_x86_map_mmio_page_v1(uint32_t physical) {
     if (physical < 0x100000 || physical % OS_PAGE_SIZE) return false;
     uint64_t *root = (uint64_t *)(uintptr_t)os_page_root();
@@ -97,6 +106,10 @@ bool os_paging_init(const struct os_boot_info *boot) {
             return false;
         start = end;
     }
+
+#if OS_SHELL_TOOLS
+    if (boot->firmware == OS_FIRMWARE_UEFI) os_uefi_map_power_v1(root, map_runtime);
+#endif
 
     // CR3 alone need not invalidate firmware's global translations.
     if (cr4 & PGE)

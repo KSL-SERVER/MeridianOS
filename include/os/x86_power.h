@@ -16,4 +16,11 @@ bool os_x86_acpi_power_v1(struct os_acpi_power_v1 *power, os_acpi_view_v1 view,
                           const void *map, uint64_t rsdp);
 void os_x86_power_init_v1(const struct os_acpi_power_v1 *power);
 
+/* RuntimeServices remain in physical addressing mode. Activate ResetSystem
+ * only if all runtime regions are mapped into the new kernel page tables. */
+typedef bool (*os_runtime_map_v1)(uint64_t *root, uint64_t start, uint64_t end,
+                                  bool code, bool uncached);
+void os_uefi_map_power_v1(uint64_t *root, os_runtime_map_v1 map);
+void os_uefi_reset_v1(bool reboot);
+
 #endif

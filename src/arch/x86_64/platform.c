@@ -112,6 +112,7 @@ static void poweroff_pc(void) {
 }
 
 bool os_platform_power_v1(bool reboot) {
+    os_uefi_reset_v1(reboot);
     if (reboot) reset_pc();
     else poweroff_pc();
     return false;

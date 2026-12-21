@@ -46,13 +46,29 @@ struct efi_boot_services {
     efi_status (*locate_protocol)(const struct efi_guid *guid, void *registration, void **result);
 };
 
+// UEFI §8.5.1. The PE target uses the Microsoft x64 calling convention.
+typedef void (__attribute__((ms_abi)) *efi_reset_system)(uint32_t, efi_status, size_t, void *);
+
+struct efi_runtime_services {
+    struct efi_table_header header;
+    void *time_address_variable_and_monotonic_services[10];
+    efi_reset_system reset_system;
+};
+
+struct efi_config_table {
+    struct efi_guid guid;
+    void *table;
+};
+
 struct efi_system_table {
     struct efi_table_header header;
     void *vendor;
     uint32_t firmware_revision;
     void *console_handles_and_protocols[6];
-    void *runtime_services;
+    struct efi_runtime_services *runtime_services;
     struct efi_boot_services *boot_services;
+    size_t table_count;
+    const struct efi_config_table *configuration;
 };
 
 struct efi_loaded_image {
@@ -84,6 +100,9 @@ struct efi_gop {
 };
 
 _Static_assert(sizeof(size_t) == 8, "64-bit UEFI required");
+_Static_assert(offsetof(struct efi_system_table, runtime_services) == 88, "RuntimeServices");
+_Static_assert(offsetof(struct efi_system_table, configuration) == 112, "ConfigurationTable");
+_Static_assert(offsetof(struct efi_runtime_services, reset_system) == 104, "ResetSystem");
 _Static_assert(offsetof(struct efi_system_table, boot_services) == 96, "BootServices");
 _Static_assert(offsetof(struct efi_boot_services, get_memory_map) == 56, "GetMemoryMap");
 _Static_assert(offsetof(struct efi_boot_services, handle_protocol) == 152, "HandleProtocol");
