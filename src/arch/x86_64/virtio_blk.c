@@ -999,3 +999,109 @@ bool os_disk_release_v1(void) {
     auto_released = true;
     return true;
 }
+
+/* Mutations are serialized on the BSP. Publish the complete canonical MBR
+ * in one sector, verify the readback, then flush. A failed barrier leaves
+ * the media indeterminate: fail() quarantines it, never retry elsewhere. */
+static bool write_layout(const struct os_managed_layout_v1 *layout, uint32_t expected) {
+    uint8_t mbr[BYTES];
+    if (!same_device() || !transfer(0, false) || gpt_crc(unit->sector, BYTES) != expected ||
+        !layout->serial || (layout->used & ~os_disk_slots_v1(unit->capacity)) ||
+        (layout->formatted & ~layout->used)) return false;
+    os_disk_encode_mbr_v1(layout, unit->capacity, mbr);
+    editing = unit;
+    edit_start = 0;
+    const bool ok = write_verified(0, mbr) && request(0, BLK_FLUSH, 0);
+    editing = NULL;
+    if (ok) {
+        ++unit->epoch;
+        unit->kind = PROTECTED;
+        unit->state = OS_INSTALL_DISK_PROTECTED;
+    }
+    return ok;
+}
+
+bool os_disk_create_v1(const struct os_disk_view_v1 *view) {
+    struct os_disk_view_v1 fresh;
+    struct os_managed_layout_v1 layout;
+    if (!current(view, &fresh, &layout) || !fresh.can_create) return false;
+    if (fresh.table == OS_DISK_TABLE_EMPTY) {
+        if (!blank_target(false)) return false; // Full scan, including tail.
+        layout.serial = (uint32_t)unit->identity | 1u;
+    }
+    const unsigned slots = os_disk_slots_v1(unit->capacity);
+    for (unsigned i = 0; i < OS_DISK_PART_LIMIT; ++i) {
+        const unsigned bit = 1u << i;
+        if ((slots & bit) && !(layout.used & bit)) {
+            layout.used |= bit;
+            return write_layout(&layout, (uint32_t)fresh.generation);
+        }
+    }
+    return false;
+}
+
+bool os_disk_delete_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    struct os_disk_view_v1 fresh;
+    struct os_managed_layout_v1 layout;
+    if (!current(view, &fresh, &layout) || mounted == unit) return false;
+    const struct os_disk_partition_v1 *p = partition(&fresh, number);
+    if (!p || !p->managed) return false;
+    // Delete the entry, not the underlying bytes. Re-creation always yields
+    // an unformatted, inaccessible slot requiring a separate confirmation.
+    const unsigned bit = 1u << (number - 1);
+    layout.used &= ~bit;
+    layout.formatted &= ~bit;
+    return write_layout(&layout, (uint32_t)fresh.generation);
+}
+
+/* Quick format: erase reserved sectors, both FATs and the root, not file
+ * data. For an already blank target avoid thousands of redundant writes. */
+static bool format_metadata(uint32_t start) {
+    uint8_t boot[BYTES] = {0}, info[BYTES] = {0}, fat[BYTES] = {0};
+    os_data_headers_v1(boot, info, start);
+    os_data_first_fat_v1(fat);
+    for (unsigned base = 0; base <= OS_DATA_ROOT; base += SCAN_SECTORS) {
+        const unsigned left = OS_DATA_ROOT + 1 - base;
+        const unsigned n = left < SCAN_SECTORS ? left : SCAN_SECTORS;
+        if (!request(start + base, BLK_IN, n)) return false;
+        uint64_t dirty = 0;
+        for (unsigned j = 0; j < n; ++j)
+            if (!match(unit->sector + j * BYTES, blank_sector, BYTES)) dirty |= UINT64_C(1) << j;
+        for (unsigned j = 0; j < n; ++j)
+            if ((dirty & (UINT64_C(1) << j)) && !write_verified(start + base + j, blank_sector))
+                return false;
+    }
+    return write_verified(start + OS_DATA_RESERVED_SECTORS, fat) &&
+           write_verified(start + OS_DATA_RESERVED_SECTORS + OS_DATA_FAT_SECTORS, fat) &&
+           write_verified(start + 1, info) && write_verified(start + 7, info) &&
+           write_verified(start + 6, boot) && write_verified(start, boot) &&
+           request(0, BLK_FLUSH, 0);
+}
+
+bool os_disk_format_v1(const struct os_disk_view_v1 *view, uint32_t number) {
+    struct os_disk_view_v1 fresh;
+    struct os_managed_layout_v1 layout;
+    if (!current(view, &fresh, &layout) || mounted == unit) return false;
+    const struct os_disk_partition_v1 *p = partition(&fresh, number);
+    if (!p || !p->managed) return false;
+    const unsigned bit = 1u << (number - 1);
+    uint32_t expected = (uint32_t)fresh.generation;
+    if (layout.formatted & bit) {
+        // Invalidate before reformatting. After a failed write or power loss
+        // no incomplete filesystem should be offered as a mountable volume.
+        layout.formatted &= ~bit;
+        if (!write_layout(&layout, expected)) return false;
+        uint8_t mbr[BYTES];
+        os_disk_encode_mbr_v1(&layout, unit->capacity, mbr);
+        expected = gpt_crc(mbr, BYTES);
+    }
+    if (!same_device() || !transfer(0, false) || gpt_crc(unit->sector, BYTES) != expected) return false;
+    editing = unit;
+    edit_start = (uint32_t)p->start;
+    const bool ok = format_metadata(edit_start);
+    edit_start = 0;
+    editing = NULL;
+    if (!ok) return false;
+    layout.formatted |= bit;
+    return write_layout(&layout, expected);
+}
