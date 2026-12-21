@@ -18,7 +18,7 @@ struct os_chardev {
     void *device;
 };
 
-enum { OS_CHARDEV_INVALID = -1, OS_TTY_INTR = -2, OS_TTY_OVERFLOW = -3 };
+enum { OS_CHARDEV_INVALID = -1, OS_TTY_INTR = -2, OS_TTY_OVERFLOW = -3, OS_TTY_BAD_KEY = -4 };
 /* Byte count, zero if empty/zero length, or a negative error/event. */
 int os_chardev_read(const struct os_chardev *dev, void *dst, size_t capacity);
 int os_chardev_write(const struct os_chardev *dev, const void *src, size_t size);
@@ -68,9 +68,9 @@ struct os_tty {
     struct os_termios attrs;
     os_tty_editor_v1 editor;
     void *client;
-    uint8_t edit[OS_TTY_LINE_MAX - 1];
-    unsigned used;
-    bool overflow;
+    struct os_tty_line_v1 line;
+    uint32_t escape;
+    bool overflow, bad_key;
     int16_t ready[OS_TTY_QUEUE_MAX]; /* octets or ordered negative events */
     unsigned head, count;
 };
@@ -81,5 +81,10 @@ bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
 /* false = backpressure, drain before retrying this byte. An overlong line
  * is rejected as a whole on Enter (OS_TTY_OVERFLOW); ^U or ^C cancels it. */
 bool os_tty_receive(struct os_tty *tty, uint8_t byte);
+/* Physical keyboard input bypasses the serial escape decoder. */
+bool os_tty_keyboard_v1(struct os_tty *tty, unsigned key);
+/* COM1 replays the visible prompt through the cursor before this suffix. */
+void os_tty_replay_tail_v1(const struct os_tty *tty, void (*emit)(char));
+void os_tty_cancel_escape_v1(struct os_tty *tty);
 
 #endif

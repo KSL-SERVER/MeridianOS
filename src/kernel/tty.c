@@ -96,7 +96,7 @@ bool os_tty_setattr(const struct os_chardev *dev, const struct os_termios *attrs
         attrs->version != OS_TERMIOS_VERSION || attrs->size != sizeof *attrs ||
         (attrs->flags & ~TTY_FLAGS)) return false;
     struct os_tty *tty = dev->device;
-    if (tty->count || tty->used || tty->overflow) return false;
+    if (tty->count || tty->line.length || tty->overflow || tty->bad_key || tty->escape) return false;
     const uint8_t controls[] = { attrs->erase, attrs->erase2, attrs->kill, attrs->intr };
     for (unsigned i = 0; i < sizeof controls; ++i) {
         if (controls[i] == '\n' || controls[i] == '\r') return false;
@@ -113,34 +113,126 @@ static bool caret(uint8_t byte) {
     return byte < ' ' || byte == 127;
 }
 
-static void echo_byte(struct os_tty *tty, uint8_t byte) {
-    if (!(tty->attrs.flags & OS_TTY_ECHO)) return;
-    if (byte != '\n' && caret(byte)) {
-        tty->emit(tty->context, '^');
-        byte ^= 0x40;
-    }
-    tty->emit(tty->context, byte < 128 ? (char)byte : '?');
+static char display_byte(uint8_t byte) {
+    if (caret(byte)) return (char)(byte ^ 0x40);
+    return byte < 128 ? (char)byte : '?';
 }
 
-static void erase_one(struct os_tty *tty) {
-    const uint8_t byte = tty->edit[--tty->used];
+static void echo_byte(struct os_tty *tty, uint8_t byte) {
     if (!(tty->attrs.flags & OS_TTY_ECHO)) return;
-    tty_write(tty, "\b \b\b \b", caret(byte) ? 6 : 3);
+    if (byte != '\n' && caret(byte)) tty->emit(tty->context, '^');
+    tty->emit(tty->context, byte == '\n' ? '\n' : display_byte(byte));
+}
+
+static unsigned width(const struct os_tty_line_v1 *line, unsigned from, unsigned to) {
+    unsigned n = 0;
+    for (unsigned i = from; i < to; ++i) n += caret(line->bytes[i]) ? 2 : 1;
+    return n;
+}
+
+void os_tty_replay_tail_v1(const struct os_tty *tty, void (*emit)(char)) {
+    if (!(tty->attrs.flags & OS_TTY_ECHO)) return;
+    const struct os_tty_line_v1 *line = &tty->line;
+    for (unsigned i = line->cursor; i < line->length; ++i) {
+        if (caret(line->bytes[i])) emit('^');
+        emit(display_byte(line->bytes[i]));
+    }
+    for (unsigned n = width(line, line->cursor, line->length); n; --n) emit('\b');
+}
+
+static void back(struct os_tty *tty, unsigned cells) {
+    while (cells--) tty->emit(tty->context, '\b');
+}
+
+/* Use the same soft-wrap-aware operations as ordinary console echo. Never
+ * output user-provided control bytes or use CR to seek across display rows. */
+static void seek(struct os_tty *tty, unsigned at) {
+    struct os_tty_line_v1 *line = &tty->line;
+    if (tty->attrs.flags & OS_TTY_ECHO) {
+        back(tty, width(line, at, line->cursor));
+        for (unsigned i = line->cursor; i < at; ++i) echo_byte(tty, line->bytes[i]);
+    }
+    line->cursor = at;
+}
+
+static void redraw(struct os_tty *tty, const struct os_tty_line_v1 *next) {
+    if (!(tty->attrs.flags & OS_TTY_ECHO)) return;
+    const struct os_tty_line_v1 *old = &tty->line;
+    unsigned start = 0;
+    while (start < old->length && start < next->length &&
+           old->bytes[start] == next->bytes[start]) ++start;
+    if (start == old->length && start == next->length) {
+        seek(tty, next->cursor);
+        return;
+    }
+    /* Keep the standard BS space BS transcript for trailing erasure. */
+    if (start == next->length && next->cursor == start && old->cursor == old->length) {
+        for (unsigned n = width(old, start, old->length); n; --n) tty_write(tty, "\b \b", 3);
+        return;
+    }
+    seek(tty, start);
+    for (unsigned i = start; i < next->length; ++i) echo_byte(tty, next->bytes[i]);
+    unsigned before = width(old, start, old->length), after = width(next, start, next->length);
+    unsigned padding = before > after ? before - after : 0;
+    for (unsigned i = 0; i < padding; ++i) tty->emit(tty->context, ' ');
+    back(tty, padding + width(next, next->cursor, next->length));
+}
+
+_Static_assert(sizeof(struct os_tty_line_v1) == 136 && OS_TTY_LINE_MAX == 128,
+               "TTY editor ABI v1 changed");
+
+static bool printable(const struct os_tty_line_v1 *line) {
+    if (line->length >= OS_TTY_LINE_MAX || line->cursor > line->length ||
+        line->bytes[line->length]) return false;
+    for (unsigned i = 0; i < line->length; ++i)
+        if (line->bytes[i] < ' ' || line->bytes[i] > '~') return false;
+    return true;
+}
+
+static void edit(struct os_tty *tty, unsigned key) {
+    if (tty->overflow) return;
+    struct os_tty_line_v1 next = tty->line;
+    if (tty->editor && (key == OS_TTY_KEY_UP || key == OS_TTY_KEY_DOWN || key == '\t')) {
+        if (tty->bad_key || !(tty->attrs.flags & OS_TTY_ECHO) || !printable(&next)) return;
+        enum os_tty_request_v1 request = key == OS_TTY_KEY_UP ? OS_TTY_PREVIOUS :
+                                        key == OS_TTY_KEY_DOWN ? OS_TTY_NEXT : OS_TTY_COMPLETE;
+        /* Candidate output must start below the entire wrapped line. */
+        if (request == OS_TTY_COMPLETE) seek(tty, tty->line.length);
+        bool listed = tty->editor(tty->client, request, &next);
+        if (!printable(&next)) {
+            tty->bad_key = true;
+            return;
+        }
+        if (listed) tty->line = (struct os_tty_line_v1){0};
+    } else if (!os_tty_edit_v1(&next, key)) {
+        tty->overflow = true;
+        return;
+    }
+    redraw(tty, &next);
+    tty->line = next;
+}
+
+static void reset(struct os_tty *tty) {
+    tty->line = (struct os_tty_line_v1){0};
+    tty->overflow = tty->bad_key = false;
+    tty->escape = 0;
+    if (tty->editor) (void)tty->editor(tty->client, OS_TTY_RESET, &tty->line);
 }
 
 static bool submit(struct os_tty *tty) {
     /* Commit the entire record or nothing. Never let a truncated prefix
      * become a valid command, even after backspacing an overlong line. */
-    if (tty->overflow) {
+    const struct os_tty_line_v1 *line = &tty->line;
+    if (tty->overflow || tty->bad_key || tty->escape) {
         if (tty->count == OS_TTY_QUEUE_MAX) return false;
-        enqueue(tty, OS_TTY_OVERFLOW);
+        enqueue(tty, tty->overflow ? OS_TTY_OVERFLOW : OS_TTY_BAD_KEY);
     } else {
-        if (OS_TTY_QUEUE_MAX - tty->count < tty->used + 1) return false;
-        for (unsigned i = 0; i < tty->used; ++i) enqueue(tty, tty->edit[i]);
+        if (OS_TTY_QUEUE_MAX - tty->count < line->length + 1) return false;
+        for (unsigned i = 0; i < line->length; ++i) enqueue(tty, (uint8_t)line->bytes[i]);
         enqueue(tty, '\n');
     }
-    tty->used = 0;
-    tty->overflow = false;
+    seek(tty, line->length);
+    reset(tty);
     echo_byte(tty, '\n');
     return true;
 }
@@ -148,8 +240,12 @@ static bool submit(struct os_tty *tty) {
 _Static_assert(OS_TTY_ICANON == 1 && OS_TTY_ISIG == 4 && OS_TTY_ICRNL == 8,
                "TTY classifier ABI v1 flags changed");
 
-bool os_tty_receive(struct os_tty *tty, uint8_t byte) {
-    if (!tty || !tty->emit) return false;
+void os_tty_cancel_escape_v1(struct os_tty *tty) {
+    if (tty->escape) tty->bad_key = true;
+    tty->escape = 0;
+}
+
+static bool receive(struct os_tty *tty, uint8_t byte, bool serial) {
     const struct os_termios *a = &tty->attrs;
     const uint32_t classified = os_tty_classify_v1(byte, a->flags, a->intr,
                                                     a->kill, a->erase, a->erase2);
@@ -157,8 +253,8 @@ bool os_tty_receive(struct os_tty *tty, uint8_t byte) {
     const uint32_t action = classified >> 8;
     if (action == OS_TTY_INPUT_INTERRUPT_V1) {
         if (tty->count == OS_TTY_QUEUE_MAX) return false;
-        tty->used = 0;
-        tty->overflow = false;
+        seek(tty, tty->line.length);
+        reset(tty);
         enqueue(tty, OS_TTY_INTR);
         echo_byte(tty, byte);
         echo_byte(tty, '\n');
@@ -169,15 +265,31 @@ bool os_tty_receive(struct os_tty *tty, uint8_t byte) {
     } else if (action == OS_TTY_INPUT_SUBMIT_V1) {
         return submit(tty);
     } else if (action == OS_TTY_INPUT_KILL_V1) {
-        while (tty->used) erase_one(tty);
-        tty->overflow = false;
+        redraw(tty, &(struct os_tty_line_v1){0});
+        reset(tty);
     } else if (action == OS_TTY_INPUT_ERASE_V1) {
-        if (tty->used && !tty->overflow) erase_one(tty);
-    } else if (tty->used == sizeof tty->edit) {
-        tty->overflow = true;
+        if (serial) os_tty_cancel_escape_v1(tty);
+        edit(tty, OS_TTY_KEY_BACKSPACE);
+    } else if (serial && tty->editor) {
+        const uint32_t decoded = os_tty_decode_v1(tty->escape, byte);
+        tty->escape = decoded >> 16;
+        const unsigned key = decoded & 0xffffu;
+        if (key == OS_TTY_KEY_INVALID) tty->bad_key = true;
+        else if (key != OS_TTY_KEY_WAIT) edit(tty, key);
     } else {
-        tty->edit[tty->used++] = byte;
-        echo_byte(tty, byte);
+        edit(tty, byte);
     }
+    return true;
+}
+
+bool os_tty_receive(struct os_tty *tty, uint8_t byte) {
+    return tty && tty->emit && receive(tty, byte, true);
+}
+
+bool os_tty_keyboard_v1(struct os_tty *tty, unsigned key) {
+    if (!tty || !tty->emit) return false;
+    if (key <= 255) return receive(tty, (uint8_t)key, false);
+    if (tty->editor && (tty->attrs.flags & OS_TTY_ICANON) &&
+        key >= OS_TTY_KEY_UP && key <= OS_TTY_KEY_DELETE) edit(tty, key);
     return true;
 }
