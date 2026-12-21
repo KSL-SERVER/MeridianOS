@@ -32,3 +32,99 @@ pub extern "C" fn os_tty_classify_v1(
     };
     (action << 8) | byte
 }
+
+// Navigation values never overlap octets or the console's Alt+Fn events.
+// Keep in sync with include/os/tty_input.h.
+const UP: u32 = 0x110;
+const DOWN: u32 = 0x111;
+const LEFT: u32 = 0x112;
+const RIGHT: u32 = 0x113;
+const HOME: u32 = 0x114;
+const END: u32 = 0x115;
+const DELETE: u32 = 0x116;
+const BACKSPACE: u32 = 0x117;
+const WAIT: u32 = 0x118;
+const INVALID: u32 = 0x119;
+
+// Only canonical editor clients opt in. One state word per input stream;
+// malformed/unsupported prefixes cannot consume the next line terminator.
+// The C pump handles termios controls (including CR/LF) before this decoder.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn os_tty_decode_v1(state: u32, byte: u8) -> u32 {
+    const ESC: u32 = 1;
+    const CSI: u32 = 2;
+    const SS3: u32 = 3;
+    const DIGIT: u32 = 4;
+    let pending = |state: u32| (state << 16) | WAIT;
+    match (state, byte) {
+        (0, 27) => pending(ESC),
+        (0, other) => other as u32,
+        (ESC, b'[') => pending(CSI),
+        (ESC, b'O') => pending(SS3),
+        (CSI, b'0'..=b'9') => pending(DIGIT + (byte - b'0') as u32),
+        (CSI | SS3, b'A') => UP,
+        (CSI | SS3, b'B') => DOWN,
+        (CSI | SS3, b'C') => RIGHT,
+        (CSI | SS3, b'D') => LEFT,
+        (CSI | SS3, b'H') => HOME,
+        (CSI | SS3, b'F') => END,
+        (s, b'~') if s >= DIGIT => match s - DIGIT {
+            1 | 7 => HOME,
+            4 | 8 => END,
+            3 => DELETE,
+            _ => INVALID,
+        },
+        _ => INVALID,
+    }
+}
+
+const CAPACITY: usize = 128;
+#[repr(C)]
+pub struct Line {
+    length: u32,
+    cursor: u32,
+    bytes: [u8; CAPACITY],
+}
+
+// No heap, unbounded scans or indexing panics in the freestanding image.
+// The caller supplies a writable, exclusively borrowed v1 line snapshot.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn os_tty_edit_v1(line: &mut Line, key: u32) -> bool {
+    let len = line.length as usize;
+    if len >= CAPACITY || line.cursor > line.length {
+        return false;
+    }
+    match key {
+        LEFT => line.cursor = line.cursor.saturating_sub(1),
+        RIGHT => line.cursor = (line.cursor + 1).min(line.length),
+        HOME => line.cursor = 0,
+        END => line.cursor = line.length,
+        BACKSPACE if line.cursor == 0 => (),
+        DELETE if line.cursor == line.length => (),
+        BACKSPACE | DELETE => {
+            if key == BACKSPACE {
+                line.cursor -= 1;
+            }
+            let mut carry = 0;
+            for cell in line.bytes.iter_mut().take(len).skip(line.cursor as usize).rev() {
+                core::mem::swap(cell, &mut carry);
+            }
+            line.length -= 1;
+        }
+        0..=255 if len + 1 < CAPACITY => {
+            let mut carry = key as u8;
+            for cell in line.bytes.iter_mut().take(len + 1).skip(line.cursor as usize) {
+                core::mem::swap(cell, &mut carry);
+            }
+            if let Some(end) = line.bytes.get_mut(len + 1) {
+                *end = 0;
+            }
+            line.length += 1;
+            line.cursor += 1;
+        }
+        _ => return false,
+    }
+    true
+}
