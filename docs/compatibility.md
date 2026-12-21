@@ -101,6 +101,8 @@ known_limitations: []
 
 状态建议仅用 `untested` / `pass` / `fail` / `partial`，每次 `pass` 附测试日志和构建哈希。
 
+验证记录与每次 P/D 分层通过条件以[存档仓 ACCEPTANCE.md](https://github.com/SDCOM-0415/MeridianOS-archive/blob/main/ACCEPTANCE.md)及对应阶段证据为依据。本文件只维护兼容性目标与技术矩阵，不维护跨阶段测试策略。
+
 ## 8. 非目标与风险
 
 - 不保证直接加载任意版本、任意架构、任意来源的 `.sys` 或 `.ko`。
