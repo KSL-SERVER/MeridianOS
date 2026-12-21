@@ -7,6 +7,7 @@
 /* The console pump serializes both shells. The language preference applies
  * to future messages on both VTs, not to the existing console transcripts. */
 void os_locale_init_v1(void);
+void os_locale_reset_v1(void);
 unsigned os_locale_id_v1(void);
 const char *os_locale_name_v1(void);
 const char *os_locale_command_v1(const char *argument);

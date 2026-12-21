@@ -21,6 +21,8 @@ struct os_shell {
 };
 
 void os_shell_modules_init_v1(void);
+void os_shell_message_v1(struct os_shell *, const char *);
+const char *os_shell_language_v1(void);
 bool os_shell_init(struct os_shell *shell, struct os_tty *tty, unsigned index);
 /* Nonblocking. Pump after each input byte so attribute changes take effect
  * before subsequent bytes are edited. Returns true if input was consumed. */

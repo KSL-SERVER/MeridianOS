@@ -10,6 +10,7 @@
  * module to go offline. Never switch silently to a different copy of files.
  * Device and command callbacks are synchronous and must not reenter. */
 typedef void (*os_fat32_emit_v1)(void *ctx, const char *bytes, size_t len);
+void os_fat32_unmount_v1(void);
 bool os_fat32_mount_v1(const struct os_data_io_v1 *io);
 void os_fat32_open_v1(unsigned tty);
 void os_fat32_cancel_v1(unsigned tty);

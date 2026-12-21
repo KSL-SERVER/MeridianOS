@@ -7,6 +7,7 @@
 /* The BSP console pump owns keyboard/serial input and scanout selection.
  * VT indices are zero-based here, one-based on screen. */
 enum { OS_CONSOLE_COUNT = 2 };
+void os_console_reset_v1(void);
 bool os_console_init(const struct os_framebuffer *fb);
 struct os_tty *os_console_tty(unsigned index);
 unsigned os_console_active(void);

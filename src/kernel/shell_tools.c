@@ -20,7 +20,7 @@ static void put(struct os_shell *s, const char *text) {
     (void)os_chardev_write(&s->device, text, n);
 }
 
-static void msg(struct os_shell *s, const char *key) { put(s, os_tr_v1(key)); }
+static void msg(struct os_shell *s, const char *key) { os_shell_message_v1(s, key); }
 
 static void number(struct os_shell *s, uint64_t value, unsigned base, unsigned width) {
     char digits[20]; // enough for uint64_t in decimal or hexadecimal
@@ -102,7 +102,7 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, "meridian\n");
     } else if (equal(line, "env")) {
         put(s, "HOSTNAME=meridian\nUSER=kernel-shell\nLANG=");
-        put(s, os_locale_name_v1()); put(s, "\nTTY="); tty_name(s); put(s, "\n");
+        put(s, os_shell_language_v1()); put(s, "\nTTY="); tty_name(s); put(s, "\n");
     } else if (equal(line, "history")) {
         show_history(s);
     } else if (equal(line, "free")) {

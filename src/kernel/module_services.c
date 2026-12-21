@@ -1,0 +1,172 @@
+#include <os/module_services.h>
+#include <os/console.h>
+#include <os/log.h>
+#include <os/virtio_blk.h>
+#include <os/shell_modules.h>
+#include <os/shell_tools.h>
+#include <os/locale.h>
+#include <os/ramfs.h>
+#include <os/fat32.h>
+#include <os/install.h>
+#include <os/install_io.h>
+
+#define ABI(table) { OS_MODULE_ABI_V1, sizeof(struct table) }
+#define DESC(module_id, module_flags, dependencies, dependency_count, table, start, stop, arg) \
+    { OS_MODULE_ABI_V1, sizeof(struct os_module_desc_v1), (module_id), (module_flags), \
+      (dependencies), (dependency_count), &(table).abi, (start), (stop), (arg) }
+#define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+static struct boot_context {
+    struct os_framebuffer framebuffer;
+    bool storage_ready;
+} boot;
+
+static const struct os_terminal_module_v1 terminal = {
+    ABI(os_terminal_module_v1), os_console_tty, os_console_active, os_console_poll
+};
+
+static bool tty_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
+    (void)unused; (void)count;
+    return os_console_init(&((const struct boot_context *)ctx)->framebuffer);
+}
+
+static void tty_fini(void *ctx) {
+    (void)ctx;
+    os_console_reset_v1();
+}
+
+struct storage_module_v1 {
+    struct os_module_iface_v1 abi;
+    const struct os_data_io_v1 *(*data)(void);
+    const struct os_install_io_v1 *(*installer)(void);
+};
+
+static const struct storage_module_v1 storage = {
+    ABI(storage_module_v1),
+#if OS_SHELL_FAT32
+    os_data_interface_v1,
+#else
+    0,
+#endif
+#if OS_SHELL_INSTALLER
+    os_target_interface_v1
+#else
+    0
+#endif
+};
+
+static bool storage_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
+    (void)unused; (void)count;
+    return ((const struct boot_context *)ctx)->storage_ready;
+}
+
+static void stateless_fini(void *ctx) { (void)ctx; }
+
+#if OS_SHELL_TOOLS || OS_SHELL_LOCALE || OS_SHELL_RAMFS
+static const struct os_module_dep_v1 tty_dep[] = {
+    {OS_MOD_TTY, OS_MODULE_ABI_V1, sizeof(struct os_terminal_module_v1)}
+};
+#endif
+
+#if OS_SHELL_FAT32 || OS_SHELL_INSTALLER
+static const struct os_module_dep_v1 block_deps[] = {
+    {OS_MOD_TTY, OS_MODULE_ABI_V1, sizeof(struct os_terminal_module_v1)},
+    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)}
+};
+#endif
+
+#if OS_SHELL_TOOLS
+static const struct os_tools_module_v1 tools = {
+    ABI(os_tools_module_v1), os_shell_tools_record_v1, os_shell_tools_command_v1
+};
+#endif
+
+#if OS_SHELL_LOCALE
+static const struct os_locale_module_v1 locale = {
+    ABI(os_locale_module_v1), os_locale_id_v1, os_tr_v1, os_locale_command_v1
+};
+static bool locale_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
+    (void)ctx; (void)unused; (void)count;
+    os_locale_init_v1(); /* Settings disk is optional; default to English. */
+    return true;
+}
+static void locale_fini(void *ctx) {
+    (void)ctx;
+    os_locale_reset_v1();
+}
+#endif
+
+#if OS_SHELL_RAMFS
+static const struct os_files_module_v1 ram = {
+    ABI(os_files_module_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
+    os_ramfs_cancel_v1, os_ramfs_command_v1
+};
+#endif
+
+#if OS_SHELL_FAT32
+static const struct os_files_module_v1 fat = {
+    ABI(os_files_module_v1), true, os_fat32_open_v1, os_fat32_editing_v1,
+    os_fat32_cancel_v1, os_fat32_command_v1
+};
+static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx;
+    if (count != COUNT(block_deps)) return false;
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)deps[1];
+    return blk->data && os_fat32_mount_v1(blk->data());
+}
+static void fat_fini(void *ctx) {
+    (void)ctx;
+    os_fat32_unmount_v1();
+}
+#endif
+
+#if OS_SHELL_INSTALLER
+static const struct os_installer_module_v1 installer = {
+    ABI(os_installer_module_v1), os_install_available_v1, os_install_run_v1
+};
+static bool installer_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx;
+    if (count != COUNT(block_deps)) return false;
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)deps[1];
+    return blk->installer && os_install_bind_v1(blk->installer());
+}
+static void installer_fini(void *ctx) {
+    (void)ctx;
+    (void)os_install_bind_v1(0);
+}
+#endif
+
+static const struct os_module_desc_v1 builtins[] = {
+    DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
+    /* The provider publishes a capability over the already-probed device.
+     * It owns no DMA buffers; the platform driver handles probe rollback. */
+    DESC(OS_MOD_STORAGE, OS_MODULE_PINNED, 0, 0, storage, storage_init, stateless_fini, &boot),
+#if OS_SHELL_TOOLS
+    DESC(OS_MOD_TOOLS, 0, tty_dep, COUNT(tty_dep), tools, 0, 0, 0),
+#endif
+#if OS_SHELL_LOCALE
+    DESC(OS_MOD_LOCALE, 0, tty_dep, COUNT(tty_dep), locale, locale_init, locale_fini, 0),
+#endif
+#if OS_SHELL_RAMFS
+    DESC(OS_MOD_RAMFS, 0, tty_dep, COUNT(tty_dep), ram, 0, 0, 0),
+#endif
+#if OS_SHELL_FAT32
+    DESC(OS_MOD_FAT32, 0, block_deps, COUNT(block_deps), fat, fat_init, fat_fini, 0),
+#endif
+#if OS_SHELL_INSTALLER
+    DESC(OS_MOD_INSTALLER, 0, block_deps, COUNT(block_deps), installer, installer_init, installer_fini, 0),
+#endif
+};
+
+static void report(uint32_t id, int result, void *ctx) {
+    (void)ctx;
+    os_log("MODULE unavailable id="); os_log_uint(id);
+    os_log(" status="); if (result < 0) os_log("-"); os_log_uint((unsigned)(result < 0 ? -result : result));
+    os_log("\n");
+}
+
+int os_builtin_modules_boot_v1(const struct os_framebuffer *fb, bool storage_ready) {
+    if (!fb) return OS_MODULE_INVALID;
+    boot = (struct boot_context){*fb, storage_ready};
+    return os_modules_boot_v1(builtins, COUNT(builtins), report, 0);
+}

@@ -738,6 +738,17 @@ pub unsafe extern "C" fn os_fat32_mount_v1(io:*const RawIo)->bool {
     })
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn os_fat32_unmount_v1() {
+    access(|s| {
+        s.disk = None;
+        s.cached = u32::MAX;
+        s.offlined = false;
+        s.used = 0;
+        s.sessions = [SESSION; TTYS];
+        true
+    });
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn os_fat32_open_v1(tty:u32) {
     access(|s|{ if let Some(q)=s.sessions.get_mut(tty as usize) {*q=SESSION;} true });
 }

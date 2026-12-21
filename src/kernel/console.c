@@ -43,6 +43,16 @@ static void select_vt(unsigned index) {
     os_text_replay_line(&vt[index].screen, os_serial_putchar);
 }
 
+void os_console_reset_v1(void) {
+    for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
+        os_text_hide(&vt[i].screen);
+        vt[i].handle = (struct os_chardev){0};
+    }
+    serial_first = serial_cr = serial_prefix = false;
+    active = 0;
+    pending = -1;
+}
+
 bool os_console_init(const struct os_framebuffer *fb) {
     for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
         if (!os_text_init(&vt[i].screen, fb, true) ||

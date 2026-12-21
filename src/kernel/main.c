@@ -2,6 +2,7 @@
 #include <os/boot.h>
 #include <os/console.h>
 #include <os/log.h>
+#include <os/module_services.h>
 #include <os/memory.h>
 #include <os/interrupts.h>
 #include <os/pci.h>
@@ -17,15 +18,15 @@ static void print_memory(void) {
 
 static struct os_shell shells[OS_CONSOLE_COUNT];
 
-_Noreturn static void run_terminals(void) {
+_Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal) {
     // Create the inactive sessions first; the hardware stays on the first VT.
     for (unsigned i = OS_CONSOLE_COUNT; i != 0; --i)
-        if (!os_shell_init(&shells[i - 1], os_console_tty(i - 1), i - 1))
+        if (!os_shell_init(&shells[i - 1], terminal->tty(i - 1), i - 1))
             os_panic("cannot open TTY for shell");
 
     for (;;) {
-        bool worked = os_console_poll();
-        const unsigned active = os_console_active();
+        bool worked = terminal->poll();
+        const unsigned active = terminal->active();
         for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
             if (os_shell_poll(&shells[(active + i) % OS_CONSOLE_COUNT]))
                 worked = true;
@@ -58,9 +59,14 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_log("PCI functions="); os_log_uint(count); os_log("\n");
     os_scheduler_init();
     // The test device is optional. Boot never writes to disk.
-    (void)os_virtio_blk_init();
+    const bool storage = os_virtio_blk_init();
+    if (os_builtin_modules_boot_v1(&info->framebuffer, storage) != OS_MODULE_OK)
+        os_panic("required module initialization failed; boot stopped");
+    struct os_module_ref_v1 tty = {0};
+    if (os_module_acquire_v1(OS_MOD_TTY, OS_MODULE_ABI_V1,
+                             sizeof(struct os_terminal_module_v1), &tty) != OS_MODULE_OK)
+        os_panic("required TTY module unavailable");
     os_shell_modules_init_v1();
-    if (!os_console_init(&info->framebuffer)) os_panic("TTY console initialization failed");
     os_log("TTY: virtual consoles ready count="); os_log_uint(OS_CONSOLE_COUNT); os_log("\n");
-    run_terminals();
+    run_terminals((const struct os_terminal_module_v1 *)tty.iface);
 }

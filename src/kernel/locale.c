@@ -27,9 +27,9 @@ static const struct message {
      "电源: reboot shutdown fault\n", "電源: reboot shutdown fault\n"},
     {"Language: lang [en|zh-CN|zh-TW]\n",
      "语言: lang [en|zh-CN|zh-TW]\n", "語言: lang [en|zh-CN|zh-TW]\n"},
-    {"Install: install [vd0 uefi|legacy] (Live ISO)\n",
-     "安装: install [vd0 uefi|legacy] (Live ISO)\n",
-     "安裝: install [vd0 uefi|legacy] (Live ISO)\n"},
+    {"Install: install [vd0 uefi|legacy] (Live media)\n",
+     "安装: install [vd0 uefi|legacy] (Live media)\n",
+     "安裝: install [vd0 uefi|legacy] (Live media)\n"},
     {"Files: FAT32 DATA (persistent).\n",
      "文件: FAT32 DATA（重启保留）。\n", "檔案: FAT32 DATA（重啟保留）。\n"},
     {"Files: RAMFS (lost on reboot).\n",
@@ -56,16 +56,16 @@ static const struct message {
     {"Available target: vd0 (marked 64/128 MiB disposable virtio disk)\n",
      "可用目标: vd0 (64/128 MiB 可覆盖的 virtio 测试盘)\n",
      "可用目標: vd0 (64/128 MiB 可覆寫的 virtio 測試磁碟)\n"},
-    {"No eligible install target. Boot the live ISO and attach a marked disposable disk.\n",
-     "没有可用的安装目标。请从 ISO 启动并接入有指定标记的测试盘。\n",
-     "找不到可用的安裝目標。請從 ISO 啟動並接上有指定標記的測試磁碟。\n"},
+    {"No eligible install target. Boot live media and attach a marked disposable disk.\n",
+     "没有可用的安装目标。请从 Live 介质启动并接入有指定标记的测试盘。\n",
+     "找不到可用的安裝目標。請從 Live 媒體啟動並接上有指定標記的測試磁碟。\n"},
     {"All data on vd0 will be erased. Type ERASE vd0 to continue or Ctrl+C to cancel.\n",
      "将清除 vd0 上的全部数据！输入 ERASE vd0 继续，或按 Ctrl+C 取消。\n",
      "將清除 vd0 上的所有資料！輸入 ERASE vd0 繼續，或按 Ctrl+C 取消。\n"},
     {"Installation cancelled.\n", "已取消安装。\n", "已取消安裝。\n"},
     {"Installation failed. Do not boot the target.\n", "安装失败。请勿从目标盘启动。\n", "安裝失敗。請勿從目標磁碟啟動。\n"},
-    {"Installation complete. Remove the ISO before booting the target.\n",
-     "安装完成。请先移除 ISO，再从目标盘启动。\n", "安裝完成。請先移除 ISO，再從目標磁碟啟動。\n"},
+    {"Installation complete. Remove the live media before booting the target.\n",
+     "安装完成。请先移除 Live 介质，再从目标盘启动。\n", "安裝完成。請先移除 Live 媒體，再從目標磁碟啟動。\n"},
     {"Install progress: ", "安装进度: ", "安裝進度: "},
     {"History (this terminal):\n", "历史命令 (本终端):\n", "歷史指令 (本終端):\n"},
     {"ECHO on\n", "已开启回显\n", "已開啟回顯\n"},
@@ -87,6 +87,8 @@ void os_locale_init_v1(void) {
     if (saved >= EN && saved <= TW) current = saved;
 #endif
 }
+
+void os_locale_reset_v1(void) { current = EN; }
 
 unsigned os_locale_id_v1(void) { return current; }
 const char *os_locale_name_v1(void) { return codes[current]; }

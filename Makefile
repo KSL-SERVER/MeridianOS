@@ -88,6 +88,7 @@ RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C p
     -C opt-level=2 -C no-vectorize-loops -C no-vectorize-slp
 RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
+OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif
