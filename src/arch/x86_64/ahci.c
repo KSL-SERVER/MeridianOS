@@ -95,6 +95,28 @@ static bool linked(volatile uint32_t *p) {
     return (p[SSTS] & 0xf0f) == 0x103 && p[SIG] == ATA_SIG;
 }
 
+/* Some firmware only starts the boot port. Until a first D2H FIS
+ * arrives PxSIG can still hold its reset value, even with an active
+ * link. Arm receive only on such a port. No task file or command list
+ * is submitted to an unclassified device (including the boot CD). */
+static bool discover_ata(volatile uint32_t *p, bool dma64) {
+    _Alignas(256) static uint8_t first_fis[256];
+    static bool unavailable;
+    if ((p[SSTS] & 0xf0f) != 0x103) return false;
+    if (p[SIG] != UINT32_MAX && p[SIG] != 0) return linked(p);
+    if (unavailable || (!dma64 && (uintptr_t)first_fis > UINT32_MAX)) return false;
+    p[FB] = (uintptr_t)first_fis;
+    if (dma64) p[FBU] = (uintptr_t)first_fis >> 32;
+    p[CMD] |= FRE;
+    const uint64_t start = os_ticks();
+    while ((p[SIG] == UINT32_MAX || p[SIG] == 0) &&
+           os_ticks() - start < OS_TICKS_PER_SECOND / 2)
+        __asm__ volatile("pause");
+    /* Never reuse this buffer after a stop timeout. */
+    unavailable = !stop(p);
+    return !unavailable && linked(p);
+}
+
 /* One command, one contiguous PRD (none for FLUSH). Poll PxCI and
  * PxIS together: an errored non-NCQ command can leave its CI bit set. */
 static bool issue(struct port *d, uint8_t op, uint64_t lba, unsigned count) {
@@ -207,8 +229,12 @@ static void probe_port(const struct os_pci_function *f, uint32_t abar,
     p[SERR] = UINT32_MAX;
     p[IS] = UINT32_MAX;
     p[CMD] |= FRE;
-    p[CMD] |= ST;
     d->online = true;
+    if (!wait_clear(p + TFD, BUSY | DRQ, OS_TICKS_PER_SECOND)) {
+        (void)fail(d, "ATA device not ready");
+        return;
+    }
+    p[CMD] |= ST;
     if (!identify(d, false)) return;
     os_log("AHCI: SATA port="); os_log_uint(number); os_log(" model=");
     os_log(d->disk.model); os_log(" sectors="); os_log_uint(d->disk.sectors);
@@ -228,8 +254,8 @@ static void controller(const struct os_pci_function *f, void *unused) {
     if (!(command & PCI_MEMORY))
         os_pci_set_command(f, (command & ~PCI_MASTER) | PCI_MEMORY);
     volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)abar;
-    if ((h[VS] >> 16) != 1 || (h[GHC] & HBA_RESET) || !h[PI]) return;
     const uint32_t mask = h[PI];
+    if ((h[VS] >> 16) != 1 || (h[GHC] & HBA_RESET) || !mask) return;
     const unsigned last = 31u - __builtin_clz(mask);
     const uint64_t end = (uint64_t)abar + 0x100 + 0x80 * (last + 1);
     if (end > (UINT64_C(1) << 32) ||
@@ -249,10 +275,11 @@ static void controller(const struct os_pci_function *f, void *unused) {
         if (p[SACT] || p[CI] || !stop(p)) return;
     }
     os_pci_set_command(f, command | PCI_MEMORY | PCI_MASTER | PCI_INTX_OFF);
+    const bool dma64 = (h[CAP] & DMA64) != 0;
     for (unsigned i = 0; i <= last; ++i) {
         if (!(mask & (1u << i))) continue;
         volatile uint32_t *p = h + 64 + i * 32;
-        if (linked(p)) probe_port(f, abar, i, p, (h[CAP] & DMA64) != 0);
+        if (discover_ata(p, dma64)) probe_port(f, abar, i, p, dma64);
     }
 }
 
