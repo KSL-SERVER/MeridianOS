@@ -192,6 +192,13 @@ void os_text_hide(struct os_text *text) {
 static void next_line(struct os_text *text, bool wrapped) {
     text->col = 0;
     bool scroll = text->row + 1 == text->rows;
+    /* A rightward seek replays existing cells. If it crosses a soft wrap
+     * previously traversed by Backspace, do not erase the rest of that
+     * same logical line. A hard newline always starts a fresh row. */
+    if (wrapped && !scroll && text->lines[slot(text, text->row + 1)].continued) {
+        ++text->row;
+        return;
+    }
     if (scroll) text->origin = (text->origin + 1) % text->rows;
     else ++text->row;
     unsigned i = slot(text, text->row);
