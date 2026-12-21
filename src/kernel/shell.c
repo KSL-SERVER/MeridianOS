@@ -4,6 +4,7 @@
 #include <os/shell_files.h>
 #include <os/shell.h>
 #include <os/shell_tools.h>
+#include <stddef.h>
 #include "shell_help.h"
 
 static bool equal(const char *a, const char *b) {
@@ -23,7 +24,7 @@ void os_shell_message_v1(struct os_shell *s, const char *key) {
 #if OS_SHELL_LOCALE && !defined(OS_SHELL_HOST_TEST)
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_LOCALE, OS_MODULE_ABI_V1,
-                             sizeof(struct os_locale_module_v1), &ref) == OS_MODULE_OK) {
+                             offsetof(struct os_locale_module_v1, translate_for), &ref) == OS_MODULE_OK) {
         put(s, ((const struct os_locale_module_v1 *)ref.iface)->translate(key));
         (void)os_module_release_v1(ref.token);
         return;
@@ -39,7 +40,7 @@ static unsigned language_id(void) {
 #if OS_SHELL_LOCALE && !defined(OS_SHELL_HOST_TEST)
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_LOCALE, OS_MODULE_ABI_V1,
-                             sizeof(struct os_locale_module_v1), &ref) == OS_MODULE_OK) {
+                             offsetof(struct os_locale_module_v1, translate_for), &ref) == OS_MODULE_OK) {
         unsigned id = ((const struct os_locale_module_v1 *)ref.iface)->id();
         (void)os_module_release_v1(ref.token);
         return id;
@@ -47,12 +48,12 @@ static unsigned language_id(void) {
 #elif defined(OS_SHELL_HOST_TEST)
     return os_locale_id_v1();
 #endif
-    return 1;
+    return OS_LANG_EN;
 }
 
 const char *os_shell_language_v1(void) {
     unsigned id = language_id();
-    return id == 2 ? "zh-CN" : id == 3 ? "zh-TW" : "en";
+    return id == OS_LANG_ZH_CN ? "zh-CN" : id == OS_LANG_ZH_TW ? "zh-TW" : "en";
 }
 
 #if OS_SHELL_TOOLS || OS_SHELL_LOCALE || OS_SHELL_INSTALLER
@@ -320,10 +321,28 @@ static void show_help(struct os_shell *s, const char *query) {
 #if OS_SHELL_INSTALLER
 enum { INSTALL_AUTO_UEFI = 1, INSTALL_AUTO_BIOS, INSTALL_DISK, INSTALL_MODE, INSTALL_YES, INSTALL_ERASE };
 
+/* The other VT may change the global locale between any two wizard
+ * steps. Translate from this session's snapshot without changing it. */
+static void install_msg(struct os_shell *s, const char *key) {
+#if OS_SHELL_LOCALE && !defined(OS_SHELL_HOST_TEST)
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_LOCALE, OS_MODULE_ABI_V1,
+                             sizeof(struct os_locale_module_v1), &ref) == OS_MODULE_OK) {
+        const struct os_locale_module_v1 *api = (const struct os_locale_module_v1 *)ref.iface;
+        put(s, api->translate_for ? api->translate_for(s->install_language, key) : key);
+        (void)os_module_release_v1(ref.token);
+        return;
+    }
+#elif OS_SHELL_LOCALE && defined(OS_SHELL_HOST_TEST)
+    key = os_tr_language_v1(s->install_language, key);
+#endif
+    put(s, key);
+}
+
 #ifndef OS_SHELL_HOST_TEST
 static void install_progress(void *context, unsigned percent) {
     struct os_shell *s = context;
-    msg(s, "Install progress: "); decimal(s, percent); put(s, "%\n");
+    install_msg(s, "Install progress: "); decimal(s, percent); put(s, "%\n");
 }
 #endif
 
@@ -336,8 +355,7 @@ static bool installer_call(struct os_shell *s, bool execute, bool uefi,
         return false;
     const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
     const bool result = !execute ? api->available() :
-        disk ? api->run_selected(disk, uefi, install_progress, s) :
-               api->run(uefi, install_progress, s);
+        api->run_localized && api->run_localized(disk, uefi, s->install_language, install_progress, s);
     (void)os_module_release_v1(ref.token);
     return result;
 #else
@@ -374,7 +392,7 @@ static void disk_row(struct os_shell *s, const struct os_install_disk_v1 *disk) 
     if (disk->sectors) {
         decimal(s, disk->sectors / 2048);
         put(s, " MiB");
-    } else msg(s, "Unknown capacity");
+    } else install_msg(s, "Unknown capacity");
     put(s, " - ");
     put(s, disk->type == OS_INSTALL_DISK_VIRTIO ? "Virtio block" : "Virtio block (modern)");
     put(s, " [PCI "); number(s, disk->bus, 16, 2);
@@ -388,19 +406,19 @@ static void disk_row(struct os_shell *s, const struct os_install_disk_v1 *disk) 
     case OS_INSTALL_DISK_READONLY: state = "Read-only"; break;
     case OS_INSTALL_DISK_ERROR: state = "I/O unavailable"; break;
     }
-    msg(s, state); put(s, "\n");
+    install_msg(s, state); put(s, "\n");
 }
 
 static bool installer_cancel(struct os_shell *s) {
     s->install_mode = 0;
-    msg(s, "Installation cancelled.\n");
+    install_msg(s, "Installation cancelled.\n");
     return true;
 }
 
 static bool installer_result(struct os_shell *s, bool ok, bool normal) {
-    if (ok) msg(s, "Installation complete. Remove the live media before booting the target.\n");
-    else if (normal) msg(s, "Installation stopped. Check that the selected disk is unchanged and blank. Do not boot it.\n");
-    else msg(s, "Installation failed. Do not boot the target.\n");
+    if (ok) install_msg(s, "Installation complete. Remove the live media before booting the target.\n");
+    else if (normal) install_msg(s, "Installation stopped. Check that the selected disk is unchanged and blank. Do not boot it.\n");
+    else install_msg(s, "Installation failed. Do not boot the target.\n");
     return true;
 }
 
@@ -422,12 +440,12 @@ static bool install_command(struct os_shell *s, const char *line) {
         if (found > OS_INSTALL_DISK_LIMIT || slot >= found ||
             disks[slot].ordinal != slot + 1 || disks[slot].state != OS_INSTALL_DISK_CANDIDATE) {
             s->install_mode = 0;
-            msg(s, "Selected disk is not an eligible installation target.\n");
+            install_msg(s, "Selected disk is not an eligible installation target.\n");
             return true;
         }
         s->install_disk = disks[slot];
         s->install_mode = INSTALL_MODE;
-        msg(s, "Select boot mode: 1 for Legacy BIOS, 2 for UEFI.\n");
+        install_msg(s, "Select boot mode: 1 for Legacy BIOS, 2 for UEFI.\n");
         return true;
     }
     case INSTALL_MODE:
@@ -435,16 +453,16 @@ static bool install_command(struct os_shell *s, const char *line) {
         else if (equal(line, "2") || equal(line, "uefi")) s->install_uefi = true;
         else return installer_cancel(s);
         s->install_mode = INSTALL_YES;
-        msg(s, "All data on "); disk_name(s, s->install_disk.ordinal);
-        msg(s, " will be erased. Boot mode: ");
+        install_msg(s, "All data on "); disk_name(s, s->install_disk.ordinal);
+        install_msg(s, " will be erased. Boot mode: ");
         put(s, s->install_uefi ? "UEFI" : "Legacy BIOS"); put(s, "\n");
-        msg(s, "Type yes to continue or Ctrl+C to cancel.\n");
+        install_msg(s, "Type yes to continue or Ctrl+C to cancel.\n");
         return true;
     case INSTALL_YES:
         if (!equal(line, "yes")) return installer_cancel(s);
         s->install_mode = INSTALL_ERASE;
-        msg(s, "Type ERASE "); disk_name(s, s->install_disk.ordinal);
-        msg(s, " to confirm, or Ctrl+C to cancel.\n");
+        install_msg(s, "Type ERASE "); disk_name(s, s->install_disk.ordinal);
+        install_msg(s, " to confirm, or Ctrl+C to cancel.\n");
         return true;
     case INSTALL_ERASE: {
         char expected[] = "ERASE vd0";
@@ -460,16 +478,18 @@ static bool install_command(struct os_shell *s, const char *line) {
     }
     const char *arg = argument(line, "install");
     if (!arg) return false;
+    const unsigned language = language_id();
+    s->install_language = os_language_valid_v1(language) ? language : OS_LANG_EN;
     if (!*arg) {
         struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
         bool live;
         const uint32_t found = installer_disks(disks, &live);
         if (!live) {
-            msg(s, "Boot from installation media to start the installer.\n");
+            install_msg(s, "Boot from installation media to start the installer.\n");
             return true;
         }
         if (!found) {
-            msg(s, "No disk detected. Connect a supported disk and reboot.\n");
+            install_msg(s, "No disk detected. Connect a supported disk and reboot.\n");
             return true;
         }
         bool candidates = false;
@@ -478,12 +498,12 @@ static bool install_command(struct os_shell *s, const char *line) {
             candidates |= disks[i].state == OS_INSTALL_DISK_CANDIDATE;
         }
         if (found > OS_INSTALL_DISK_LIMIT) {
-            msg(s, "Too many Virtio disks. Disconnect extra disks and reboot.\n");
+            install_msg(s, "Too many Virtio disks. Disconnect extra disks and reboot.\n");
         } else if (candidates) {
             s->install_mode = INSTALL_DISK;
-            msg(s, "Select a disk number or press Ctrl+C to cancel.\n");
+            install_msg(s, "Select a disk number or press Ctrl+C to cancel.\n");
         } else {
-            msg(s, "No eligible install target. Attach a blank writable 64 or 128 MiB Virtio disk.\n");
+            install_msg(s, "No eligible install target. Attach a blank writable 64 or 128 MiB Virtio disk.\n");
         }
         return true;
     }
@@ -491,21 +511,21 @@ static bool install_command(struct os_shell *s, const char *line) {
     /* Historical, explicitly marked automation path. Not advertised to
      * normal installations and never accepts an unmarked device. */
     if (equal(arg, "--test-target")) {
-        msg(s, installer_call(s, false, false, 0) ?
+        install_msg(s, installer_call(s, false, false, 0) ?
             "Available target: vd0 (marked 64/128 MiB disposable virtio disk)\n" :
             "No eligible install target. Boot live media and attach a marked disposable disk.\n");
         return true;
     }
     const bool uefi = equal(arg, "vd0 uefi");
     if (!uefi && !equal(arg, "vd0 legacy")) {
-        msg(s, "Usage: install\n");
+        install_msg(s, "Usage: install\n");
         return true;
     }
     if (installer_call(s, false, false, 0)) {
         s->install_mode = uefi ? INSTALL_AUTO_UEFI : INSTALL_AUTO_BIOS;
-        msg(s, "All data on vd0 will be erased. Type ERASE vd0 to continue or Ctrl+C to cancel.\n");
+        install_msg(s, "All data on vd0 will be erased. Type ERASE vd0 to continue or Ctrl+C to cancel.\n");
     } else {
-        msg(s, "No eligible install target. Boot live media and attach a marked disposable disk.\n");
+        install_msg(s, "No eligible install target. Boot live media and attach a marked disposable disk.\n");
     }
     return true;
 }
@@ -555,7 +575,7 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 #else
         struct os_module_ref_v1 ref;
         if (os_module_acquire_v1(OS_MOD_LOCALE, OS_MODULE_ABI_V1,
-                                 sizeof(struct os_locale_module_v1), &ref) == OS_MODULE_OK) {
+                                 offsetof(struct os_locale_module_v1, translate_for), &ref) == OS_MODULE_OK) {
             put(s, ((const struct os_locale_module_v1 *)ref.iface)->command(lang_arg));
             (void)os_module_release_v1(ref.token);
         } else {
@@ -679,6 +699,17 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
     return true;
 }
 
+static void command_input_error(struct os_shell *s, const char *key) {
+#if OS_SHELL_INSTALLER
+    if (s->install_mode) {
+        s->install_mode = 0;
+        install_msg(s, key);
+        return;
+    }
+#endif
+    msg(s, key);
+}
+
 bool os_shell_poll(struct os_shell *s) {
     struct os_termios attrs;
     if (!s || !os_tty_getattr(&s->device, &attrs)) return false;
@@ -696,18 +727,19 @@ bool os_shell_poll(struct os_shell *s) {
     } else {
         if (!(attrs.flags & OS_TTY_ECHO)) put(s, "\n");
         if (n == OS_TTY_INTR) {
+#if OS_SHELL_INSTALLER
             if (s->install_mode) {
-                s->install_mode = 0;
-                msg(s, "Installation cancelled.\n");
-            } else {
+                (void)installer_cancel(s);
+            } else
+#endif
+            {
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
                 os_shell_files_cancel_v1(s->index);
 #endif
                 msg(s, "Interrupted\n");
             }
         } else if (n == OS_TTY_OVERFLOW) {
-            s->install_mode = 0;
-            msg(s, "Input too long. Line discarded.\n");
+            command_input_error(s, "Input too long. Line discarded.\n");
         } else {
             // A NUL or other control byte must not shorten the command,
             // especially for destructive diagnostics like fault or disk.
@@ -718,8 +750,7 @@ bool os_shell_poll(struct os_shell *s) {
                 input[n - 1] = 0;
                 command(s, input, (size_t)n - 1, attrs);
             } else {
-                s->install_mode = 0;
-                msg(s, "Invalid command input.\n");
+                command_input_error(s, "Invalid command input.\n");
             }
         }
     }

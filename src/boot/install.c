@@ -1,6 +1,7 @@
 #include <os/data_io.h>
 #include <os/install.h>
 #include <os/install_io.h>
+#include <os/locale.h>
 #include <stddef.h>
 
 /* Linked twice: the installed system and regular test images have no
@@ -23,6 +24,11 @@ bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi
 }
 bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
     (void)uefi; (void)progress; (void)context;
+    return false;
+}
+bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
+                                 void (*progress)(void *, unsigned), void *context) {
+    (void)disk; (void)uefi; (void)language; (void)progress; (void)context;
     return false;
 }
 #else
@@ -279,12 +285,13 @@ bool os_install_available_v1(void) {
 }
 
 uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit) {
-    return payload_ready() && target->size >= sizeof *target && target->list &&
+    return payload_ready() && target->size >= offsetof(struct os_install_io_v1, commit_localized) && target->list &&
            disks && limit <= OS_INSTALL_DISK_LIMIT ? target->list(disks, limit) : 0;
 }
 
-static bool run(const struct os_install_disk_v1 *selected, uint32_t sectors, bool uefi,
+static bool run(const struct os_install_disk_v1 *selected, uint32_t sectors, bool uefi, unsigned language,
                 void (*progress)(void *, unsigned), void *context) {
+    if (language && (target->size < sizeof *target || !target->commit_localized)) return false;
     running = true;
     progress(context, 0);
     if (!(selected ? target->begin_selected(selected) : target->begin())) {
@@ -307,7 +314,7 @@ static bool run(const struct os_install_disk_v1 *selected, uint32_t sectors, boo
             if (!target->write(1 + i, os_install_stage2 + i * SECTOR)) goto failed;
     }
     progress(context, 95);
-    if (!target->commit(mbr)) goto failed;
+    if (!(language ? target->commit_localized(mbr, language) : target->commit(mbr))) goto failed;
     progress(context, 100);
     running = false;
     return true;
@@ -318,14 +325,25 @@ failed:
 }
 
 bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
-    return progress && os_install_available_v1() && run(NULL, target_sectors(), uefi, progress, context);
+    return progress && os_install_available_v1() && run(NULL, target_sectors(), uefi, 0, progress, context);
+}
+
+static bool selected_ready(const struct os_install_disk_v1 *disk) {
+    return payload_ready() && disk && target->size >= offsetof(struct os_install_io_v1, commit_localized) &&
+           target->begin_selected && disk->state == OS_INSTALL_DISK_CANDIDATE &&
+           (disk->sectors == OS_INSTALL_SECTORS || disk->sectors == OS_INSTALL_DATA_SECTORS);
 }
 
 bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
                                 void (*progress)(void *, unsigned), void *context) {
-    if (!payload_ready() || !disk || !progress || target->size < sizeof *target || !target->begin_selected ||
-        disk->state != OS_INSTALL_DISK_CANDIDATE ||
-        (disk->sectors != OS_INSTALL_SECTORS && disk->sectors != OS_INSTALL_DATA_SECTORS)) return false;
-    return run(disk, (uint32_t)disk->sectors, uefi, progress, context);
+    return progress && selected_ready(disk) &&
+           run(disk, (uint32_t)disk->sectors, uefi, 0, progress, context);
+}
+
+bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
+                                 void (*progress)(void *, unsigned), void *context) {
+    if (!progress || !os_language_valid_v1(language) ||
+        !(disk ? selected_ready(disk) : os_install_available_v1())) return false;
+    return run(disk, disk ? (uint32_t)disk->sectors : target_sectors(), uefi, language, progress, context);
 }
 #endif

@@ -34,5 +34,9 @@ bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *cont
 uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit);
 bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
                                 void (*progress)(void *, unsigned), void *context);
+/* New wizard path requires a valid snapshot language. A NULL disk selects
+ * the original, separately restricted marked automation path. */
+bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
+                                 void (*progress)(void *, unsigned), void *context);
 
 #endif

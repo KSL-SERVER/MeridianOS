@@ -23,6 +23,9 @@ struct os_install_io_v1 {
     uint32_t (*sectors)(void);
     uint32_t (*list)(struct os_install_disk_v1 *disks, uint32_t limit);
     bool (*begin_selected)(const struct os_install_disk_v1 *disk);
+    /* Stage the installed locale on the selected target, verify and flush
+     * it before writing the final boot record. Older providers may omit it. */
+    bool (*commit_localized)(const uint8_t mbr[OS_INSTALL_SECTOR_BYTES], unsigned language);
 };
 
 /* Platform provider, valid for this boot. NULL when no target is eligible. */

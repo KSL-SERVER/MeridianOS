@@ -34,6 +34,7 @@ struct os_locale_module_v1 {
     unsigned (*id)(void);
     const char *(*translate)(const char *);
     const char *(*command)(const char *);
+    const char *(*translate_for)(unsigned language, const char *);
 };
 
 struct os_files_module_v1 {
@@ -53,6 +54,8 @@ struct os_installer_module_v1 {
     bool (*run)(bool uefi, void (*)(void *, unsigned), void *);
     uint32_t (*list)(struct os_install_disk_v1 *, uint32_t);
     bool (*run_selected)(const struct os_install_disk_v1 *, bool, void (*)(void *, unsigned), void *);
+    bool (*run_localized)(const struct os_install_disk_v1 *, bool, unsigned,
+                          void (*)(void *, unsigned), void *);
 };
 
 int os_builtin_modules_boot_v1(const struct os_framebuffer *fb, bool storage_ready);

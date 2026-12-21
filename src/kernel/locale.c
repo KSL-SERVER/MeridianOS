@@ -5,9 +5,7 @@
 #include <os/virtio_blk.h>
 #endif
 
-/* These values are also the on-disk values. Zero denotes no valid record. */
-enum { EN = 1, CN = 2, TW = 3 };
-static unsigned current = EN;
+static unsigned current = OS_LANG_EN;
 static const char *const codes[] = {"", "en", "zh-CN", "zh-TW"};
 
 static const struct message {
@@ -106,26 +104,30 @@ static bool equal(const char *a, const char *b) {
 }
 
 void os_locale_init_v1(void) {
-    current = EN;
+    current = OS_LANG_EN;
 #ifndef OS_SHELL_HOST_TEST
     unsigned saved = os_language_load_v1();
-    if (saved >= EN && saved <= TW) current = saved;
+    if (os_language_valid_v1(saved)) current = saved;
 #endif
 }
 
-void os_locale_reset_v1(void) { current = EN; }
+void os_locale_reset_v1(void) { current = OS_LANG_EN; }
 
 unsigned os_locale_id_v1(void) { return current; }
 const char *os_locale_name_v1(void) { return codes[current]; }
 
-const char *os_tr_v1(const char *english) {
-    if (current == EN) return english;
+const char *os_tr_language_v1(unsigned language, const char *english) {
+    if (language != OS_LANG_ZH_CN && language != OS_LANG_ZH_TW) return english;
     for (size_t i = 0; i < sizeof messages / sizeof messages[0]; ++i) {
         const struct message *m = &messages[i];
         if (equal(english, m->english))
-            return current == CN ? m->simplified : m->traditional;
+            return language == OS_LANG_ZH_CN ? m->simplified : m->traditional;
     }
     return english; /* Machine diagnostics and unknown keys stay readable. */
+}
+
+const char *os_tr_v1(const char *english) {
+    return os_tr_language_v1(current, english);
 }
 
 const char *os_locale_command_v1(const char *arg) {
@@ -144,9 +146,9 @@ const char *os_locale_command_v1(const char *arg) {
         "已切換至 zh-TW (繁體中文)，無法儲存。請檢查設定磁碟。\n",
     };
     if (!*arg) return status[current];
-    unsigned requested = EN;
-    while (requested <= TW && !equal(arg, codes[requested])) ++requested;
-    if (requested > TW) return os_tr_v1("Usage: lang [en|zh-CN|zh-TW]\n");
+    unsigned requested = OS_LANG_EN;
+    while (requested <= OS_LANG_ZH_TW && !equal(arg, codes[requested])) ++requested;
+    if (requested > OS_LANG_ZH_TW) return os_tr_v1("Usage: lang [en|zh-CN|zh-TW]\n");
     current = requested;
     bool persisted = false;
 #ifndef OS_SHELL_HOST_TEST

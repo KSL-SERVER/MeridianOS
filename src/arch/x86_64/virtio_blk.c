@@ -2,6 +2,7 @@
 #include <os/data_io.h>
 #include <os/interrupts.h>
 #include <os/install_io.h>
+#include <os/locale.h>
 #include <os/shell_modules.h>
 #include <os/log.h>
 #include <os/pci.h>
@@ -376,7 +377,7 @@ static bool write_verified(uint32_t lba, const uint8_t *data) {
 
 static unsigned language_record(const uint8_t *block) {
     static const uint8_t prefix[16] = "MERIDIAN_LANG_1";
-    if (!match(block, prefix, sizeof prefix) || !block[16] || block[16] > 3 ||
+    if (!match(block, prefix, sizeof prefix) || !os_language_valid_v1(block[16]) ||
         block[17] != (uint8_t)~block[16]) return 0;
     for (unsigned i = 18; i < BYTES; ++i)
         if (block[i]) return 0;
@@ -584,14 +585,17 @@ unsigned os_language_load_v1(void) {
     return language_slot(false) ? language_record(unit->sector) : 0;
 }
 
-bool os_language_save_v1(unsigned language) {
-    static const uint8_t empty[BYTES];
-    if (!language || language > 3 || !language_slot(true) ||
-        (!match(unit->sector, empty, BYTES) && !language_record(unit->sector))) return false;
+static bool write_language(uint32_t lba, unsigned language) {
     uint8_t block[BYTES] = "MERIDIAN_LANG_1";
     block[16] = (uint8_t)language;
     block[17] = (uint8_t)~language;
-    return write_verified(unit->kind == DEMO ? DEMO_LANGUAGE : TARGET_LANGUAGE, block) &&
+    return write_verified(lba, block);
+}
+
+bool os_language_save_v1(unsigned language) {
+    if (!os_language_valid_v1(language) || !language_slot(true) ||
+        (!match(unit->sector, blank_sector, BYTES) && !language_record(unit->sector))) return false;
+    return write_language(unit->kind == DEMO ? DEMO_LANGUAGE : TARGET_LANGUAGE, language) &&
            request(0, BLK_FLUSH, 0);
 }
 
@@ -650,15 +654,21 @@ static bool os_target_write(uint32_t lba, const uint8_t data[BYTES]) {
 
 /* A timeout or failed flush quarantines this drive. Final-flush failure
  * leaves the target indeterminate, not rolled back. Never try a compensating
- * write. Mark only this installed disk before writing the final MBR. */
-static bool os_target_commit(const uint8_t mbr[BYTES]) {
+ * write. Flush the target-only settings and marker before the final MBR. */
+static bool commit_target(const uint8_t mbr[BYTES], unsigned language) {
     if (!transaction || !mbr) return false;
     unit = transaction;
     if (!unit->installing || !same_device()) return false;
-    if (unit->kind == BLANK) {
-        if (!transfer(TARGET_MARKER, false) || !match(unit->sector, blank_sector, BYTES) ||
-            !write_verified(TARGET_MARKER, install_marker())) return false;
+    const bool unmarked = unit->kind == BLANK;
+    if (unmarked) {
+        if (!transfer(TARGET_MARKER, false) || !match(unit->sector, blank_sector, BYTES)) return false;
     } else if (!marked_target()) return false;
+    if (language) {
+        if (!transfer(TARGET_LANGUAGE, false) ||
+            (!match(unit->sector, blank_sector, BYTES) && (unmarked || !language_record(unit->sector))) ||
+            !write_language(TARGET_LANGUAGE, language)) return false;
+    }
+    if (unmarked && !write_verified(TARGET_MARKER, install_marker())) return false;
     if (!request(0, BLK_FLUSH, 0) || !write_verified(0, mbr) ||
         !request(0, BLK_FLUSH, 0)) return false;
     unit->installing = false;
@@ -666,6 +676,14 @@ static bool os_target_commit(const uint8_t mbr[BYTES]) {
     unit->state = OS_INSTALL_DISK_PROTECTED;
     transaction = NULL;
     return true;
+}
+
+static bool os_target_commit(const uint8_t mbr[BYTES]) {
+    return commit_target(mbr, 0);
+}
+
+static bool os_target_commit_localized(const uint8_t mbr[BYTES], unsigned language) {
+    return os_language_valid_v1(language) && commit_target(mbr, language);
 }
 
 static void os_target_cancel(void) {
@@ -687,7 +705,8 @@ const struct os_install_io_v1 *os_target_interface_v1(void) {
         .stamp = os_target_stamp, .available = os_target_available,
         .begin = os_target_begin, .write = os_target_write,
         .commit = os_target_commit, .cancel = os_target_cancel, .sectors = os_target_capacity,
-        .list = os_target_list, .begin_selected = os_target_begin_selected
+        .list = os_target_list, .begin_selected = os_target_begin_selected,
+        .commit_localized = os_target_commit_localized
     };
     return &operations;
 }

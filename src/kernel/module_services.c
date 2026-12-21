@@ -90,7 +90,8 @@ static const struct os_tools_module_v1 tools = {
 
 #if OS_SHELL_LOCALE
 static const struct os_locale_module_v1 locale = {
-    ABI(os_locale_module_v1), os_locale_id_v1, os_tr_v1, os_locale_command_v1
+    ABI(os_locale_module_v1), os_locale_id_v1, os_tr_v1, os_locale_command_v1,
+    os_tr_language_v1
 };
 static bool locale_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
     (void)ctx; (void)unused; (void)count;
@@ -130,7 +131,7 @@ static void fat_fini(void *ctx) {
 #if OS_SHELL_INSTALLER
 static const struct os_installer_module_v1 installer = {
     ABI(os_installer_module_v1), os_install_available_v1, os_install_run_v1,
-    os_install_list_v1, os_install_run_selected_v1
+    os_install_list_v1, os_install_run_selected_v1, os_install_run_localized_v1
 };
 static bool installer_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
