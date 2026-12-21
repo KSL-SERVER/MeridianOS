@@ -1,4 +1,5 @@
 #include <os/install.h>
+#include <os/virtio_blk.h>
 #include <os/module_services.h>
 #include <os/locale.h>
 #include <os/shell_files.h>
@@ -382,33 +383,80 @@ static uint32_t installer_disks(struct os_install_disk_v1 *disks, bool *live) {
 #endif
 }
 
-static void disk_name(struct os_shell *s, unsigned ordinal) {
-    put(s, "vd"); decimal(s, ordinal - 1);
+#endif
+
+#if OS_SHELL_INSTALLER || (OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST))
+/* Inventory numbers span both controllers. Keep the printed name and the
+ * exact confirmation token together: a SATA disk never accepts ERASE vdN. */
+_Static_assert(OS_INSTALL_DISK_LIMIT <= 9, "single-digit disk selection");
+static void disk_name(const struct os_install_disk_v1 *disk, char name[4]) {
+    name[0] = disk->type == OS_INSTALL_DISK_AHCI ? 's' : 'v';
+    name[1] = 'd';
+    name[2] = (char)('0' + disk->ordinal - 1);
+    name[3] = '\0';
 }
 
-static void disk_row(struct os_shell *s, const struct os_install_disk_v1 *disk) {
-    decimal(s, disk->ordinal); put(s, ") "); disk_name(s, disk->ordinal);
+static void disk_row(struct os_shell *s, const struct os_install_disk_v1 *disk, bool wizard) {
+    void (*translate)(struct os_shell *, const char *) = msg;
+#if OS_SHELL_INSTALLER
+    if (wizard) translate = install_msg;
+#endif
+    char name[4];
+    disk_name(disk, name);
+    decimal(s, disk->ordinal); put(s, ") "); put(s, name);
     put(s, " - ");
     if (disk->sectors) {
         decimal(s, disk->sectors / 2048);
         put(s, " MiB");
-    } else install_msg(s, "Unknown capacity");
+    } else translate(s, "Unknown capacity");
     put(s, " - ");
-    put(s, disk->type == OS_INSTALL_DISK_VIRTIO ? "Virtio block" : "Virtio block (modern)");
+    if (disk->type == OS_INSTALL_DISK_AHCI) {
+        put(s, "SATA (AHCI) p"); decimal(s, disk->port);
+#ifndef OS_SHELL_HOST_TEST
+        /* ATA IDENTIFY text is device input, never a terminal escape or
+         * translated key. Bound it independently of the driver's checks. */
+        const char *model = os_disk_model_v1(disk);
+        if (model && *model) {
+            char text[41];
+            unsigned n = 0;
+            for (; n < sizeof(text) - 1 && model[n]; ++n)
+                text[n] = model[n] >= ' ' && model[n] <= '~' ? model[n] : '?';
+            text[n] = '\0';
+            put(s, " "); put(s, text);
+        }
+#endif
+    } else {
+        put(s, disk->type == OS_INSTALL_DISK_VIRTIO ? "Virtio block" : "Virtio block (modern)");
+    }
     put(s, " [PCI "); number(s, disk->bus, 16, 2);
     put(s, ":"); number(s, disk->device, 16, 2);
     put(s, "."); number(s, disk->function, 16, 1);
-    put(s, "] - ");
+    put(s, "]");
     const char *state = "Unsupported";
     switch (disk->state) {
-    case OS_INSTALL_DISK_CANDIDATE: state = "Candidate (must be blank)"; break;
-    case OS_INSTALL_DISK_PROTECTED: state = "Protected or contains data"; break;
+    case OS_INSTALL_DISK_CANDIDATE: state = wizard ? "Candidate (must be blank)" : 0; break;
+    case OS_INSTALL_DISK_PROTECTED: state = wizard ? "Protected or contains data" : 0; break;
     case OS_INSTALL_DISK_READONLY: state = "Read-only"; break;
     case OS_INSTALL_DISK_ERROR: state = "I/O unavailable"; break;
     }
-    install_msg(s, state); put(s, "\n");
+    if (state) { put(s, " - "); translate(s, state); }
+    put(s, "\n");
 }
+#endif
 
+#if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
+bool os_shell_list_disks_v1(struct os_shell *s) {
+    struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
+    const uint32_t found = os_disk_list_v1(disks, OS_INSTALL_DISK_LIMIT);
+    for (unsigned i = 0; i < found && i < OS_INSTALL_DISK_LIMIT; ++i)
+        disk_row(s, &disks[i], false);
+    if (found > OS_INSTALL_DISK_LIMIT)
+        msg(s, "Too many disks. Disconnect extra disks and reboot.\n");
+    return found != 0;
+}
+#endif
+
+#if OS_SHELL_INSTALLER
 static bool installer_cancel(struct os_shell *s) {
     s->install_mode = 0;
     install_msg(s, "Installation cancelled.\n");
@@ -423,6 +471,7 @@ static bool installer_result(struct os_shell *s, bool ok, bool normal) {
 }
 
 static bool install_command(struct os_shell *s, const char *line) {
+    char name[4];
     switch (s->install_mode) {
     case INSTALL_AUTO_UEFI:
     case INSTALL_AUTO_BIOS: {
@@ -453,7 +502,12 @@ static bool install_command(struct os_shell *s, const char *line) {
         else if (equal(line, "2") || equal(line, "uefi")) s->install_uefi = true;
         else return installer_cancel(s);
         s->install_mode = INSTALL_YES;
-        install_msg(s, "All data on "); disk_name(s, s->install_disk.ordinal);
+        if (s->install_disk.type == OS_INSTALL_DISK_AHCI) {
+            disk_row(s, &s->install_disk, true);
+            install_msg(s, "Boot: 62 MiB, DATA: 62 MiB. Remaining space will be unused.\n");
+        }
+        disk_name(&s->install_disk, name);
+        install_msg(s, "All data on "); put(s, name);
         install_msg(s, " will be erased. Boot mode: ");
         put(s, s->install_uefi ? "UEFI" : "Legacy BIOS"); put(s, "\n");
         install_msg(s, "Type yes to continue or Ctrl+C to cancel.\n");
@@ -461,16 +515,19 @@ static bool install_command(struct os_shell *s, const char *line) {
     case INSTALL_YES:
         if (!equal(line, "yes")) return installer_cancel(s);
         s->install_mode = INSTALL_ERASE;
-        install_msg(s, "Type ERASE "); disk_name(s, s->install_disk.ordinal);
+        disk_name(&s->install_disk, name);
+        install_msg(s, "Type ERASE "); put(s, name);
         install_msg(s, " to confirm, or Ctrl+C to cancel.\n");
         return true;
     case INSTALL_ERASE: {
-        char expected[] = "ERASE vd0";
+        char expected[] = "ERASE ...";
         if (!s->install_disk.ordinal || s->install_disk.ordinal > OS_INSTALL_DISK_LIMIT)
             return installer_cancel(s);
-        expected[8] = (char)('0' + s->install_disk.ordinal - 1);
+        disk_name(&s->install_disk, expected + sizeof("ERASE ") - 1);
         if (!equal(line, expected)) return installer_cancel(s);
         s->install_mode = 0;
+        if (s->install_disk.type == OS_INSTALL_DISK_AHCI)
+            install_msg(s, "Checking for a blank disk. Larger disks take longer.\n");
         return installer_result(s, installer_call(s, true, s->install_uefi, &s->install_disk), true);
     }
     default:
@@ -494,16 +551,16 @@ static bool install_command(struct os_shell *s, const char *line) {
         }
         bool candidates = false;
         for (unsigned i = 0; i < found && i < OS_INSTALL_DISK_LIMIT; ++i) {
-            disk_row(s, &disks[i]);
+            disk_row(s, &disks[i], true);
             candidates |= disks[i].state == OS_INSTALL_DISK_CANDIDATE;
         }
         if (found > OS_INSTALL_DISK_LIMIT) {
-            install_msg(s, "Too many Virtio disks. Disconnect extra disks and reboot.\n");
+            install_msg(s, "Too many disks. Disconnect extra disks and reboot.\n");
         } else if (candidates) {
             s->install_mode = INSTALL_DISK;
             install_msg(s, "Select a disk number or press Ctrl+C to cancel.\n");
         } else {
-            install_msg(s, "No eligible install target. Attach a blank writable 64 or 128 MiB Virtio disk.\n");
+            install_msg(s, "No eligible install target. Attach a blank writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");
         }
         return true;
     }

@@ -3,8 +3,8 @@
 
 /* Static selection for early boot without a runtime module loader.
  * All optional parts depend on TTY v1. Tools additionally use the platform
- * HAL; locale optionally uses the virtio settings backend; Live install
- * requires the versioned, allowlisted virtio installer backend and payload.
+ * HAL; locale optionally uses the storage settings backend; Live install
+ * requires the versioned, bounded storage backend and payload.
  * RAMFS does not depend on the installer, language pack or physical disk. */
 #ifndef OS_SHELL_TOOLS
 #define OS_SHELL_TOOLS 1

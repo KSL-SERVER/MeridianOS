@@ -137,13 +137,18 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, " ticks="); decimal(s, result.ticks); put(s, "\n");
         put(s, ok ? "SCHED demo PASS\n" : "SCHED demo FAIL\n");
     } else if (equal(line, "disk")) {
+#ifndef OS_SHELL_HOST_TEST
+        const bool found = os_shell_list_disks_v1(s);
+#else
+        const bool found = false;
+#endif
         const char *error;
         if (os_virtio_blk_test(&error)) {
             put(s, "VIRTIO-BLK: PASS lba=2 bytes=512 write/read/compare/restore\n");
         } else if (error) {
             put(s, "VIRTIO-BLK: FAIL "); put(s, error); put(s, "\n");
         } else {
-            msg(s, "No disk available for this check. No data was written.\n");
+            msg(s, found ? "No data was written.\n" : "No disk available for this check. No data was written.\n");
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
             if (os_shell_files_ready_v1()) {
                 msg(s, os_shell_files_persistent_v1() ? "Files: FAT32 DATA (persistent).\n"

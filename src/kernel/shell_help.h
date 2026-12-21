@@ -80,8 +80,9 @@ static const struct help_topic topics[] = {
      TR("Run the cooperative scheduling and thread cleanup test.",
         "测试协作调度和线程回收。", "測試協作排程與執行緒回收。")},
     {"disk", H_RESOURCES, NO_ARGS,
-     TR("Test write, read and restore on the marked virtio test disk.",
-        "在指定的 virtio 测试盘上测试写入、读取和还原。", "在指定的 virtio 測試磁碟上測試寫入、讀取與還原。")},
+     TR("List SATA and Virtio disks. Test writes only on the marked Virtio test disk.",
+        "列出 SATA 和 Virtio 磁盘。只在指定的 Virtio 测试盘上测试读写。",
+        "列出 SATA 與 Virtio 磁碟。僅在指定的 Virtio 測試磁碟上測試讀寫。")},
     {"reboot", H_POWER, NO_ARGS,
      TR("Restart QEMU q35 immediately. RAMFS data will be lost.",
         "立即重启 QEMU q35，RAMFS 数据将丢失。", "立即重新啟動 QEMU q35，RAMFS 資料將遺失。")},
@@ -157,9 +158,9 @@ static const struct help_topic topics[] = {
 #endif
 #if OS_SHELL_INSTALLER
     {"install", H_INSTALL, NO_ARGS,
-     TR("Select a blank disk and boot mode. Confirmation erases the selected disk. Ctrl+C cancels.",
-        "选择空白磁盘与启动模式，确认后清空所选磁盘；按 Ctrl+C 取消。",
-        "選取空白磁碟與啟動模式，確認後清空所選磁碟；按 Ctrl+C 取消。")},
+     TR("Select a blank SATA or Virtio disk and boot mode. Confirmation erases the selected disk. Ctrl+C cancels.",
+        "选择空白 SATA 或 Virtio 磁盘与启动模式，确认后清空所选磁盘；按 Ctrl+C 取消。",
+        "選取空白 SATA 或 Virtio 磁碟與啟動模式，確認後清空所選磁碟；按 Ctrl+C 取消。")},
 #endif
     {"tty", H_TERMINAL, NO_ARGS,
      TR("Show terminal number, input mode, echo and interrupt settings.",
