@@ -60,8 +60,8 @@ make smoke     # 两条启动链
 
 ## 当前技术栈
 
-启动和硬件层沿用 freestanding C17 与少量 x86-64 汇编；TTY 输入分类用 Rust `no_std`，软件表面的像素编码用 freestanding C++17。两者通过标明版本的 C ABI 链入 UEFI 与 BIOS 共用的映像，不依赖宿主运行时。语言分工与长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，许可证为 Apache-2.0。
+启动和硬件层沿用 freestanding C17 与少量 x86-64 汇编；TTY 输入分类用 Rust `no_std`，软件表面的像素编码用 freestanding C++17。两者通过标明版本的 C ABI 链入 UEFI 与 BIOS 共用的映像，不依赖宿主运行时。语言分工与长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，现有代码许可证为 Apache-2.0；Anthropic 排除目标与法律边界见 [授权政策](LICENSE-POLICY.md)。
 
 ## 许可证与合规
 
-本项目采用 [Apache License 2.0](LICENSE)。研究现有项目的接口与技术方案，不等于直接复制其源码；涉及 GPL、驱动再分发、固件和专有平台服务时须分别审查许可。禁止将研究性兼容承诺表述成已获得厂商认证或已经实现的功能。
+本项目现有代码采用 [Apache License 2.0](LICENSE)。维护者已明确提出禁止 Anthropic 公司及其代表使用 MeridianOS 成果进行商业利用或 AI 模型训练等活动的授权目标，详见 [Anthropic 排除政策](LICENSE-POLICY.md)。**该政策当前不构成对 Apache-2.0 的修改，也不会撤销现有有效授权；对未来代码实施限制须另行正式采用限制性许可证并厘清贡献者权益。**普通独立开发者仍可使用 Claude Code 辅助贡献，具体数据处理受服务条款约束。研究现有项目的接口与技术方案，不等于直接复制其源码；涉及 GPL、驱动再分发、固件和专有平台服务时须分别审查许可。禁止将研究性兼容承诺表述成已获得厂商认证或已经实现的功能。
