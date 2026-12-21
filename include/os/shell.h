@@ -23,8 +23,11 @@ struct os_shell {
 #endif
     unsigned install_mode; /* 0 idle; otherwise a confirmation step. */
 #if OS_SHELL_INSTALLER
-    struct os_install_disk_v1 install_disk;
-    unsigned install_language; /* Immutable for this wizard, not the live locale. */
+    /* Per-TTY inventory: never turn a displayed row into a fresh disk lookup. */
+    struct os_install_disk_v1 install_disks[OS_INSTALL_DISK_LIMIT];
+    unsigned install_count, install_index, install_cursor;
+    unsigned install_language; /* Wizard UI: captured once on entry. */
+    unsigned install_target_language; /* Saved only on the selected disk. */
     bool install_uefi;
 #endif
 };

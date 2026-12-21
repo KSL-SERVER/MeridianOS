@@ -320,7 +320,10 @@ static void show_help(struct os_shell *s, const char *query) {
 }
 
 #if OS_SHELL_INSTALLER
-enum { INSTALL_AUTO_UEFI = 1, INSTALL_AUTO_BIOS, INSTALL_DISK, INSTALL_MODE, INSTALL_YES, INSTALL_ERASE };
+enum {
+    INSTALL_AUTO_UEFI = 1, INSTALL_AUTO_BIOS, /* marked automation, not a menu */
+    INSTALL_DISK, INSTALL_MODE, INSTALL_LANGUAGE, INSTALL_CONFIRM
+};
 
 /* The other VT may change the global locale between any two wizard
  * steps. Translate from this session's snapshot without changing it. */
@@ -356,7 +359,7 @@ static bool installer_call(struct os_shell *s, bool execute, bool uefi,
         return false;
     const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
     const bool result = !execute ? api->available() :
-        api->run_localized && api->run_localized(disk, uefi, s->install_language, install_progress, s);
+        api->run_localized && api->run_localized(disk, uefi, s->install_target_language, install_progress, s);
     (void)os_module_release_v1(ref.token);
     return result;
 #else
@@ -386,8 +389,8 @@ static uint32_t installer_disks(struct os_install_disk_v1 *disks, bool *live) {
 #endif
 
 #if OS_SHELL_INSTALLER || (OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST))
-/* Inventory numbers span both controllers. Keep the printed name and the
- * exact confirmation token together: a SATA disk never accepts ERASE vdN. */
+/* Inventory numbers span both controllers. Use the same disk name in
+ * the inventory, selection and destructive confirmation. */
 _Static_assert(OS_INSTALL_DISK_LIMIT <= 9, "single-digit disk selection");
 static void disk_name(const struct os_install_disk_v1 *disk, char name[4]) {
     name[0] = disk->type == OS_INSTALL_DISK_AHCI ? 's' : 'v';
@@ -428,7 +431,7 @@ static void disk_row(struct os_shell *s, const struct os_install_disk_v1 *disk, 
     } else {
         put(s, disk->type == OS_INSTALL_DISK_VIRTIO ? "Virtio block" : "Virtio block (modern)");
     }
-    put(s, " [PCI "); number(s, disk->bus, 16, 2);
+    put(s, wizard ? "\n     [PCI " : " [PCI "); number(s, disk->bus, 16, 2);
     put(s, ":"); number(s, disk->device, 16, 2);
     put(s, "."); number(s, disk->function, 16, 1);
     put(s, "]");
@@ -470,77 +473,171 @@ static bool installer_result(struct os_shell *s, bool ok, bool normal) {
     return true;
 }
 
-static bool install_command(struct os_shell *s, const char *line) {
-    char name[4];
+static const char *const install_languages[] = {
+    [OS_LANG_EN] = "English (en)",
+#if OS_SHELL_LOCALE
+    [OS_LANG_ZH_CN] = "简体中文 (zh-CN)",
+    [OS_LANG_ZH_TW] = "繁體中文 (zh-TW)",
+#endif
+};
+
+static bool eligible(const struct os_shell *s, unsigned i) {
+    return i < s->install_count && s->install_disks[i].ordinal == i + 1 &&
+           s->install_disks[i].state == OS_INSTALL_DISK_CANDIDATE;
+}
+
+/* Last row is Back (Cancel on the first screen), except on the final
+ * screen: Back comes FIRST so repeated Enter can never authorize writes. */
+static unsigned last_row(const struct os_shell *s) {
     switch (s->install_mode) {
-    case INSTALL_AUTO_UEFI:
-    case INSTALL_AUTO_BIOS: {
+    case INSTALL_DISK: return s->install_count;
+    case INSTALL_MODE: return 2;
+    case INSTALL_LANGUAGE: return sizeof install_languages / sizeof *install_languages - 1;
+    default: return 1;
+    }
+}
+
+static void marker(struct os_shell *s, unsigned i) {
+    put(s, i == s->install_cursor ? "> " : "  ");
+}
+
+static void install_summary(struct os_shell *s) {
+    const struct os_install_disk_v1 *disk = &s->install_disks[s->install_index];
+    disk_row(s, disk, true);
+    if (disk->type == OS_INSTALL_DISK_AHCI)
+        install_msg(s, "Boot: 62 MiB, DATA: 62 MiB. Remaining space will be unused.\n");
+    char name[4];
+    disk_name(disk, name);
+    install_msg(s, "All data on "); put(s, name);
+    install_msg(s, " will be erased. Boot mode: ");
+    put(s, s->install_uefi ? "UEFI\n" : "Legacy BIOS\n");
+    install_msg(s, "Language:"); put(s, " ");
+    put(s, install_languages[s->install_target_language]); put(s, "\n\n");
+}
+
+static void install_draw(struct os_shell *s) {
+    (void)os_tty_clear(&s->device);
+    put(s, "Meridian OS | install ["); decimal(s, s->install_mode - INSTALL_DISK + 1);
+    put(s, "/4]\n\n");
+    const unsigned last = last_row(s);
+    switch (s->install_mode) {
+    case INSTALL_DISK:
+        install_msg(s, "Select a target disk\n\n");
+        for (unsigned i = 0; i < last; ++i) {
+            marker(s, i);
+            disk_row(s, &s->install_disks[i], true);
+        }
+        break;
+    case INSTALL_MODE:
+        install_msg(s, "Select boot mode\n\n");
+        marker(s, 0); put(s, "Legacy BIOS (MBR)\n");
+        marker(s, 1); put(s, "UEFI (GPT)\n");
+        break;
+    case INSTALL_LANGUAGE:
+        install_msg(s, "Select the installed system language\n\n");
+        for (unsigned i = 0; i < last; ++i) {
+            marker(s, i); put(s, install_languages[i + 1]); put(s, "\n");
+        }
+        break;
+    case INSTALL_CONFIRM: {
+        char name[4];
+        disk_name(&s->install_disks[s->install_index], name);
+        install_msg(s, "Confirm installation\n\n");
+        install_summary(s);
+        marker(s, 0); install_msg(s, "Back\n");
+        marker(s, 1); install_msg(s, "Erase and install on "); put(s, name); put(s, "\n");
+        break;
+    }
+    }
+    if (s->install_mode != INSTALL_CONFIRM) {
+        marker(s, last);
+        install_msg(s, s->install_mode == INSTALL_DISK ? "Cancel\n" : "Back\n");
+    }
+    install_msg(s, "\nUp/Down: move   Enter: select   Esc: back   Ctrl+C: cancel\n");
+}
+
+static void install_step(struct os_shell *s, unsigned step) {
+    s->install_mode = step;
+    switch (step) {
+    case INSTALL_DISK: s->install_cursor = s->install_index; break;
+    case INSTALL_MODE: s->install_cursor = s->install_uefi ? 1 : 0; break;
+    case INSTALL_LANGUAGE: s->install_cursor = s->install_target_language - 1; break;
+    default: s->install_cursor = 0; /* never remember an armed confirmation */
+    }
+    install_draw(s);
+}
+
+static void install_finish(struct os_shell *s, bool confirmed) {
+    const bool closed = os_tty_menu_v1(&s->device, false);
+    (void)os_tty_clear(&s->device);
+    if (!confirmed || !closed || !eligible(s, s->install_index)) {
+        (void)installer_cancel(s);
+        return;
+    }
+    const struct os_install_disk_v1 *disk = &s->install_disks[s->install_index];
+    s->install_mode = 0;
+    install_summary(s);
+    if (disk->type == OS_INSTALL_DISK_AHCI)
+        install_msg(s, "Checking for a blank disk. Larger disks take longer.\n");
+    /* The storage provider rechecks the original identity, controller,
+     * capacity and complete blank scan before permitting any writes. */
+    (void)installer_result(s, installer_call(s, true, s->install_uefi, disk), true);
+}
+
+static void install_event(struct os_shell *s, int event) {
+    unsigned i = s->install_cursor;
+    const unsigned last = last_row(s);
+    if (event == OS_TTY_MENU_UP || event == OS_TTY_MENU_DOWN) {
+        /* Skip protected inventory rows. Stop at either end instead of
+         * wrapping from Back onto the destructive action. */
+        do {
+            if (event == OS_TTY_MENU_UP) {
+                if (!i) return;
+                --i;
+            } else {
+                if (i == last) return;
+                ++i;
+            }
+        } while (s->install_mode == INSTALL_DISK && i < last && !eligible(s, i));
+        s->install_cursor = i;
+        install_draw(s);
+    } else if (event == OS_TTY_INTR) {
+        install_finish(s, false);
+    } else if (event == OS_TTY_MENU_BACK ||
+               (event == OS_TTY_MENU_ENTER && i == (s->install_mode == INSTALL_CONFIRM ? 0 : last))) {
+        if (s->install_mode == INSTALL_DISK) install_finish(s, false);
+        else install_step(s, s->install_mode - 1);
+    } else if (event == OS_TTY_MENU_ENTER) {
+        switch (s->install_mode) {
+        case INSTALL_DISK:
+            if (!eligible(s, i)) { install_finish(s, false); return; }
+            s->install_index = i;
+            break;
+        case INSTALL_MODE: s->install_uefi = i == 1; break;
+        case INSTALL_LANGUAGE: s->install_target_language = i + 1; break;
+        case INSTALL_CONFIRM: install_finish(s, i == 1); return;
+        }
+        install_step(s, s->install_mode + 1);
+    } else if (s->install_mode == INSTALL_CONFIRM && i != 0) {
+        install_step(s, INSTALL_CONFIRM);
+    }
+}
+
+static bool install_command(struct os_shell *s, const char *line) {
+    if (s->install_mode == INSTALL_AUTO_UEFI || s->install_mode == INSTALL_AUTO_BIOS) {
         const bool uefi = s->install_mode == INSTALL_AUTO_UEFI;
         if (!equal(line, "ERASE vd0")) return installer_cancel(s);
         s->install_mode = 0;
         return installer_result(s, installer_call(s, true, uefi, 0), false);
     }
-    case INSTALL_DISK: {
-        if (line[0] < '1' || line[0] > '0' + OS_INSTALL_DISK_LIMIT || line[1])
-            return installer_cancel(s);
-        struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
-        const uint32_t found = installer_disks(disks, 0);
-        const unsigned slot = (unsigned)(line[0] - '1');
-        if (found > OS_INSTALL_DISK_LIMIT || slot >= found ||
-            disks[slot].ordinal != slot + 1 || disks[slot].state != OS_INSTALL_DISK_CANDIDATE) {
-            s->install_mode = 0;
-            install_msg(s, "Selected disk is not an eligible installation target.\n");
-            return true;
-        }
-        s->install_disk = disks[slot];
-        s->install_mode = INSTALL_MODE;
-        install_msg(s, "Select boot mode: 1 for Legacy BIOS, 2 for UEFI.\n");
-        return true;
-    }
-    case INSTALL_MODE:
-        if (equal(line, "1") || equal(line, "legacy")) s->install_uefi = false;
-        else if (equal(line, "2") || equal(line, "uefi")) s->install_uefi = true;
-        else return installer_cancel(s);
-        s->install_mode = INSTALL_YES;
-        if (s->install_disk.type == OS_INSTALL_DISK_AHCI) {
-            disk_row(s, &s->install_disk, true);
-            install_msg(s, "Boot: 62 MiB, DATA: 62 MiB. Remaining space will be unused.\n");
-        }
-        disk_name(&s->install_disk, name);
-        install_msg(s, "All data on "); put(s, name);
-        install_msg(s, " will be erased. Boot mode: ");
-        put(s, s->install_uefi ? "UEFI" : "Legacy BIOS"); put(s, "\n");
-        install_msg(s, "Type yes to continue or Ctrl+C to cancel.\n");
-        return true;
-    case INSTALL_YES:
-        if (!equal(line, "yes")) return installer_cancel(s);
-        s->install_mode = INSTALL_ERASE;
-        disk_name(&s->install_disk, name);
-        install_msg(s, "Type ERASE "); put(s, name);
-        install_msg(s, " to confirm, or Ctrl+C to cancel.\n");
-        return true;
-    case INSTALL_ERASE: {
-        char expected[] = "ERASE ...";
-        if (!s->install_disk.ordinal || s->install_disk.ordinal > OS_INSTALL_DISK_LIMIT)
-            return installer_cancel(s);
-        disk_name(&s->install_disk, expected + sizeof("ERASE ") - 1);
-        if (!equal(line, expected)) return installer_cancel(s);
-        s->install_mode = 0;
-        if (s->install_disk.type == OS_INSTALL_DISK_AHCI)
-            install_msg(s, "Checking for a blank disk. Larger disks take longer.\n");
-        return installer_result(s, installer_call(s, true, s->install_uefi, &s->install_disk), true);
-    }
-    default:
-        break;
-    }
     const char *arg = argument(line, "install");
     if (!arg) return false;
     const unsigned language = language_id();
     s->install_language = os_language_valid_v1(language) ? language : OS_LANG_EN;
+    s->install_target_language = s->install_language;
     if (!*arg) {
-        struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
         bool live;
-        const uint32_t found = installer_disks(disks, &live);
+        const uint32_t found = installer_disks(s->install_disks, &live);
         if (!live) {
             install_msg(s, "Boot from installation media to start the installer.\n");
             return true;
@@ -549,18 +646,21 @@ static bool install_command(struct os_shell *s, const char *line) {
             install_msg(s, "No disk detected. Connect a supported disk and reboot.\n");
             return true;
         }
-        bool candidates = false;
-        for (unsigned i = 0; i < found && i < OS_INSTALL_DISK_LIMIT; ++i) {
-            disk_row(s, &disks[i], true);
-            candidates |= disks[i].state == OS_INSTALL_DISK_CANDIDATE;
-        }
-        if (found > OS_INSTALL_DISK_LIMIT) {
-            install_msg(s, "Too many disks. Disconnect extra disks and reboot.\n");
-        } else if (candidates) {
-            s->install_mode = INSTALL_DISK;
-            install_msg(s, "Select a disk number or press Ctrl+C to cancel.\n");
+        s->install_count = found < OS_INSTALL_DISK_LIMIT ? found : OS_INSTALL_DISK_LIMIT;
+        s->install_index = 0;
+        while (s->install_index < s->install_count && !eligible(s, s->install_index))
+            ++s->install_index;
+        if (found > OS_INSTALL_DISK_LIMIT || s->install_index == found) {
+            for (unsigned i = 0; i < s->install_count; ++i)
+                disk_row(s, &s->install_disks[i], true);
+            install_msg(s, found > OS_INSTALL_DISK_LIMIT ?
+                "Too many disks. Disconnect extra disks and reboot.\n" :
+                "No eligible install target. Attach a blank writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");
+        } else if (!os_tty_menu_v1(&s->device, true)) {
+            install_msg(s, "TTY busy: settings unchanged.\n");
         } else {
-            install_msg(s, "No eligible install target. Attach a blank writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");
+            s->install_uefi = false;
+            install_step(s, INSTALL_DISK);
         }
         return true;
     }
@@ -773,6 +873,13 @@ bool os_shell_poll(struct os_shell *s) {
     char input[OS_TTY_LINE_MAX];
     const int n = os_chardev_read(&s->device, input, s->raw ? 1 : sizeof input);
     if (!n || n == OS_CHARDEV_INVALID) return false;
+#if OS_SHELL_INSTALLER
+    if (s->install_mode >= INSTALL_DISK) {
+        install_event(s, n);
+        if (!s->install_mode) prompt(s);
+        return true;
+    }
+#endif
     if (s->raw) {
         // Never interpret buffered raw bytes as commands. If a producer
         // batched input, stay in byte mode until the queue drains.
@@ -811,6 +918,9 @@ bool os_shell_poll(struct os_shell *s) {
             }
         }
     }
+#if OS_SHELL_INSTALLER
+    if (s->install_mode >= INSTALL_DISK) return true;
+#endif
     if (!s->raw) prompt(s);
     return true;
 }
