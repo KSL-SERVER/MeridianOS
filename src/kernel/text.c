@@ -1,4 +1,9 @@
 #include <os/text.h>
+#include <stddef.h>
+#include <os/shell_modules.h>
+#if OS_SHELL_LOCALE
+#include "shell_glyphs.h"
+#endif
 
 // Original 5x7 diagnostic alphabet, shared by kernel logging and TTYs.
 static const uint8_t letters[26][7] = {
@@ -60,11 +65,45 @@ static unsigned slot(const struct os_text *text, unsigned row) {
     return (text->origin + row) % text->rows;
 }
 
-static void draw(const struct os_text *text, unsigned x, unsigned y, char ch) {
+/* Two cells per CJK glyph. Tail and soft-wrap padding are never emitted
+ * by serial replay; all glyphs live in the plane and survive VT changes. */
+enum { WIDE_TAIL = 0xffff, WRAP_PAD = 0xfffe };
+static const uint16_t *wide_glyph(uint16_t code) {
+#if OS_SHELL_LOCALE
+    size_t lo = 0, hi = sizeof shell_font.glyphs / sizeof shell_font.glyphs[0];
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const struct shell_glyph *g = &shell_font.glyphs[mid];
+        if (code == g->code) return g->rows;
+        if (code < g->code) hi = mid;
+        else lo = mid + 1;
+    }
+#else
+    (void)code;
+#endif
+    return NULL;
+}
+
+static void draw(const struct os_text *text, unsigned x, unsigned y, uint16_t ch) {
     unsigned k = text->scale;
     unsigned sx = PAD + x * CW * k, sy = PAD + y * CH * k;
     os_surface_fill(&text->surface, sx, sy, CW * k, CH * k, bg);
-    const uint8_t *g = glyph(ch);
+    if (ch > 127) {
+        const uint16_t *rows = wide_glyph(ch);
+        if (!rows) return;
+        os_surface_fill(&text->surface, sx + CW * k, sy, CW * k, CH * k, bg);
+        /* 16px at the normal 12x20 cell size. Keep the tiny diagnostic
+         * 6x10 mode bounded even when no full-size scanout is available. */
+        unsigned step = 2 / k;
+        for (unsigned j = 0; j < 16; j += step) {
+            for (unsigned i = 0; i < 16; i += step) {
+                if (rows[j] & (0x8000u >> i))
+                    os_surface_fill(&text->surface, sx + 2*k + i/step, sy + k + j/step, 1, 1, ink);
+            }
+        }
+        return;
+    }
+    const uint8_t *g = glyph((char)ch);
     if (!g) return;
     for (unsigned j = 0; j < 7; ++j) {
         for (unsigned i = 0; i < 5; ++i) {
@@ -102,11 +141,21 @@ void os_text_show(struct os_text *text) {
     text->visible = true;
     os_surface_fill(&text->surface, 0, 0, text->surface.width, text->surface.height, bg);
     for (unsigned y = 0; y < text->rows; ++y) {
-        const char *line = text->lines[slot(text, y)].cells;
+        const uint16_t *line = text->lines[slot(text, y)].cells;
         for (unsigned x = 0; x < text->cols; ++x)
-            if (line[x] > ' ') draw(text, x, y, line[x]);
+            if (line[x] > ' ' && line[x] < WRAP_PAD) draw(text, x, y, line[x]);
     }
     cursor(text, true);
+}
+
+void os_text_clear(struct os_text *text) {
+    text->row = text->col = text->origin = 0;
+    text->utf8 = text->remaining = 0;
+    for (unsigned y = 0; y < text->rows; ++y) {
+        text->lines[y].continued = false;
+        for (unsigned x = 0; x < text->cols; ++x) text->lines[y].cells[x] = 0;
+    }
+    if (text->visible) os_text_show(text);
 }
 
 void os_text_hide(struct os_text *text) {
@@ -127,10 +176,61 @@ static void next_line(struct os_text *text, bool wrapped) {
                          text->cols * CW * text->scale, CH * text->scale, bg);
 }
 
+static void unlink_cell(struct os_text *text, unsigned x) {
+    uint16_t *line = text->lines[slot(text, text->row)].cells;
+    /* Overwriting either half of a wide glyph removes the other half. */
+    unsigned other;
+    if (x && line[x] == WIDE_TAIL) other = x - 1;
+    else if (x + 1 < text->cols && line[x + 1] == WIDE_TAIL) other = x + 1;
+    else return;
+    line[other] = 0;
+    if (text->visible) draw(text, other, text->row, ' ');
+}
+
+static void put_cell(struct os_text *text, uint16_t code) {
+    if (code > 127 && (text->cols < 2 || !wide_glyph(code))) code = '?';
+    unsigned width = code > 127 ? 2 : 1;
+    if (text->col + width > text->cols) {
+        if (text->col < text->cols) {
+            unlink_cell(text, text->col);
+            text->lines[slot(text, text->row)].cells[text->col] = WRAP_PAD;
+            if (text->visible) draw(text, text->col, text->row, ' ');
+        }
+        next_line(text, true);
+    }
+    uint16_t *line = text->lines[slot(text, text->row)].cells;
+    unlink_cell(text, text->col);
+    if (width == 2) {
+        unlink_cell(text, text->col + 1);
+        line[text->col + 1] = WIDE_TAIL;
+    }
+    line[text->col] = code;
+    if (text->visible) draw(text, text->col, text->row, code);
+    text->col += width;
+}
+
 void os_text_put(struct os_text *text, char ch) {
     if (!text->rows) return; /* Early boot may only have serial output. */
+    uint8_t byte = (uint8_t)ch;
     cursor(text, false);
-    if (ch == '\n') {
+    /* Only ASCII + three-byte BMP glyphs in the bundled subset. Decode
+     * incrementally per VT; invalid bytes cannot consume the next ASCII
+     * control or leave a wide cell extending past the last column. */
+    if (text->remaining && (byte & 0xc0) == 0x80) {
+        text->utf8 = (uint16_t)((text->utf8 << 6) | (byte & 63));
+        if (!--text->remaining)
+            put_cell(text, text->utf8 >= 0x800 ? text->utf8 : '?');
+        cursor(text, true);
+        return;
+    }
+    if (text->remaining) {
+        text->remaining = 0;
+        put_cell(text, '?');
+    }
+    if (byte >= 0xe0 && byte <= 0xef) {
+        text->remaining = 2;
+        text->utf8 = byte & 15;
+    } else if (ch == '\n') {
         next_line(text, false);
     } else if (ch == '\r') {
         text->col = 0;
@@ -139,13 +239,16 @@ void os_text_put(struct os_text *text, char ch) {
         if (!text->col && text->row && text->lines[slot(text, text->row)].continued) {
             --text->row;
             text->col = text->cols;
+            if (text->lines[slot(text, text->row)].cells[text->col - 1] == WRAP_PAD)
+                --text->col;
         }
-        if (text->col) --text->col;
-    } else if (ch >= ' ' && ch <= '~') {
-        if (text->col == text->cols) next_line(text, true);
-        text->lines[slot(text, text->row)].cells[text->col] = ch;
-        if (text->visible) draw(text, text->col, text->row, ch);
-        ++text->col;
+        if (text->col) {
+            --text->col;
+            if (text->col && text->lines[slot(text, text->row)].cells[text->col] == WIDE_TAIL)
+                --text->col;
+        }
+    } else if (byte >= ' ') {
+        put_cell(text, byte <= '~' ? byte : '?');
     }
     cursor(text, true);
 }
@@ -155,8 +258,17 @@ void os_text_replay_line(const struct os_text *text, void (*emit)(char ch)) {
     unsigned first = text->row;
     while (first && text->lines[slot(text, first)].continued) --first;
     for (unsigned y = first; y <= text->row; ++y) {
-        const char *line = text->lines[slot(text, y)].cells;
+        const uint16_t *line = text->lines[slot(text, y)].cells;
         unsigned width = y == text->row ? text->col : text->cols;
-        for (unsigned x = 0; x < width; ++x) emit(line[x] ? line[x] : ' ');
+        for (unsigned x = 0; x < width; ++x) {
+            uint16_t code = line[x];
+            if (code >= WRAP_PAD) continue;
+            if (code < 128) emit(code ? (char)code : ' ');
+            else {
+                emit((char)(0xe0 | (code >> 12)));
+                emit((char)(0x80 | ((code >> 6) & 63)));
+                emit((char)(0x80 | (code & 63)));
+            }
+        }
     }
 }

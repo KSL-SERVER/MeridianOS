@@ -2,17 +2,25 @@
 #define OS_SHELL_H
 
 #include <os/tty.h>
+#include <os/shell_modules.h>
 
 /* A Shell is a client of one TTY. Keep one session per terminal, including
  * while it is in the background. Neither the input source nor the display
  * needs to be known by the command loop. */
+#define OS_SHELL_HISTORY 12u
 struct os_shell {
     struct os_chardev device;
     unsigned index;
     bool raw;
     struct os_termios saved;
+#if OS_SHELL_TOOLS
+    unsigned history_head, history_count;
+    char history[OS_SHELL_HISTORY][OS_TTY_LINE_MAX];
+#endif
+    unsigned install_mode; /* 0 idle, 1 UEFI, 2 Legacy */
 };
 
+void os_shell_modules_init_v1(void);
 bool os_shell_init(struct os_shell *shell, struct os_tty *tty, unsigned index);
 /* Nonblocking. Pump after each input byte so attribute changes take effect
  * before subsequent bytes are edited. Returns true if input was consumed. */

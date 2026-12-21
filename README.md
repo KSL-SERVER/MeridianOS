@@ -1,6 +1,6 @@
 # Meridian OS — 自主内核与多生态兼容操作系统
 
-> **项目状态：阶段 0–1 已完成；阶段 2 的 TTY/Shell 核心已验收，阶段 2 整体未完成；阶段 3 尚未验收。** x86-64 已有最小内核、TTY、双虚拟控制台和独立 Shell。阶段 2 新增的三语切换、持久文件系统、Shell 工具、模块基础和 CLI 安装器仍待完成；阶段 3 交付可交互 GUI、用户态及 VFS/多文件系统。当前没有用户态进程、完整桌面、通用文件系统或第三方驱动与应用兼容。
+> **项目状态：阶段 0–1 已完成；阶段 2 的 TTY/Shell 核心已验收，整体未关闭；阶段 3 尚未验收。** 阶段 2 已验证 Shell 工具、三语切换、受控 FAT32 持久化和 QEMU 双固件 CLI 安装；模块基础的通用生命周期与 USB 启动介质尚未完整验收。下一阶段再做用户态、实际 GUI、VFS 与多文件系统。
 
 ## 愿景
 
@@ -42,7 +42,7 @@ make smoke     # 两条启动链
 普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请使用上例的环境变量。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式，分别写入 `build/qemu-launch.log` 与 `build/qemu-bios-launch.log`。
 
 - `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；`build/meridian-bios.img` 是含 MBR、二阶段引导器和同一个 PE 内核的 Legacy BIOS 裸磁盘镜像。两者均不依赖其他系统内核或 Windows 运行库。
-- UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。命令有 `help`、`mem`、`pci`、`ticks`、`threads`（线程状态）、`sched`（交替运行和回收演示）、`disk`（测试盘写读比对并恢复原内容）、`tty`、`echo off/on`、`raw` 和 `fault`（故意触发异常，使该虚拟机内核停机）。
+- UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。`help` 按系统、资源、文件、控制分组。128 MiB 磁盘安装后文件命令使用独立 FAT32 数据分区，无合格数据卷时使用易失 RAMFS；`lang` 切换简体中文、繁体中文与英文；`install` 仅在 Live ISO 中对专用测试盘开放。参见[命令与安装用法](docs/bringup.md#shell-命令与安装)。
 - 构建生成 `build/virtio-test.img`；每次运行只挂载其临时副本，不挂载宿主磁盘。
 - `make smoke` 由 QEMU 自动验证冷启动、重启、GOP/VBE 屏幕实际像素、内存自测、双 TTY 切换、PS/2 与串口输入、行编辑与模式切换、PIT 计数、PCI 枚举、线程交替运行与回收、virtio-blk 读写和异常日志，分固件保存交互/诊断串口日志和实际 PPM 截图。可以用 `make smoke-uefi` 或 `make smoke-bios` 单独验证。
 - `make debug` / `make debug-bios` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。
@@ -55,10 +55,10 @@ make smoke     # 两条启动链
 | 里程碑 | 状态 | 验收边界 |
 | --- | --- | --- |
 | 阶段 2 TTY/Shell 核心 | 已验收 | 2026-12-20 的双启动链及压力测试记录保留 |
-| S2-MOD 模块基础 | 待完成 | 版本化接口、依赖和故障降级 |
-| S2-INST-1 虚拟磁盘安装核心 | 待完成 | QEMU 空白盘分区、格式化、复制和引导 |
-| S2-INST-2 Live 启动介质 | 待完成 | UEFI/BIOS Live 启动，ISO/USB 分别验证 |
-| S2-INST-3 CLI 完整安装 | 待完成 | 双模式安装后从磁盘独立启动 |
+| S2-MOD 模块基础 | 部分验证 | 静态裁剪、版本化存储绑定与缺失降级已验；通用注册描述符及完整生命周期未验 |
+| S2-INST-1 虚拟磁盘安装核心 | 受控范围通过 | QEMU 标记空白盘分区、格式化、复制和单引导；异常确认及模拟 I/O 错误已验证 |
+| S2-INST-2 Live 启动介质 | ISO 通过 | UEFI/BIOS 光盘启动到 Shell；USB 未验 |
+| S2-INST-3 CLI 完整安装 | ISO 路径通过 | 双模式安装后移除 ISO，从虚拟盘独立启动 |
 | S3-USER 原生用户态 | 待完成 | 隔离、syscall、ELF、失败路径 |
 | S3-GUI 图形桌面 | 待完成 | 双窗口输入/焦点/遮挡重绘与截图 |
 | S3-MOD 模块生命周期 | 待完成 | 受控加载、依赖和安全卸载边界 |
@@ -75,7 +75,7 @@ make smoke     # 两条启动链
 
 ## 当前技术栈
 
-启动和硬件层沿用 freestanding C17 与少量 x86-64 汇编；TTY 输入分类用 Rust `no_std`，软件表面的像素编码用 freestanding C++17。两者通过标明版本的 C ABI 链入 UEFI 与 BIOS 共用的映像，不依赖宿主运行时。语言分工与长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，现有代码许可证为 Apache-2.0；Anthropic 排除目标与法律边界见 [授权政策](LICENSE-POLICY.md)。
+启动和硬件层沿用 freestanding C17 与少量 x86-64 汇编；TTY 输入分类、RAMFS 和 FAT32 用 Rust `no_std`，软件表面的像素编码用 freestanding C++17。两者通过标明版本的 C ABI 链入 UEFI 与 BIOS 共用的映像，不依赖宿主运行时。语言分工与长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，现有代码许可证为 Apache-2.0；Anthropic 排除目标与法律边界见 [授权政策](LICENSE-POLICY.md)。
 
 ## 许可证与合规
 

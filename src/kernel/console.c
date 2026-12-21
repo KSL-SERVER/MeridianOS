@@ -21,6 +21,15 @@ static void emit(void *context, char ch) {
     }
 }
 
+static void clear(void *context) {
+    struct vt *plane = context;
+    os_text_clear(&plane->screen);
+    if (plane == &vt[active]) {
+        const char *seq = "\033[2J\033[H";
+        while (*seq) os_serial_putchar(*seq++);
+    }
+}
+
 static void select_vt(unsigned index) {
     /* CRLF belongs to the UART even if a keyboard switch intervenes. */
     serial_prefix = false;
@@ -39,6 +48,7 @@ bool os_console_init(const struct os_framebuffer *fb) {
         if (!os_text_init(&vt[i].screen, fb, true) ||
             !os_tty_init(&vt[i].tty, emit, &vt[i]) ||
             !os_tty_open(&vt[i].tty, &vt[i].handle)) return false;
+        vt[i].tty.clear = clear;
     }
     serial_first = serial_cr = false;
     pending = -1;

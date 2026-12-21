@@ -1,0 +1,772 @@
+#![no_std]
+
+// Direct FAT32 DATA volume for the stage-2 Shell. It is intentionally not
+// a VFS or a driver for arbitrary disks. The versioned device ABI exposes
+// only the separate installer-created DATA partition, with verified bounds.
+use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
+
+const SECTOR: usize = 512;
+const CAPACITY: u32 = 126976;
+const RESERVED: u32 = 32;
+const FAT: u32 = 1024;
+const FIRST: u32 = RESERVED + FAT * 2;
+const CLUSTERS: u32 = CAPACITY - FIRST;
+const ROOT: u32 = 2;
+const EOC: u32 = 0x0fffffff;
+const EOC_MIN: u32 = 0x0ffffff8;
+const FILE_MAX: usize = 1024;
+const OWNED_MAX: usize = 256;
+const DEPTH_MAX: usize = 16;
+const TTYS: usize = 2;
+const SLOTS: usize = SECTOR / 32;
+
+type Block = [u8; SECTOR];
+type Name = [u8; 11];
+type Dentry = [u8; 32];
+const DOT: Name = *b".          ";
+const DOTDOT: Name = *b"..         ";
+type Read = extern "C" fn(u32, *mut u8) -> bool;
+type Write = extern "C" fn(u32, *const u8) -> bool;
+type Flush = extern "C" fn() -> bool;
+type Device = extern "C" fn(*mut u64) -> bool;
+type Emit = extern "C" fn(*mut c_void, *const u8, usize);
+
+#[repr(C)]
+pub struct RawIo {
+    version: u32,
+    size: u32,
+    device: Option<Device>,
+    read: Option<Read>,
+    write: Option<Write>,
+    flush: Option<Flush>,
+}
+
+#[derive(Clone, Copy)]
+struct Disk { read: Read, write: Write, flush: Flush }
+impl Disk {
+    fn read(&self, lba: u32, buf: &mut Block) -> Result<()> {
+        if lba >= CAPACITY || !(self.read)(lba, buf.as_mut_ptr()) { return Err(Io); }
+        Ok(())
+    }
+    fn write(&self, lba: u32, buf: &Block) -> Result<()> {
+        if !(RESERVED..CAPACITY).contains(&lba) || !(self.write)(lba, buf.as_ptr()) { return Err(Io); }
+        Ok(())
+    }
+    fn flush(&self) -> Result<()> {
+        if !(self.flush)() { return Err(Io); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Error { Input, NoEntry, NotDir, IsDir, Exists, NonEmpty, Busy, Full, Limit, Invalid, Io, Unavailable }
+use Error::*;
+type Result<T> = core::result::Result<T, Error>;
+
+fn get(b: &[u8], i: usize) -> u8 { *b.get(i).unwrap_or(&0) }
+fn le16(b: &[u8], off: usize) -> u16 { u16::from_le_bytes([get(b, off), get(b, off + 1)]) }
+fn le32(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([get(b, off), get(b, off + 1), get(b, off + 2), get(b, off + 3)])
+}
+fn set(b: &mut [u8], off: usize, src: &[u8]) {
+    if let Some(dst) = b.get_mut(off..off + src.len()) {
+        for (d,s) in dst.iter_mut().zip(src) { *d = *s; }
+    }
+}
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x,y)| x == y)
+}
+fn ascii_name(c: u8) -> bool { c.is_ascii_alphanumeric() || b"_-".contains(&c) }
+fn short(input: &[u8]) -> Result<Name> {
+    let mut parts = input.split(|&c| c == b'.');
+    let stem = parts.next().unwrap_or_default();
+    let ext = parts.next();
+    if stem.is_empty() || stem.len() > 8 || ext.is_some_and(|e| e.is_empty() || e.len() > 3)
+        || parts.next().is_some() { return Err(Input); }
+    let mut name = [b' '; 11];
+    for (out, atom) in name.chunks_mut(8).zip([stem, ext.unwrap_or_default()]) {
+        for (write, &c) in out.iter_mut().zip(atom) {
+            if !ascii_name(c) { return Err(Input); }
+            *write = c.to_ascii_uppercase();
+        }
+    }
+    Ok(name)
+}
+fn clean_name(n: &Name) -> bool {
+    let mut parts = n.chunks(8);
+    for (i, part) in (&mut parts).enumerate() {
+        let end = part.iter().position(|&c| c == b' ').unwrap_or(part.len());
+        if (i == 0 && end == 0) || !part.iter().take(end).all(|&c| ascii_name(c) && !c.is_ascii_lowercase())
+            || !part.iter().skip(end).all(|&c| c == b' ') { return false; }
+    }
+    true
+}
+fn word(mut b: &[u8]) -> (&[u8], &[u8]) {
+    while let [b' ', tail @ ..] = b { b = tail; }
+    let end = b.iter().position(|&c| c == b' ').unwrap_or(b.len());
+    let token = b.get(..end).unwrap_or_default();
+    let mut rest = b.get(end..).unwrap_or_default();
+    while let [b' ', tail @ ..] = rest { rest = tail; }
+    (token, rest)
+}
+fn cluster_lba(c: u32) -> Result<u32> {
+    if (ROOT..ROOT + CLUSTERS).contains(&c) { Ok(FIRST + c - ROOT) } else { Err(Invalid) }
+}
+
+#[derive(Clone, Copy)]
+struct Entry { name: Name, is_dir: bool, size: usize, cluster: u32 }
+impl Entry {
+    fn decode(e: &[u8]) -> Result<Self> {
+        let mut name = [0;11];
+        set(&mut name, 0, e.get(..11).ok_or(Invalid)?);
+        let attr = get(e, 11);
+        let is_dir = attr & 0x10 != 0;
+        // Only our simple uppercase short entries, ordinary files and
+        // directories. Reject an unknown layout instead of mutating it.
+        if attr & !0x30 != 0
+            || !(clean_name(&name) || (is_dir && (same(&name, &DOT) || same(&name, &DOTDOT)))) {
+            return Err(Invalid);
+        }
+        let cluster = u32::from(le16(e, 20)) << 16 | u32::from(le16(e, 26));
+        let size = le32(e, 28) as usize;
+        if (is_dir && size != 0) || size > FILE_MAX { return Err(Limit); }
+        Ok(Self { name, is_dir, size, cluster })
+    }
+    fn encode(&self) -> Dentry {
+        let mut e = [0;32];
+        set(&mut e, 0, &self.name);
+        set(&mut e, 11, &[if self.is_dir {0x10} else {0x20}]);
+        // FAT's first representable date (1980-01-01); RTC integration later.
+        for offset in [16, 18, 24] { set(&mut e, offset, &[0x21, 0]); }
+        set(&mut e, 20, &((self.cluster >> 16) as u16).to_le_bytes());
+        set(&mut e, 26, &(self.cluster as u16).to_le_bytes());
+        set(&mut e, 28, &(self.size as u32).to_le_bytes());
+        e
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Slot { parent: u32, index: usize, entry: Entry }
+struct Scan { found: Option<Slot>, vacant: Option<usize> }
+fn slots_in(dir: u32, b: &Block) -> impl Iterator<Item=Result<Slot>> + '_ {
+    b.chunks_exact(32).take_while(|e| get(e, 0) != 0).enumerate()
+        .filter(|(_,e)| get(e,0) != 0xe5 && get(e,11) != 0x08)
+        .map(move |(i,e)| Ok(Slot {parent: dir, index: i, entry: Entry::decode(e)?}))
+}
+
+#[derive(Clone, Copy)]
+struct Text { data: [u8;FILE_MAX], len: usize }
+impl Text {
+    const EMPTY: Self = Self { data: [0;FILE_MAX], len: 0 };
+    fn bytes(&self) -> &[u8] { self.data.get(..self.len).unwrap_or_default() }
+    fn line(&mut self, src: &[u8]) -> Result<()> {
+        if self.len + src.len() + 1 > FILE_MAX { return Err(Limit); }
+        set(&mut self.data, self.len, src);
+        self.len += src.len();
+        set(&mut self.data, self.len, b"\n");
+        self.len += 1;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Draft { parent: u32, name: Name, old: Option<Slot>, text: Text }
+#[derive(Clone, Copy)]
+struct Session { cwd: u32, draft: Option<Draft> }
+const SESSION: Session = Session { cwd: ROOT, draft: None };
+
+struct State {
+    disk: Option<Disk>,
+    offlined: bool,
+    cached: u32,
+    cache: Block,
+    sessions: [Session;TTYS],
+    used: usize,
+    check_dirs: [(u32,u32,usize);OWNED_MAX],
+    check_seen: [u32;OWNED_MAX],
+}
+const STATE: State = State {
+    disk: None, offlined: false, cached: u32::MAX, cache: [0;SECTOR], sessions: [SESSION;TTYS], used: 0,
+    check_dirs: [(0,0,0);OWNED_MAX], check_seen: [0;OWNED_MAX],
+};
+impl State {
+    fn disk(&self) -> Result<Disk> { if self.offlined { Err(Unavailable) } else { self.disk.ok_or(Unavailable) } }
+    fn contents(&self, c: u32, b: &mut Block) -> Result<()> { self.disk()?.read(cluster_lba(c)?, b) }
+    fn fat_sector(&mut self, f: u32) -> Result<&mut Block> {
+        if f >= FAT { return Err(Invalid); }
+        if self.cached != f {
+            let d = self.disk()?;
+            let mut mirror = [0;SECTOR];
+            d.read(RESERVED+f, &mut self.cache)?;
+            d.read(RESERVED+FAT+f, &mut mirror)?;
+            if !same(&self.cache, &mirror) { return Err(Invalid); }
+            self.cached = f;
+        }
+        Ok(&mut self.cache)
+    }
+    fn fat(&mut self, c: u32) -> Result<u32> {
+        cluster_lba(c)?;
+        Ok(le32(self.fat_sector(c / 128)?, (c % 128) as usize * 4) & EOC)
+    }
+    fn set_fat(&mut self, c: u32, value: u32) -> Result<()> {
+        cluster_lba(c)?;
+        let d = self.disk()?;
+        let f = c / 128;
+        let off = (c % 128) as usize * 4;
+        let b = self.fat_sector(f)?;
+        let prev = le32(b, off);
+        set(b, off, &((prev & !EOC) | value).to_le_bytes());
+        d.write(RESERVED+f, b)?;
+        d.write(RESERVED+FAT+f, b)?;
+        Ok(())
+    }
+    fn clusters(&mut self, e: Entry) -> Result<[u32;2]> {
+        if !e.is_dir && e.size == 0 {
+            return if e.cluster == 0 { Ok([0,0]) } else { Err(Invalid) };
+        }
+        let next = self.fat(e.cluster)?;
+        if e.size <= SECTOR {
+            if next < EOC_MIN { return Err(Invalid); }
+            Ok([e.cluster, 0])
+        } else {
+            if e.cluster == next || self.fat(next)? < EOC_MIN { return Err(Invalid); }
+            Ok([e.cluster, next])
+        }
+    }
+    fn scan(&self, dir: u32, name: &Name) -> Result<Scan> {
+        let mut b = [0;SECTOR];
+        self.contents(dir,&mut b)?;
+        let mut found = None;
+        for entry in slots_in(dir, &b) {
+            let slot = entry?;
+            if same(&slot.entry.name, name) { found = Some(slot); }
+        }
+        let vacant = b.chunks_exact(32).position(|e| matches!(get(e, 0), 0 | 0xe5));
+        Ok(Scan {found, vacant})
+    }
+    fn parent(&self, dir: u32) -> Result<u32> {
+        if dir == ROOT { return Ok(ROOT); }
+        let mut b = [0;SECTOR];
+        self.contents(dir, &mut b)?;
+        let slot = Entry::decode(b.get(32..64).ok_or(Invalid)?)?;
+        if !slot.is_dir || !same(&slot.name,&DOTDOT) { return Err(Invalid); }
+        let p = if slot.cluster == 0 { ROOT } else { slot.cluster };
+        cluster_lba(p)?;
+        Ok(p)
+    }
+    #[inline(never)]
+    fn validate(&mut self) -> Result<()> {
+        // Full reachable tree validation, bounded independently of disk data.
+        // Reject duplicate names, cycles and cross-linked clusters before any
+        // Shell write. Orphan clusters are left alone for offline fsck.
+        self.check_dirs[0] = (ROOT,ROOT,0);
+        self.check_seen[0] = ROOT;
+        let (mut used,mut head,mut tail) = (1,0,1);
+        if self.fat(ROOT)? < EOC_MIN { return Err(Invalid); }
+        while head < tail {
+            let &(dir,parent,depth) = self.check_dirs.get(head).ok_or(Limit)?;
+            head += 1;
+            let mut b = [0;SECTOR];
+            self.contents(dir, &mut b)?;
+            if dir != ROOT {
+                let dot = Entry::decode(b.get(..32).ok_or(Invalid)?)?;
+                if !dot.is_dir || !same(&dot.name, &DOT) || dot.cluster != dir || self.parent(dir)? != parent {
+                    return Err(Invalid);
+                }
+            }
+            let mut names = [[0;11]; SLOTS];
+            let mut name_count = 0;
+            for item in slots_in(dir,&b) {
+                let item = item?;
+                let e = item.entry;
+                if same(&e.name,&DOT) || same(&e.name,&DOTDOT) {
+                    if dir == ROOT || item.index > 1 { return Err(Invalid); }
+                    continue;
+                }
+                if dir != ROOT && item.index < 2 || names.iter().take(name_count).any(|n| same(n,&e.name)) {
+                    return Err(Invalid);
+                }
+                *names.get_mut(name_count).ok_or(Limit)? = e.name;
+                name_count += 1;
+                for c in self.clusters(e)?.into_iter().filter(|&c| c != 0) {
+                    if self.check_seen.iter().take(used).any(|&id| id == c) { return Err(Invalid); }
+                    *self.check_seen.get_mut(used).ok_or(Limit)? = c;
+                    used += 1;
+                }
+                if e.is_dir {
+                    if depth >= DEPTH_MAX { return Err(Limit); }
+                    *self.check_dirs.get_mut(tail).ok_or(Limit)? = (e.cluster, dir, depth+1);
+                    tail += 1;
+                }
+            }
+        }
+        self.used = used;
+        Ok(())
+    }
+    fn find_free(&mut self, take: usize) -> Result<[u32;2]> {
+        let mut chain = [0u32;2];
+        let mut used = 0;
+        for c in ROOT+1..ROOT+CLUSTERS {
+            if used == take { break; }
+            if self.fat(c)? == 0 {
+                *chain.get_mut(used).ok_or(Limit)? = c;
+                used += 1;
+            }
+        }
+        if used == take { Ok(chain) } else { Err(Full) }
+    }
+    #[inline(never)]
+    fn set_slot(&self, dir: u32, index: usize, bytes: &Dentry) -> Result<()> {
+        if index >= SLOTS { return Err(Invalid); }
+        let mut b = [0;SECTOR];
+        self.contents(dir,&mut b)?;
+        let off = index * 32;
+        if get(&b, off) == 0 && index+1 < SLOTS { set(&mut b, off+32, &[0]); }
+        set(&mut b, off, bytes);
+        self.disk()?.write(cluster_lba(dir)?, &b)?;
+        self.disk()?.flush()
+    }
+    fn free_chain(&mut self, chain: [u32;2]) -> Result<()> {
+        for c in chain.into_iter().filter(|&c| c != 0) {
+            self.set_fat(c, 0)?;
+            self.used -= 1;
+        }
+        self.disk()?.flush()
+    }
+    #[inline(never)]
+    fn read_file(&mut self, entry: Entry, t: &mut Text) -> Result<()> {
+        if entry.is_dir { return Err(IsDir); }
+        for (i,c) in self.clusters(entry)?.into_iter().enumerate().filter(|(_,c)|*c != 0) {
+            let mut b = [0;SECTOR];
+            self.contents(c, &mut b)?;
+            set(&mut t.data, i*SECTOR, &b);
+        }
+        t.len = entry.size;
+        Ok(())
+    }
+    #[inline(never)]
+    fn replace(&mut self, parent: u32, name: Name, text: &Text, old: Option<Slot>, dir: bool) -> Result<()> {
+        let index = if let Some(slot) = old {
+            if slot.entry.is_dir || dir { return Err(IsDir); }
+            slot.index
+        } else {
+            self.scan(parent,&name)?.vacant.ok_or(Full)?
+        };
+        let old_chain = if let Some(s) = old { self.clusters(s.entry)? } else { [0;2] };
+        let take = if dir {1} else {text.len.div_ceil(SECTOR)};
+        if self.used + take - old_chain.into_iter().filter(|&c| c != 0).count() > OWNED_MAX { return Err(Limit); }
+        let [first, second] = self.find_free(take)?;
+        let d = self.disk()?;
+        if first != 0 {
+            let mut b = [0;SECTOR];
+            if dir {
+                if self.depth(parent)? >= DEPTH_MAX { return Err(Limit); }
+                let dot = Entry {name:DOT, cluster:first,size:0,is_dir:true}.encode();
+                let up = Entry {name:DOTDOT, cluster:if parent == ROOT {0} else {parent},size:0,is_dir:true}.encode();
+                set(&mut b,0,&dot); set(&mut b,32,&up);
+            } else {
+                set(&mut b,0,text.bytes().get(..SECTOR).unwrap_or(text.bytes()));
+            }
+            d.write(cluster_lba(first)?,&b)?;
+            if second != 0 {
+                b.fill(0);
+                set(&mut b,0,text.bytes().get(SECTOR..).ok_or(Invalid)?);
+                d.write(cluster_lba(second)?,&b)?;
+                self.set_fat(second,EOC)?;
+                self.used += 1;
+            }
+            self.set_fat(first, if second == 0 {EOC} else {second})?;
+            self.used += 1;
+            d.flush()?;
+        }
+        let e = Entry {name,is_dir:dir,cluster:first,size:text.len};
+        self.set_slot(parent, index, &e.encode())?;
+        self.free_chain(old_chain)
+    }
+    fn unlink(&mut self, slot: Slot) -> Result<()> {
+        let chain = self.clusters(slot.entry)?;
+        let mut deleted = [0;32];
+        set(&mut deleted, 0, &[0xe5]);
+        self.set_slot(slot.parent,slot.index,&deleted)?;
+        self.free_chain(chain)
+    }
+    fn place(&self, cwd: u32, path: &[u8], dir_ok: bool) -> Result<Place> {
+        if path.is_empty() { return Err(Input); }
+        let mut dir = if path.first() == Some(&b'/') { ROOT } else { cwd };
+        let mut parts = path.split(|&b| b == b'/').filter(|p| !p.is_empty()).peekable();
+        while let Some(part) = parts.next() {
+            if part == b"." { continue; }
+            if part == b".." { dir = self.parent(dir)?; continue; }
+            let n = short(part)?;
+            let found = self.scan(dir,&n)?.found;
+            if parts.peek().is_none() {
+                if path.last() == Some(&b'/') {
+                    match found {
+                        Some(s) if !s.entry.is_dir => return Err(NotDir),
+                        None if !dir_ok => return Err(NoEntry),
+                        _ => {}
+                    }
+                }
+                return Ok(Place { parent: dir, name: Some(n), slot: found });
+            }
+            dir = found.ok_or(NoEntry)?.entry.directory()?;
+        }
+        Ok(Place {parent:dir, name:None, slot:None})
+    }
+    fn depth(&self, mut dir: u32) -> Result<usize> {
+        for depth in 0..=DEPTH_MAX {
+            if dir == ROOT { return Ok(depth); }
+            dir = self.parent(dir)?;
+        }
+        Err(Invalid)
+    }
+    fn pwd(&self, mut dir: u32, out: &Output) -> Result<()> {
+        let depth = self.depth(dir)?;
+        let mut names = [[0;11];DEPTH_MAX];
+        for n in names.iter_mut().take(depth) {
+            let p = self.parent(dir)?;
+            let mut b = [0;SECTOR];
+            self.contents(p, &mut b)?;
+            let mut found = false;
+            for item in slots_in(p, &b) {
+                let e = item?.entry;
+                if e.is_dir && e.cluster == dir && !same(&e.name,&DOT) && !same(&e.name,&DOTDOT) {
+                    *n = e.name;
+                    found = true;
+                    break;
+                }
+            }
+            if !found { return Err(Invalid); }
+            dir = p;
+        }
+        out.write(b"/");
+        for (i,n) in names.iter().take(depth).rev().enumerate() {
+            if i != 0 { out.write(b"/"); }
+            out.name(n);
+        }
+        out.write(b"\n");
+        Ok(())
+    }
+    fn list(&self, p: Place, out: &Output) -> Result<()> {
+        let dir = match p.slot {
+            Some(s) if !s.entry.is_dir => { out.name(&s.entry.name); out.write(b"\n"); return Ok(()); }
+            _ => p.directory()?,
+        };
+        let mut b = [0;SECTOR];
+        self.contents(dir, &mut b)?;
+        let mut count = 0;
+        for item in slots_in(dir, &b) {
+            let e = item?.entry;
+            if same(&e.name,&DOT) || same(&e.name,&DOTDOT) { continue; }
+            out.name(&e.name);
+            out.write(if e.is_dir {b"/\n"} else {b"\n"});
+            count += 1;
+        }
+        if count == 0 { out.tr("(empty)\n","（空）\n","（空）\n"); }
+        Ok(())
+    }
+    fn busy(&self, dir:u32, name:&Name) -> bool {
+        self.sessions.iter().filter_map(|s| s.draft)
+            .any(|d| d.parent == dir && same(&d.name,name))
+    }
+    #[inline(never)]
+    fn edit(&mut self, i:usize, mut draft: Draft, line:&[u8], out:&Output) -> Result<()> {
+        match line {
+            b":q" => {
+                self.sessions.get_mut(i).ok_or(Input)?.draft = None;
+                out.tr("Edit cancelled.\n","已取消编辑。\n","已取消編輯。\n");
+                return Ok(());
+            }
+            b":wq" => {
+                self.replace(draft.parent,draft.name,&draft.text,draft.old,false)?;
+                self.sessions.get_mut(i).ok_or(Input)?.draft = None;
+                out.tr("Saved to FAT32 DATA.\n","已保存到 FAT32 DATA。\n","已儲存到 FAT32 DATA。\n");
+                return Ok(());
+            }
+            b":p" => out.text(draft.text.bytes()),
+            b":clear" => draft.text.len=0,
+            b":d" => {
+                draft.text.len=draft.text.bytes().iter().rev().skip(1)
+                    .position(|&b|b==b'\n').map_or(0,|n|draft.text.len-n-1);
+            }
+            _ => {
+                let text=match line {[b':',rest @ ..] if rest.first()==Some(&b':')=>rest,_=>line};
+                draft.text.line(text)?;
+            }
+        }
+        self.sessions.get_mut(i).ok_or(Input)?.draft=Some(draft);
+        Ok(())
+    }
+    #[inline(never)]
+    fn begin_edit(&mut self, i:usize, p:Place, name:Name, out:&Output) -> Result<()> {
+        let mut text=Text::EMPTY;
+        if let Some(old)=p.slot { self.read_file(old.entry,&mut text)?; }
+        if !text.bytes().iter().all(|&c| c==b'\n' || (b' '..=b'~').contains(&c)) { return Err(Input); }
+        out.text(text.bytes());
+        self.sessions.get_mut(i).ok_or(Input)?.draft=Some(Draft{parent:p.parent,name,old:p.slot,text});
+        out.tr("Append lines | :p print  :d drop last  :clear erase  :wq save  :q cancel\n",
+               "追加行 | :p 查看  :d 删除末行  :clear 清空  :wq 保存  :q 取消\n",
+               "追加行 | :p 查看  :d 刪除末行  :clear 清空  :wq 儲存  :q 取消\n");
+        Ok(())
+    }
+    #[inline(never)]
+    fn dispatch(&mut self, i:usize, line:&[u8], out:&Output) -> Result<bool> {
+        if let Some(draft)=self.sessions.get(i).ok_or(Input)?.draft {
+            self.disk()?;
+            self.edit(i,draft,line,out)?;
+            return Ok(true);
+        }
+        self.command(i,line,out)
+    }
+    #[inline(never)]
+    fn command(&mut self, i:usize, line:&[u8], out:&Output) -> Result<bool> {
+        let cwd=self.sessions.get(i).ok_or(Input)?.cwd;
+        let (cmd,args)=word(line);
+        let (path,tail)=word(args);
+        match cmd {
+            b"ls" | b"cd" | b"mkdir" | b"touch" | b"rm" | b"cat" | b"edit" |
+            b"pwd" | b"df" => if !tail.is_empty() { return Err(Input); },
+            b"cp" | b"mv" => if tail.is_empty() || !word(tail).1.is_empty() { return Err(Input); },
+            b"write" => if tail.is_empty() { return Err(Input); },
+            _ => return Ok(false),
+        }
+        self.disk()?;
+        if cmd == b"pwd" || cmd == b"df" {
+            if !path.is_empty() { return Err(Input); }
+            if cmd == b"pwd" { self.pwd(cwd,out)?; }
+            else {
+                // Only a subset is writable in stage 2. Show actual reachable
+                // usage and our explicit limits, not pretend all FAT space
+                // or external/orphaned allocations are usable here.
+                out.write(b"FAT32 DATA /  ");
+                out.number(self.used);
+                out.tr(" reachable clusters (256 max), 1024 bytes/file\n",
+                    " 个已用簇（最多 256），每文件 1024 字节\n",
+                    " 個已用叢集（最多 256），每檔案 1024 位元組\n");
+            }
+            return Ok(true);
+        }
+        let path = match (cmd,path) {
+            (b"cd",b"")=>b"/".as_slice(),
+            (b"ls",b"")=>b".".as_slice(),
+            _=>path,
+        };
+        let p=self.place(cwd,path,cmd==b"mkdir")?;
+        match cmd {
+            b"ls"=>self.list(p,out)?,
+            b"cd"=>{ self.sessions.get_mut(i).ok_or(Input)?.cwd=p.directory()?; },
+            b"cat"=>{
+                let mut text=Text::EMPTY;
+                self.read_file(p.slot.ok_or(if p.name.is_some(){NoEntry}else{IsDir})?.entry,&mut text)?;
+                out.text(text.bytes());
+            }
+            _=>{
+                let name=p.name.ok_or(Input)?;
+                if self.busy(p.parent,&name) { return Err(Busy); }
+                match cmd {
+                    b"cp" | b"mv"=>{
+                        let from=p.slot.ok_or(NoEntry)?;
+                        let to=self.place(cwd,tail,false)?;
+                        let (parent,name)=match to.slot {
+                            Some(slot) if !slot.entry.is_dir => return Err(Exists),
+                            _ if to.name.is_none() || to.slot.is_some() => (to.directory()?,name),
+                            None => (to.parent,to.name.ok_or(Input)?),
+                            _ => return Err(Input),
+                        };
+                        if self.busy(parent,&name) { return Err(Busy); }
+                        if self.scan(parent,&name)?.found.is_some() { return Err(Exists); }
+                        if cmd == b"mv" && parent==from.parent {
+                            let e=Entry {name,..from.entry};
+                            self.set_slot(parent,from.index,&e.encode())?;
+                        } else {
+                            if from.entry.is_dir { return Err(IsDir); }
+                            let mut text=Text::EMPTY;
+                            self.read_file(from.entry,&mut text)?;
+                            self.replace(parent,name,&text,None,false)?;
+                            if cmd==b"mv" { self.unlink(from)?; }
+                        }
+                    }
+                    b"rm"=>{
+                        let slot=p.slot.ok_or(NoEntry)?;
+                        if slot.entry.is_dir {
+                            let dir=slot.entry.cluster;
+                            if self.sessions.iter().any(|q| q.cwd==dir || q.draft.is_some_and(|d|d.parent==dir)) {
+                                return Err(Busy);
+                            }
+                            let mut b=[0;SECTOR];
+                            self.contents(dir,&mut b)?;
+                            if slots_in(dir,&b).any(|s|s.map_or(true,|s|s.index>=2)) { return Err(NonEmpty); }
+                        }
+                        self.unlink(slot)?;
+                    }
+                    b"mkdir"=>{
+                        if p.slot.is_some() { return Err(Exists); }
+                        self.replace(p.parent,name,&Text::EMPTY,None,true)?;
+                    }
+                    b"touch"=>{
+                        if p.slot.is_some_and(|s|s.entry.is_dir) { return Err(IsDir); }
+                        if p.slot.is_none() { self.replace(p.parent,name,&Text::EMPTY,None,false)?; }
+                    }
+                    b"write"=>{
+                        let mut text=Text::EMPTY;
+                        text.line(tail)?;
+                        self.replace(p.parent,name,&text,p.slot,false)?;
+                    }
+                    b"edit"=>self.begin_edit(i,p,name,out)?,
+                    _=>return Err(Input),
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Entry {
+    fn directory(self) -> Result<u32> {
+        if !self.is_dir { return Err(NotDir); }
+        cluster_lba(self.cluster)?;
+        Ok(self.cluster)
+    }
+}
+#[derive(Clone, Copy)]
+struct Place {parent:u32,name:Option<Name>,slot:Option<Slot>}
+impl Place {
+    fn directory(self)->Result<u32> {
+        if self.name.is_none() { return Ok(self.parent); }
+        self.slot.ok_or(NoEntry)?.entry.directory()
+    }
+}
+
+struct Output {lang:u32,emit:Emit,ctx:*mut c_void}
+impl Output {
+    fn write(&self, b:&[u8]) { if !b.is_empty() {(self.emit)(self.ctx,b.as_ptr(),b.len());} }
+    fn tr(&self, en:&str,cn:&str,tw:&str) {
+        self.write(match self.lang {2=>cn,3=>tw,_=>en}.as_bytes());
+    }
+    fn text(&self, b:&[u8]) {
+        let mut count=0;
+        for &c in b {
+            self.write(&[if (b' '..=b'~').contains(&c) || c==b'\n' {c} else {b'?'}]);
+            count+=1;
+        }
+        if count>0 && b.last()!=Some(&b'\n') { self.write(b"\n"); }
+    }
+    fn number(&self, n:usize) {
+        if n>=10 {self.number(n/10);}
+        self.write(&[b'0'+(n%10) as u8]);
+    }
+    fn name(&self, name:&Name) {
+        for (i,part) in name.chunks(8).enumerate() {
+            if part.first()!=Some(&b' ') {
+                if i==1 { self.write(b"."); }
+                for &c in part.iter().take_while(|&&c|c!=b' ') { self.write(&[c]); }
+            }
+        }
+    }
+    fn error(&self, e:Error) {
+        match e {
+            Input=>self.tr("Invalid arguments or 8.3 path.\n","参数或 8.3 路径无效。\n","參數或 8.3 路徑無效。\n"),
+            NoEntry=>self.tr("Path not found.\n","找不到路径。\n","找不到路徑。\n"),
+            NotDir=>self.tr("Not a directory.\n","不是目录。\n","不是目錄。\n"),
+            IsDir=>self.tr("Expected a file (directories can only be renamed in place).\n","需要文件（目录只能原位重命名）。\n","需要檔案（目錄只能原地重新命名）。\n"),
+            Exists=>self.tr("Destination exists.\n","目标已存在。\n","目標已存在。\n"),
+            NonEmpty=>self.tr("Directory not empty.\n","目录非空。\n","目錄非空。\n"),
+            Busy=>self.tr("In use.\n","正在使用。\n","正在使用。\n"),
+            Full=>self.tr("FAT32 DATA directory or disk full.\n","FAT32 DATA 目录或磁盘已满。\n","FAT32 DATA 目錄或磁碟已滿。\n"),
+            Limit=>self.tr("FAT32 DATA size or depth limit reached.\n","达到 FAT32 DATA 大小或深度限制。\n","達到 FAT32 DATA 大小或深度限制。\n"),
+            Invalid|Io=>self.tr("FAT32 DATA damaged or I/O failed; offline.\n","FAT32 DATA 损坏或读写失败，已停用。\n","FAT32 DATA 損壞或讀寫失敗，已停用。\n"),
+            Unavailable=>self.tr("FAT32 DATA unavailable.\n","FAT32 DATA 不可用。\n","FAT32 DATA 無法使用。\n"),
+        }
+    }
+}
+
+struct Locked(UnsafeCell<State>);
+// SAFETY: all access goes through the non-reentrant lock in access().
+unsafe impl Sync for Locked {}
+static S: Locked=Locked(UnsafeCell::new(STATE));
+static HELD: AtomicBool = AtomicBool::new(false);
+fn access(f:impl FnOnce(&mut State)->bool)->bool {
+    if HELD.swap(true,Ordering::Acquire) {return false;}
+    let ok=f(unsafe{&mut *S.0.get()});
+    HELD.store(false,Ordering::Release);
+    ok
+}
+fn mount(s:&mut State,disk:Disk)->Result<()> {
+    let mut b=[0;SECTOR];
+    disk.read(0,&mut b)?;
+    if le16(&b,11)!=512 || get(&b,13)!=1 || le16(&b,14)!=32 || get(&b,16)!=2 ||
+        le16(&b,17)!=0 || le16(&b,19)!=0 || get(&b,21)!=0xf8 || le16(&b,22)!=0 ||
+        le32(&b,32)!=CAPACITY || le32(&b,36)!=FAT || le16(&b,40)!=0 ||
+        le16(&b,42)!=0 || le32(&b,44)!=ROOT || le16(&b,48)!=1 || le16(&b,50)!=6 ||
+        !same(b.get(67..71).unwrap_or_default(),b"MRDD") || le16(&b,510)!=0xaa55 {
+        return Err(Invalid);
+    }
+    // FSInfo cache starts unknown and is deliberately never written here.
+    // Refuse stale cached counts from an unsupported external writer.
+    for lba in [1,7] {
+        disk.read(lba,&mut b)?;
+        if le32(&b,0)!=0x41615252 || le32(&b,484)!=0x61417272 ||
+            le32(&b,488)!=u32::MAX || le32(&b,492)!=u32::MAX || le32(&b,508)!=0xaa550000 {
+            return Err(Invalid);
+        }
+    }
+    s.disk=Some(disk);
+    s.validate()
+}
+/// # Safety
+/// io is null or points to a readable, aligned ABI header and storage of
+/// the advertised size. Callback pointers remain valid for
+/// the volume's lifetime. Driver and callbacks must be serialized, must not
+/// reenter the Shell, and must synchronously transfer exactly 512 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_fat32_mount_v1(io:*const RawIo)->bool {
+    if io.is_null() || !io.is_aligned() {return false;}
+    let version=unsafe{core::ptr::addr_of!((*io).version).read()};
+    let size=unsafe{core::ptr::addr_of!((*io).size).read()};
+    if version!=1 || (size as usize)<core::mem::size_of::<RawIo>() {return false;}
+    let io=unsafe{&*io};
+    let (Some(device),Some(read),Some(write),Some(flush))=(io.device,io.read,io.write,io.flush) else {return false;};
+    access(|s|{
+        s.disk=None; s.cached=u32::MAX; s.offlined=false; s.used=0; s.sessions=[SESSION;TTYS];
+        let mut count=0;
+        if !device(&mut count) || count!=u64::from(CAPACITY) {return false;}
+        if mount(s,Disk{read,write,flush}).is_err() {
+            s.disk=None;
+            return false;
+        }
+        true
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn os_fat32_open_v1(tty:u32) {
+    access(|s|{ if let Some(q)=s.sessions.get_mut(tty as usize) {*q=SESSION;} true });
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn os_fat32_cancel_v1(tty:u32) {
+    access(|s|{ if let Some(q)=s.sessions.get_mut(tty as usize) {q.draft=None;} true });
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn os_fat32_editing_v1(tty:u32)->bool {
+    access(|s|s.sessions.get(tty as usize).is_some_and(|q|q.draft.is_some()))
+}
+/// # Safety
+/// Kernel client supplies validated readable length and synchronous callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_fat32_command_v1(tty:u32,line:*const u8,len:usize,lang:u32,emit:Option<Emit>,ctx:*mut c_void)->bool {
+    let Some(emit)=emit else {return false;};
+    if line.is_null() || len>=128 || tty as usize>=TTYS {return false;}
+    let line=unsafe{core::slice::from_raw_parts(line,len)};
+    if !line.iter().all(|c|(b' '..=b'~').contains(c)) {return false;}
+    let out=Output{lang,emit,ctx};
+    access(|s|match s.dispatch(tty as usize,line,&out) {
+        Ok(handled)=>handled,
+        Err(e)=>{
+            if matches!(e, Invalid|Io) {
+                s.offlined=true;
+                for q in &mut s.sessions {q.draft=None;}
+            }
+            out.error(e);true
+        }
+    })
+}
+
