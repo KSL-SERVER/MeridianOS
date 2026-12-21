@@ -14,6 +14,14 @@ org 0x8000
     %error Invalid BIOS disk layout or oversized staging buffer
 %endif
 
+%ifdef BOOT_CD
+    %define BLOCK_BYTES 2048
+    %define KERNEL_BLOCKS ((KERNEL_SECTORS + 3) / 4)
+%else
+    %define BLOCK_BYTES 512
+    %define KERNEL_BLOCKS KERNEL_SECTORS
+%endif
+
 %define IMAGE_END (KERNEL_IMAGE_BASE + KERNEL_IMAGE_SIZE)
 %define MAP_CAPACITY 128
 %define E820_SIZE 24
@@ -32,6 +40,9 @@ org 0x8000
     mov ds, ax
     mov es, ax
     mov [drive], dl
+%ifdef BOOT_CD
+    mov [packet + 8], ebx
+%endif
     cld
     sti
     call serial_init
@@ -100,10 +111,15 @@ read_kernel:
     jc .error
     cmp word [packet + 2], 1
     jne .error
-    add word [packet + 6], 512 / 16
+    add word [packet + 6], BLOCK_BYTES / 16
     inc dword [packet + 8]
+%ifdef BOOT_CD
+    dec word [kernel_blocks_left]
+    jnz read_kernel
+%else
     cmp dword [packet + 8], KERNEL_LBA + KERNEL_SECTORS
     jb read_kernel
+%endif
     ret
 .error:
     mov si, msg_disk
@@ -512,6 +528,9 @@ packet:
     dw 0, 0x1000
     dq KERNEL_LBA
 
+%ifdef BOOT_CD
+kernel_blocks_left: dw KERNEL_BLOCKS
+%endif
 drive: db 0
 image_usable: db 0
 map_calls: dw 513
@@ -521,7 +540,11 @@ selected: dw 0xffff
 best_area: dd 0
 map_count: dd 0
 
+%ifdef BOOT_CD
+msg_start:  db 'Meridian OS: BIOS stage 2 (El Torito CD)', 13, 10, 0
+%else
 msg_start:  db 'Meridian OS: BIOS stage 2', 13, 10, 0
+%endif
 msg_ready:  db 'BIOS: kernel read, E820 and VBE ready', 13, 10, 0
 msg_cpu:    db 'BIOS: x86-64 with PAE, MSRs and PAT required', 13, 10, 0
 msg_disk:   db 'BIOS: kernel read failed', 13, 10, 0

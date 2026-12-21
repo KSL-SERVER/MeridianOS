@@ -7,8 +7,21 @@ bits 16
 %endif
 org 0x7c00
 
+%ifdef BOOT_CD
+    %define STAGE2_BLOCKS 8
+%else
+    %define STAGE2_BLOCKS 32
+%endif
+
     cli
     jmp 0:start                 ; Both 07c0:0000 and 0000:7c00 are valid.
+%ifdef BOOT_CD
+    ; xorriso -boot-info-table writes bytes 8..63 (ISO block units).
+    times 8 - ($ - $$) db 0
+    dd 0                        ; Primary volume descriptor block
+    boot_image_lba: dd 0
+    times 64 - ($ - $$) db 0
+%endif
 
 start:
     xor ax, ax
@@ -20,6 +33,16 @@ start:
     mov [drive], dl
     sti
 
+%ifdef BOOT_CD
+    ; The no-emulation boot drive uses native 2048-byte ISO blocks.
+    mov eax, [boot_image_lba]
+    test eax, eax
+    jz error
+    add eax, 9                  ; Shim (1 block) + stage 2 (8 blocks).
+    jc error
+    sub eax, 8
+    mov [packet + 8], eax
+%else
     ; Require the extended disk access functions on the actual boot drive.
     mov bx, 0x55aa
     mov ah, 0x41
@@ -30,6 +53,7 @@ start:
     jne error
     test cx, 1
     jz error
+%endif
 
     mov dl, [drive]
     mov si, packet
@@ -37,9 +61,13 @@ start:
     stc
     int 0x13
     jc error
-    cmp word [packet + 2], 32
+    cmp word [packet + 2], STAGE2_BLOCKS
     jne error
     mov dl, [drive]
+%ifdef BOOT_CD
+    mov ebx, [packet + 8]
+    add ebx, STAGE2_BLOCKS      ; Stage 2 receives the first kernel ISO LBA.
+%endif
     jmp 0:0x8000
 
 error:
@@ -87,10 +115,14 @@ message: db 'Meridian OS: BIOS EDD/stage 2 read failed', 13, 10, 0
 align 4, db 0
 packet:
     db 16, 0
-    dw 32
+    dw STAGE2_BLOCKS
     dw 0, 0x0800               ; 0x8000..0xbfff, no 64 KiB boundary crossing
     dq 1
 
+; Keep all live code/data below 0x8000, where the stage 2 transfer starts.
 times 440 - ($ - $$) db 0
 times 70 db 0                   ; Signature/reserved and partition table space
 dw 0xaa55
+%ifdef BOOT_CD
+times 2048 - ($ - $$) db 0
+%endif

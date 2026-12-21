@@ -5,6 +5,7 @@ HOST_CXX ?= c++
 HOST_CC ?= cc
 LLD_LINK ?= lld-link
 NASM ?= nasm
+XORRISO ?= xorriso
 PYTHON ?= python3
 BUILD ?= build
 # Only consume the reviewed GitHub archive snapshot, never the moving main.
@@ -34,6 +35,9 @@ EFI := $(BUILD)/esp/EFI/BOOT/BOOTX64.EFI
 BIOS := $(BUILD)/meridian-bios.img
 BIOS_MBR := $(BUILD)/bios-mbr.bin
 BIOS_STAGE2 := $(BUILD)/bios-stage2.bin
+ISO := $(BUILD)/MeridianOS-x86_64.iso
+CD_BOOT := $(BUILD)/bios-cd-boot.bin
+CD_STAGE2 := $(BUILD)/bios-cd-stage2.bin
 BIOS_LAYOUT := $(BUILD)/bios-kernel.inc
 VIRTIO_TEST := $(BUILD)/virtio-test.img
 FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
@@ -55,10 +59,11 @@ HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
-.PHONY: all tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
+.PHONY: all iso tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
 uefi: $(EFI)
 bios: $(BIOS)
+iso: $(ISO)
 
 tools-dir:
 	@printf '%s\n' '$(TOOLS)'
@@ -131,6 +136,36 @@ $(BIOS_STAGE2): src/boot/bios/stage2.asm $(BIOS_LAYOUT)
 
 $(BIOS): $(TOOLS)/scripts/bios_image.py $(EFI) $(BIOS_MBR) $(BIOS_STAGE2)
 	$(PYTHON) -B $< image $(EFI) $(BIOS_MBR) $(BIOS_STAGE2) $@
+
+$(CD_BOOT): src/boot/bios/mbr.asm Makefile
+	@mkdir -p $(@D)
+	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror $< -o $@
+
+$(CD_STAGE2): src/boot/bios/stage2.asm $(BIOS_LAYOUT) Makefile
+	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(BUILD)/ $< -o $@
+
+# Optical image only: an El Torito CD is not a disk-emulation or hybrid USB image.
+$(ISO): $(EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
+	@set -eu; dir=$$(mktemp -d '$(@D)/iso.XXXXXX'); trap 'rm -rf "$$dir"' EXIT; \
+	  mkdir -p "$$dir/root/EFI/BOOT"; \
+	  cp '$(EFI)' "$$dir/root/EFI/BOOT/BOOTX64.EFI"; \
+	  cp '$(BIOS)' "$$dir/root/meridian-bios.img"; \
+	  cat '$(CD_BOOT)' '$(CD_STAGE2)' '$(EFI)' > "$$dir/root/bios-cd.img"; \
+	  truncate -s %2048 "$$dir/root/bios-cd.img"; \
+	  truncate -s 16M "$$dir/root/esp.img"; \
+	  mkfs.vfat -F 16 -s 1 "$$dir/root/esp.img"; \
+	  mmd -i "$$dir/root/esp.img" ::/EFI ::/EFI/BOOT; \
+	  mcopy -i "$$dir/root/esp.img" '$(EFI)' ::/EFI/BOOT/; \
+	  $(XORRISO) -as mkisofs -iso-level 3 -full-iso9660-filenames -volid MERIDIANOS \
+	    -b bios-cd.img -no-emul-boot -boot-load-size 4 -boot-info-table \
+	    -eltorito-alt-boot -e esp.img -no-emul-boot -boot-load-size 32768 \
+	    -o "$$dir/meridian.iso" "$$dir/root"; \
+	  $(XORRISO) -indev "$$dir/meridian.iso" -report_el_torito plain > "$$dir/catalog"; \
+	  cat "$$dir/catalog"; \
+	  awk '/^El Torito boot img :/ && $$6 == 1 && $$7 == "BIOS" && $$8 == "y" && $$9 == "none" && $$12 == 4 { b=1 } \
+	       /^El Torito boot img :/ && $$6 == 2 && $$7 == "UEFI" && $$8 == "y" && $$9 == "none" && $$12 == 32768 { e=1 } \
+	       END { exit !(b && e) }' "$$dir/catalog"; \
+	  mv "$$dir/meridian.iso" '$@'
 
 $(VIRTIO_TEST): $(TOOLS)/scripts/virtio_test_image.py Makefile
 	@mkdir -p $(@D)
