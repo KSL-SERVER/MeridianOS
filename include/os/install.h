@@ -15,11 +15,13 @@ enum os_install_disk_status_v1 {
 enum os_install_disk_type_v1 {
     OS_INSTALL_DISK_VIRTIO = 1,
     OS_INSTALL_DISK_VIRTIO_MODERN,
+    OS_INSTALL_DISK_AHCI,
 };
 struct os_install_disk_v1 {
     uint64_t sectors, identity;
     uint32_t ordinal, state;
     uint8_t bus, device, function, type;
+    uint8_t port; /* AHCI only; occupies existing v1 tail padding. */
 };
 
 struct os_install_io_v1;

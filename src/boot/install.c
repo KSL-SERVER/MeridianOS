@@ -95,10 +95,10 @@ static uint32_t crc32(const uint8_t *p, size_t n) {
     return ~value;
 }
 
-static uint32_t target_sectors(void) {
+static uint32_t target_sectors(const struct os_install_disk_v1 *disk) {
     const uint32_t blocks = !target ? 0 :
         target->size >= offsetof(struct os_install_io_v1, list) && target->sectors ? target->sectors() : OS_INSTALL_SECTORS;
-    return blocks == OS_INSTALL_SECTORS || blocks == OS_INSTALL_DATA_SECTORS ? blocks : 0;
+    return os_install_capacity_v1(disk ? disk->type : OS_INSTALL_DISK_VIRTIO, blocks) ? blocks : 0;
 }
 
 static void partition_record(uint8_t *mbr, bool uefi, uint32_t sectors) {
@@ -112,7 +112,7 @@ static void partition_record(uint8_t *mbr, bool uefi, uint32_t sectors) {
     part[5] = 0xfe; part[6] = 0xff; part[7] = 0xff;
     put32(part + 8, uefi ? 1 : PART);
     put32(part + 12, uefi ? sectors - 1 : PART_SIZE);
-    if (!uefi && sectors == OS_INSTALL_DATA_SECTORS) {
+    if (!uefi && sectors >= OS_INSTALL_DATA_SECTORS) {
         part += 16;
         part[1] = part[5] = 0xfe;
         part[2] = part[3] = part[6] = part[7] = 0xff;
@@ -145,7 +145,7 @@ static bool gpt(uint32_t sectors) {
     put32(entries + 40, PART + PART_SIZE - 1);
     const char name[] = "Meridian OS";
     for (unsigned i = 0; name[i]; ++i) entries[56 + 2 * i] = name[i];
-    if (sectors == OS_INSTALL_DATA_SECTORS) {
+    if (sectors >= OS_INSTALL_DATA_SECTORS) {
         uint8_t *data = entries + 128;
         copy(data, data_type, 16);
         copy(data + 16, guid, 16);
@@ -281,7 +281,7 @@ static bool payload_ready(void) {
 }
 
 bool os_install_available_v1(void) {
-    return payload_ready() && target->available() && target_sectors();
+    return payload_ready() && target->available() && target_sectors(NULL);
 }
 
 uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit) {
@@ -298,12 +298,12 @@ static bool run(const struct os_install_disk_v1 *selected, uint32_t sectors, boo
         running = false;
         return false;
     }
-    if (target_sectors() != sectors) goto failed;
+    if (target_sectors(selected) != sectors) goto failed;
     uint8_t mbr[SECTOR] = {0};
     partition_record(mbr, uefi, sectors);
     progress(context, 10);
     if (!format_volume(PART, uefi) ||
-        (sectors == OS_INSTALL_DATA_SECTORS && !format_data())) goto failed;
+        (sectors >= OS_INSTALL_DATA_SECTORS && !format_data())) goto failed;
     progress(context, 30);
     if (!populate(uefi)) goto failed;
     progress(context, 75);
@@ -325,13 +325,13 @@ failed:
 }
 
 bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
-    return progress && os_install_available_v1() && run(NULL, target_sectors(), uefi, 0, progress, context);
+    return progress && os_install_available_v1() && run(NULL, target_sectors(NULL), uefi, 0, progress, context);
 }
 
 static bool selected_ready(const struct os_install_disk_v1 *disk) {
     return payload_ready() && disk && target->size >= offsetof(struct os_install_io_v1, commit_localized) &&
            target->begin_selected && disk->state == OS_INSTALL_DISK_CANDIDATE &&
-           (disk->sectors == OS_INSTALL_SECTORS || disk->sectors == OS_INSTALL_DATA_SECTORS);
+           os_install_capacity_v1(disk->type, disk->sectors);
 }
 
 bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
@@ -344,6 +344,6 @@ bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uef
                                  void (*progress)(void *, unsigned), void *context) {
     if (!progress || !os_language_valid_v1(language) ||
         !(disk ? selected_ready(disk) : os_install_available_v1())) return false;
-    return run(disk, disk ? (uint32_t)disk->sectors : target_sectors(), uefi, language, progress, context);
+    return run(disk, disk ? (uint32_t)disk->sectors : target_sectors(NULL), uefi, language, progress, context);
 }
 #endif

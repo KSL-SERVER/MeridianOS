@@ -6,6 +6,18 @@
 #include <os/install.h>
 
 enum { OS_INSTALL_IO_ABI = 1, OS_INSTALL_SECTORS = 131072, OS_INSTALL_DATA_SECTORS = 262144, OS_INSTALL_SECTOR_BYTES = 512 };
+/* Leave the file modules' two 62 MiB FAT32 volumes unchanged. On a
+ * larger SATA disk, spare space stays unallocated. GPT backup metadata
+ * always belongs at the real end of the device. Limit scan time and keep
+ * all sector counts and absolute LBAs representable by this ABI. */
+enum { OS_INSTALL_AHCI_MAX_SECTORS = 64u * 1024u * 2048u };
+static inline bool os_install_capacity_v1(uint8_t type, uint64_t sectors) {
+    if (type == OS_INSTALL_DISK_AHCI)
+        return sectors >= OS_INSTALL_DATA_SECTORS && sectors <= OS_INSTALL_AHCI_MAX_SECTORS;
+    return type == OS_INSTALL_DISK_VIRTIO &&
+           (sectors == OS_INSTALL_SECTORS || sectors == OS_INSTALL_DATA_SECTORS);
+}
+
 /* Bounded transaction capability. The original marker-only prefix remains
  * usable by automated tests. Optional normal install validates the selected
  * device identity and scans the blank disk again before any write. Both
