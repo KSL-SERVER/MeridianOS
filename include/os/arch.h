@@ -1,11 +1,16 @@
 #ifndef OS_ARCH_H
 #define OS_ARCH_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #if !defined(__x86_64__)
 #error "No HAL implementation for this target"
 #endif
+/* BSP initialization only, after os_paging_init. Add one 32-bit PCI
+ * device page, never alias RAM, scanout or another mapping. */
+bool os_x86_map_mmio_page_v1(uint32_t physical);
+
 static inline uint8_t os_in8(uint16_t port) {
     uint8_t value;
     __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port) : "memory");

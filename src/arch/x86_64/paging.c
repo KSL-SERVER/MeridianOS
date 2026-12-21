@@ -1,3 +1,4 @@
+#include <os/arch.h>
 #include <os/boot.h>
 #include <os/memory.h>
 
@@ -54,6 +55,16 @@ static uint64_t read_msr(uint32_t id) {
     uint32_t low, high;
     __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(id));
     return low | ((uint64_t)high << 32);
+}
+
+bool os_x86_map_mmio_page_v1(uint32_t physical) {
+    if (physical < 0x100000 || physical % OS_PAGE_SIZE) return false;
+    uint64_t *root = (uint64_t *)(uintptr_t)os_page_root();
+    const uint64_t nx = (read_msr(0xc0000080) & (1u << 11)) ? UINT64_C(1) << 63 : 0;
+    if (!identity_map(root, physical, (uint64_t)physical + OS_PAGE_SIZE, UNCACHED | nx))
+        return false;
+    __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)physical) : "memory");
+    return true;
 }
 
 bool os_paging_init(const struct os_boot_info *boot) {
