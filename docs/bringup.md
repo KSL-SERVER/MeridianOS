@@ -96,7 +96,7 @@ qemu-system-x86_64 -machine q35 -m 256M -boot order=d \
   -device virtio-blk-pci,drive=vd0,disable-modern=off,disable-legacy=off,vectors=0
 ```
 
-输入 `install` 启动向导。按编号选择磁盘，清单显示容量、类型、PCI 地址及是否可选；再选 Legacy BIOS 或 UEFI。向导会重申目标与清空风险。先输入 `yes`，再按提示输入与所选盘一致的 `ERASE vdN`（例如 `ERASE vd0`）；也可按 Ctrl+C 取消。确认完成后显示写入进度。安装成功后先移除 ISO，再用所选固件从该盘启动（UEFI 提供匹配的 OVMF pflash 固件及变量文件）。
+输入 `install` 启动向导。向导沿用进入时的系统语言（包括已用 `lang` 切换但尚未保存的语言）。这项选择在本次向导中保持不变；安装成功后写入目标盘，首次从该盘独立启动即使用该语言。取消安装不改写目标语言。按编号选择磁盘，清单显示容量、类型、PCI 地址及是否可选；再选 Legacy BIOS 或 UEFI。向导会重申目标与清空风险。先输入 `yes`，再按提示输入与所选盘一致的 `ERASE vdN`（例如 `ERASE vd0`）；也可按 Ctrl+C 取消。确认完成后显示写入进度。安装成功后先移除 ISO，再用所选固件从该盘启动（UEFI 提供匹配的 OVMF pflash 固件及变量文件）。
 
 Legacy 使用活动 MBR 分区与 FAT32，UEFI 使用 GPT 与 FAT32 ESP；只安装所选方式的引导。128 MiB 目标另有 FAT32 DATA 卷，和引导区分隔；64 MiB 目标没有 DATA 卷，文件命令使用 RAMFS。旧的 `install vd0 legacy|uefi` 命令仅为单盘、有标记的回归夹具保留，不是正常安装步骤。Legacy 从分区内固定连续位置读 `KERNEL.BIN`，请勿整理碎片或移动它。
 QEMU 请保留 virtio 的现代和传统接口：固件可走现代接口，内核当前走传统接口。使用 QEMU 10.0.13 测试时，SeaBIOS 不接受设备上传统接口的 1024 项队列。
