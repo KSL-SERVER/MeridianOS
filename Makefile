@@ -10,14 +10,15 @@ PYTHON ?= python3
 BUILD ?= build
 SHELL_TOOLS ?= 1
 SHELL_RAMFS ?= 1
+SHELL_FAT32 ?= 1
 SHELL_LOCALE ?= 1
 INSTALLER ?= 1
-SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_LOCALE) $(INSTALLER)
-ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),4)
-$(error SHELL_TOOLS, SHELL_RAMFS, SHELL_LOCALE and INSTALLER must each be 0 or 1)
+SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_FAT32) $(SHELL_LOCALE) $(INSTALLER)
+ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),5)
+$(error SHELL_TOOLS, SHELL_RAMFS, SHELL_FAT32, SHELL_LOCALE and INSTALLER must each be 0 or 1)
 endif
 SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
-    -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER)
+    -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER)
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 # Only consume the reviewed GitHub archive snapshot, never the moving main.
 TOOLS_URL := https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive
@@ -68,6 +69,9 @@ endif
 ifeq ($(SHELL_LOCALE),0)
 SOURCES := $(filter-out src/kernel/locale.c,$(SOURCES))
 endif
+ifeq ($(SHELL_RAMFS)$(SHELL_FAT32),00)
+SOURCES := $(filter-out src/kernel/shell_files.c,$(SOURCES))
+endif
 ifeq ($(INSTALLER),0)
 SOURCES := $(filter-out src/boot/install.c,$(SOURCES))
 endif
@@ -81,6 +85,9 @@ RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
+endif
+ifeq ($(SHELL_FAT32),1)
+OBJECTS += $(BUILD)/obj/src/kernel/fat32.rs.obj
 endif
 HOST_RAMFS := $(BUILD)/host/ramfs.o
 HOST_TTY := $(BUILD)/host/tty_input.o
@@ -255,15 +262,15 @@ $(BUILD)/test-tty: $(TOOLS)/tests/tty.c src/kernel/tty.c include/os/tty.h $(HOST
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) -o $@
 
-$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c src/kernel/shell_glyphs.h $(wildcard include/os/*.h) $(HOST_PIXEL) $(HOST_TTY) Makefile
+$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c src/kernel/shell_glyphs.h $(wildcard include/os/*.h) $(HOST_PIXEL) $(HOST_TTY) Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
+	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_tools.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
+$(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) -o $@
 
-ifeq ($(SHELL_SELECTION),1 1 1 1)
+ifeq ($(SHELL_TOOLS)$(SHELL_RAMFS)$(SHELL_LOCALE)$(INSTALLER),1111)
 HOST_SHELL_TEST := $(BUILD)/test-shell
 endif
 check: $(BUILD)/test-surface $(BUILD)/test-boot-map $(BUILD)/test-tty $(BUILD)/test-console $(HOST_SHELL_TEST)

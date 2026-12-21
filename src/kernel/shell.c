@@ -1,7 +1,7 @@
 #include <os/install.h>
 #include <os/install_io.h>
 #include <os/locale.h>
-#include <os/ramfs.h>
+#include <os/shell_files.h>
 #include <os/shell.h>
 #include <os/shell_tools.h>
 
@@ -20,7 +20,7 @@ static void put(struct os_shell *s, const char *text) {
 
 static void msg(struct os_shell *s, const char *key) { put(s, os_tr_v1(key)); }
 
-#if OS_SHELL_RAMFS
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
 static void write_span(void *context, const char *bytes, size_t len) {
     struct os_shell *s = context;
     (void)os_chardev_write(&s->device, bytes, len);
@@ -47,8 +47,8 @@ static void tty_name(struct os_shell *s) {
 }
 
 static void prompt(struct os_shell *s) {
-#if OS_SHELL_RAMFS
-    if (os_ramfs_editing_v1(s->index)) { put(s, "edit> "); return; }
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (os_shell_files_editing_v1(s->index)) { put(s, "edit> "); return; }
 #endif
     tty_name(s); put(s, " OS> ");
 }
@@ -92,7 +92,7 @@ static bool install_command(struct os_shell *s, const char *line) {
     if (!*arg) {
 #ifndef OS_SHELL_HOST_TEST
         if (os_install_available_v1())
-            msg(s, "Available target: vd0 (64 MiB disposable virtio disk)\n");
+            msg(s, "Available target: vd0 (marked 64/128 MiB disposable virtio disk)\n");
         else
 #endif
             msg(s, "No eligible install target. Boot the live ISO and attach a marked disposable disk.\n");
@@ -118,9 +118,9 @@ static bool install_command(struct os_shell *s, const char *line) {
 #endif
 
 static void command(struct os_shell *s, const char *line, size_t len, struct os_termios attrs) {
-#if OS_SHELL_RAMFS
-    if (os_ramfs_editing_v1(s->index)) {
-        (void)os_ramfs_command_v1(s->index, line, len, os_locale_id_v1(), write_span, s);
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (os_shell_files_editing_v1(s->index)) {
+        (void)os_shell_files_command_v1(s->index, line, len, os_locale_id_v1(), write_span, s);
         return;
     }
 #else
@@ -137,8 +137,8 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 #if OS_SHELL_INSTALLER
     if (install_command(s, line)) return;
 #endif
-#if OS_SHELL_RAMFS
-    if (os_ramfs_command_v1(s->index, line, len, os_locale_id_v1(), write_span, s)) return;
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (os_shell_files_command_v1(s->index, line, len, os_locale_id_v1(), write_span, s)) return;
 #endif
 #if OS_SHELL_LOCALE
     const char *lang_arg = argument(line, "lang");
@@ -154,8 +154,9 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
         msg(s, "Resources: ps free mem pci ticks threads sched disk\n");
         msg(s, "Power: reboot shutdown fault\n");
 #endif
-#if OS_SHELL_RAMFS
-        msg(s, "Files: ls cd pwd cat write mkdir rm cp mv touch edit df\n");
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+        if (os_shell_files_ready_v1())
+            msg(s, "Files: ls cd pwd cat write mkdir rm cp mv touch edit df\n");
 #endif
 #if OS_SHELL_LOCALE
         msg(s, "Language: lang [en|zh-CN|zh-TW]\n");
@@ -190,6 +191,9 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 
 void os_shell_modules_init_v1(void) {
     os_locale_init_v1();
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    (void)os_shell_files_init_v1();
+#endif
 #if OS_SHELL_INSTALLER && !defined(OS_SHELL_HOST_TEST)
     (void)os_install_bind_v1(os_target_interface_v1());
 #endif
@@ -203,11 +207,16 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
     s->history_head = s->history_count = 0;
 #endif
     s->install_mode = 0;
-#if OS_SHELL_RAMFS
-    os_ramfs_open_v1(index);
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    os_shell_files_open_v1(index);
 #endif
     put(s, "Meridian OS | "); tty_name(s);
     msg(s, "\nSwitch: Alt+F1/F2 or serial Ctrl+] then 1/2.\nType help for commands.\n");
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (os_shell_files_ready_v1())
+        msg(s, os_shell_files_persistent_v1() ? "Files: FAT32 DATA (persistent).\n" :
+                                              "Files: RAMFS (lost on reboot).\n");
+#endif
     prompt(s);
     return true;
 }
@@ -233,8 +242,8 @@ bool os_shell_poll(struct os_shell *s) {
                 s->install_mode = 0;
                 msg(s, "Installation cancelled.\n");
             } else {
-#if OS_SHELL_RAMFS
-                os_ramfs_cancel_v1(s->index);
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+                os_shell_files_cancel_v1(s->index);
 #endif
                 msg(s, "Interrupted\n");
             }
