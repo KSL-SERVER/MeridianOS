@@ -203,7 +203,9 @@ static void execute(struct os_shell *s) {
     uint32_t part = m->operation == CREATE ? 0 : v->parts[m->part].number;
     bool ok = false;
     const char *error = "Operation failed. Check the disk and partition before retrying.\n";
-    msg(s, "Working...\n");
+    if (m->operation == CREATE && v->table == OS_DISK_TABLE_EMPTY)
+        msg(s, "Checking for a blank disk. Larger disks take longer.\n");
+    else msg(s, "Working...\n");
     switch (m->operation) {
     case CREATE:
         ok = can_create(v) && os_disk_create_v1(v);
