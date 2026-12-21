@@ -289,8 +289,12 @@ static bool test_disk(void) {
 bool os_virtio_blk_test(const char **error) {
     // Any failure quarantines the device until reboot. Keep the original
     // diagnosis available to a later caller without reissuing I/O.
-    const bool ok = io && kind == DEMO && test_disk();
-    if (error) *error = ok ? NULL : (failure ? failure : "test disk unavailable");
+    if (kind != DEMO) {
+        if (error) *error = NULL; // No accepted diagnostic disk: not an I/O failure.
+        return false;
+    }
+    const bool ok = io && test_disk();
+    if (error) *error = ok ? NULL : (failure ? failure : "device not ready");
     return ok;
 }
 

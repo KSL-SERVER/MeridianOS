@@ -5,6 +5,7 @@
 #include <os/pci.h>
 #include <os/platform.h>
 #include <os/scheduler.h>
+#include <os/shell_files.h>
 #include <os/shell_tools.h>
 #include <os/virtio_blk.h>
 
@@ -139,8 +140,17 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         const char *error;
         if (os_virtio_blk_test(&error)) {
             put(s, "VIRTIO-BLK: PASS lba=2 bytes=512 write/read/compare/restore\n");
-        } else {
+        } else if (error) {
             put(s, "VIRTIO-BLK: FAIL "); put(s, error); put(s, "\n");
+        } else {
+            msg(s, "No disk available for this check. No data was written.\n");
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+            if (os_shell_files_ready_v1()) {
+                msg(s, os_shell_files_persistent_v1() ? "Files: FAT32 DATA (persistent).\n"
+                                                       : "Files: RAMFS (lost on reboot).\n");
+            } else
+#endif
+                msg(s, "Files: unavailable.\n");
         }
     } else if (equal(line, "fault")) {
         os_test_exception();
