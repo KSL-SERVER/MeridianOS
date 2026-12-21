@@ -121,7 +121,8 @@ jobs:
         run: |
           set -euo pipefail
           : "${CNB_GIT_TOKEN:?Missing GIT_PASSWORD secret}"
-          git fetch --no-tags origin "refs/tags/$VERSION:refs/tags/$VERSION"
+          # tag 触发时 tag 已存在；手动触发时 GitHub Release 可能尚未建 tag，直接用当前提交。
+          git fetch --no-tags origin "refs/tags/$VERSION:refs/tags/$VERSION" || git tag "$VERSION" "$GITHUB_SHA"
           ASKPASS="$RUNNER_TEMP/cnb-askpass.sh"
           trap 'rm -f "$ASKPASS"' EXIT
           cat > "$ASKPASS" <<'SH'
