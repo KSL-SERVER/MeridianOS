@@ -500,14 +500,16 @@ static unsigned language_record(const uint8_t *block) {
     return block[16];
 }
 
-static bool same_device(void) {
+static bool recheck_device(bool *changed) {
+    *changed = false;
     if (!operational() || !unit->supports_flush || !data_capacity()) return false;
 #if OS_AHCI
     if (unit->type == OS_INSTALL_DISK_AHCI)
-        return os_ahci_same_v1(unit->sata_index) || fail("disk identity changed");
+        return os_ahci_recheck_v1(unit->sata_index, changed) ||
+               fail(*changed ? "disk identity changed" : "disk identity read failed");
 #endif
     const uint32_t id = unit->pci.vendor_id | (uint32_t)unit->pci.device_id << 16;
-    return os_pci_read32(&unit->pci, 0) == id &&
+    const bool same = os_pci_read32(&unit->pci, 0) == id &&
            os_pci_read32(&unit->pci, 0x10) == unit->bar &&
            os_pci_read32(&unit->pci, 0x2c) == unit->subsystem &&
            os_pci_read32(&unit->pci, 8) == unit->revision &&
@@ -516,6 +518,13 @@ static bool same_device(void) {
            os_in32(unit->io + HOST_FEATURES) == unit->features &&
            os_in32(unit->io + CAPACITY) == unit->capacity &&
            !os_in32(unit->io + CAPACITY + 4);
+    *changed = !same;
+    return same;
+}
+
+static bool same_device(void) {
+    bool changed;
+    return recheck_device(&changed);
 }
 
 static bool blank_target(bool marked) {

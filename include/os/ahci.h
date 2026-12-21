@@ -20,6 +20,8 @@ struct os_ahci_disk_v1 {
  * denotes overflow: the caller must not offer a partial target inventory. */
 unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit);
 bool os_ahci_same_v1(unsigned index);
+/* A failed IDENTIFY is an I/O error, not evidence of changed media. */
+bool os_ahci_recheck_v1(unsigned index, bool *changed);
 bool os_ahci_read_v1(unsigned index, uint64_t lba, unsigned blocks, void *data); /* 1..64 */
 bool os_ahci_write_v1(unsigned index, uint64_t lba, const void *data); /* one sector */
 bool os_ahci_flush_v1(unsigned index);

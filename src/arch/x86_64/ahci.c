@@ -171,7 +171,7 @@ static uint16_t word(const uint8_t *id, unsigned i) {
     return id[2*i] | ((uint16_t)id[2*i + 1] << 8);
 }
 
-static bool identify(struct port *d, bool verify) {
+static bool identify(struct port *d, bool *changed) {
     if (!issue(d, IDENTIFY, 0, 1)) return false;
     const uint8_t *id = (const uint8_t *)d->data;
     const uint16_t caps = word(id, 83), logical = word(id, 106);
@@ -193,13 +193,15 @@ static bool identify(struct port *d, bool verify) {
         model[i] = (c >= 32 && c <= 126) ? c : ' ';
     }
     for (unsigned end = 40; end && model[end - 1] == ' '; --end) model[end - 1] = 0;
-    if (verify) {
+    if (changed) {
+        *changed = true;
         if (d->disk.sectors != sectors || d->ext != ext || d->flush != flush)
             return fail(d, "disk parameters changed");
         for (unsigned i = 0; i < sizeof model; ++i)
             if (model[i] != d->disk.model[i]) return fail(d, "model changed");
         for (unsigned i = 0; i < sizeof d->serial; ++i)
             if (d->serial[i] != id[20 + i]) return fail(d, "serial changed");
+        *changed = false;
     } else {
         d->disk.sectors = sectors;
         d->disk.supports_flush = flush != 0;
@@ -235,7 +237,7 @@ static void probe_port(const struct os_pci_function *f, uint32_t abar,
         return;
     }
     p[CMD] |= ST;
-    if (!identify(d, false)) return;
+    if (!identify(d, NULL)) return;
     os_log("AHCI: SATA port="); os_log_uint(number); os_log(" model=");
     os_log(d->disk.model); os_log(" sectors="); os_log_uint(d->disk.sectors);
     os_log(d->disk.supports_flush ? " flush\n" : " no flush\n");
@@ -305,9 +307,16 @@ void os_ahci_quarantine_v1(unsigned index) {
     if (d) (void)fail(d, "disabled by block layer");
 }
 
-bool os_ahci_same_v1(unsigned index) {
+bool os_ahci_recheck_v1(unsigned index, bool *changed) {
     struct port *d = get(index);
-    return d && same_controller(d) && identify(d, true);
+    if (!changed) return false;
+    *changed = d && !same_controller(d);
+    return d && !*changed && identify(d, changed);
+}
+
+bool os_ahci_same_v1(unsigned index) {
+    bool changed;
+    return os_ahci_recheck_v1(index, &changed);
 }
 
 static bool read_blocks(struct port *d, uint64_t lba, unsigned count) {
