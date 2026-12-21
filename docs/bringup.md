@@ -57,13 +57,15 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
 ### 模块裁剪
 
-默认包含五个可选模块。构建开关 `SHELL_TOOLS`、`SHELL_RAMFS`、`SHELL_FAT32`、`SHELL_LOCALE`、`INSTALLER` 各自可设为 `0`；不支持运行时装卸。切分由构建与版本化接口实施，未启用的模块不注册命令，TTY 仍可启动，`help` 只列实际可用功能。
+默认包含五个可选模块。构建开关 `SHELL_TOOLS`、`SHELL_RAMFS`、`SHELL_FAT32`、`SHELL_LOCALE`、`INSTALLER` 各自可设为 `0`；不支持运行时装载二进制或解除代码映射。切分由构建选项和版本化静态注册表实施，未启用的模块不注册命令，TTY 仍可启动，`help` 只列实际可用功能。
 
 ```sh
 make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 INSTALLER=0 all iso
 ```
 
 `SHELL_TOOLS` 调用 TTY 和平台服务，`SHELL_RAMFS` 依赖 TTY 写出与所选语言 ID（无语言包时为英文），`SHELL_FAT32` 绑定受限的 `os_data_io_v1` 并要求合格 DATA 卷，语言模块可选用合格 virtio 设置盘，安装模块绑定 `os_install_io_v1` 且仅 Live 映像携带安装数据。无匹配块设备时，语言切换只在本次有效，安装拒绝执行；不会退回无约束磁盘写入。
+
+注册表按依赖顺序初始化内置能力；检查版本与表大小、重复项、缺失或循环依赖和有界资源。初始失败清理自身以及本次新启动的依赖，可选能力故障只记录后降级；必需 TTY 失败则回滚并安全停机。只有没有活动引用/依赖方且未受保护的模块才能在内核内停止、重新启动；停止不卸载代码。FAT32 或 RAMFS 挂载后由 Shell 持有服务引用，I/O 失败不会切换卷。模块自测及失败注入脚本在存档仓，不进入主仓。
 
 ### 安装到隔离的 QEMU 磁盘
 
@@ -83,6 +85,18 @@ qemu-system-x86_64 -machine q35 -m 256M -boot order=d \
 QEMU 请保留 virtio 的现代和传统接口：固件可走现代接口，内核当前走传统接口。使用 QEMU 10.0.13 测试时，SeaBIOS 不接受设备上传统接口的 1024 项队列。
 
 安装前检查全盘；写入逐扇区读回，最后写入启动记录并刷盘。I/O 失败不宣称成功；失败或中途断电后丢弃该测试镜像，重新创建空盘。当前不提供事务回滚、真实硬盘选择、任意容量、Secure Boot 或生产磁盘驱动。
+
+### 使用 QEMU 启动 Live USB
+
+```sh
+make live-usb
+qemu-system-x86_64 -machine q35 -m 256M -boot strict=on \
+  -drive if=none,id=liveusb,format=raw,readonly=on,file=build/MeridianOS-x86_64-usb.img \
+  -device qemu-xhci,id=xhci \
+  -device usb-storage,bus=xhci.0,drive=liveusb,removable=on,bootindex=1
+```
+
+以上用 SeaBIOS；UEFI 另提供匹配的普通 OVMF `CODE` 和独立 `VARS` 文件，按阶段手册的固件要求接入。需要验证 USB 安装时，另外为该 VM 挂载上一节生成的标记空白 virtio 文件镜像；不要把 USB 本身设为安装目标。安装完成先关机，断开 USB 后按目标盘所选固件重启。只有固件用 USB 读启动映像，进入内核后测试 PS/2 和串口，不把它称为内核 USB 存储驱动。
 
 ## 构建与测试工具
 
