@@ -46,7 +46,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
 ## Shell 命令与安装
 
-- `help` 分组列出指令。用 `version`、`uname` 查看开发映像和体系结构；`uptime` 显示 PIT 计时，`date` 读取 CMOS RTC（无时区转换，年份限 2000–2099）。`hostname` 和 `whoami` 显示当前内核 Shell 的固定标识，不代表用户账户或网络配置；`env` 显示内建会话变量。
+- `help` 分组列出指令。用 `version`、`uname` 查看映像构建版本和体系结构；`uptime` 显示 PIT 计时，`date` 读取 CMOS RTC（无时区转换，年份限 2000–2099）。`hostname` 和 `whoami` 显示当前内核 Shell 的固定标识，不代表用户账户或网络配置；`env` 显示内建会话变量。
 - `history` 显示每个 TTY 最近 12 条命令（不含编辑内容和安装确认，不落盘），`clear` 清除当前 TTY 的显示，`ps` 是内核线程视图，`free` 以 KiB 显示物理页分配器统计。`reboot` 和 `shutdown` 目前只实现 QEMU q35 电源控制；其他平台报不支持。
 - 文件命令：`ls [路径]`、`cd [目录]`、`pwd`、`cat 文件`、`write 文件 文本`（覆盖并追加换行）、`mkdir 目录`、`rm 路径`（不递归）、`cp 源文件 目标`、`mv 源 目标`、`touch 文件`。路径和内容输入目前限 ASCII；复制与移动拒绝覆盖，`touch` 不实现文件时间戳。
 - `edit 文件` 打开行编辑器；输入文本追加行，`:p` 预览、`:d` 删除末行、`:clear` 清空草稿、`:wq` 保存退出、`:q` 或 Ctrl+C 丢弃。两个 TTY 共享根目录，各自保留工作目录与编辑草稿。`df` 标识当前文件系统：`FAT32` 下使用 8.3 短文件名，文件和目录存于 DATA 分区，重启保留；没有受支持的数据分区时降级为易失 `RAMFS`（最多 32 个条目、名称 31 字节）。两者均仅接收 ASCII 输入，文本文件上限 1024 字节（含换行），不暴露引导分区。阶段 3 再引入统一 VFS。
@@ -54,6 +54,12 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   格式参考 [Microsoft FAT32 盘上规范 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf) 与 [UEFI 2.11 §13 媒体访问](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html#file-system-format)，没有引入外部文件系统实现代码。
 - `lang en`、`lang zh-CN`、`lang zh-TW` 即时切换所有虚拟控制台的 Shell 提示；机器诊断字段与命令名保持稳定。只在识别出的专用测试盘或本安装器写出的引导盘的保留扇区保存语言，没接可用盘或写入失败时明确提示本次有效。GOP/VBE 中文显示使用预置的 Shell 字形子集，不等同于通用 Unicode 文本控制台。
   默认 `make run` 每次创建临时测试盘副本；需跨 QEMU 进程保存语言时，请重复使用同一专用盘文件。内置中文点阵为 Meridian Shell Bitmap，源自 [Noto Sans CJK 2.004](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans)，© 2014–2021 Adobe；字形以 SIL OFL 1.1 分发，许可与字形一起嵌入映像（见 `src/kernel/shell_glyphs.h`）。
+
+### 映像版本
+
+默认构建只读取**直接指向当前 HEAD** 的 `v主版本.次版本.修订号` 标签（三段均为十进制数字，总长不超过 48 个字符；有多个标签时按 Git 版本排序取最高项）。未标记、检出不带标签或没有 Git 元数据时使用 `dev`，不沿用上一次发布号。可用 `make VERSION=v1.2.3 iso` 显式覆盖，或用 `VERSION=dev` 强制标为开发构建；版本变更无需清理构建目录。
+
+发行工作流把触发标签或手动输入校验一次，传给同一套构建、冒烟测试与打包流程。启动日志与 Shell 的 `version` 读取同一个构建标识；例如 `Meridian OS dev (TTY ABI v1)` 中的 `TTY ABI v1` 是终端接口版本，不是系统版本。标识只反映构建输入，不证明工作树干净或已发布。
 
 ### 模块裁剪
 
