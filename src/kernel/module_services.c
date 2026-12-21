@@ -1,5 +1,6 @@
 #include <os/module_services.h>
 #include <os/console.h>
+#include <os/interrupts.h>
 #include <os/log.h>
 #include <os/virtio_blk.h>
 #include <os/shell_modules.h>
@@ -27,7 +28,7 @@ static const struct os_terminal_module_v1 terminal = {
 
 static bool tty_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
     (void)unused; (void)count;
-    return os_console_init(&((const struct boot_context *)ctx)->framebuffer);
+    return os_console_init_timed_v1(&((const struct boot_context *)ctx)->framebuffer, os_ticks);
 }
 
 static void tty_fini(void *ctx) {

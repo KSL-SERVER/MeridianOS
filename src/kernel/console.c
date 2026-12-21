@@ -11,7 +11,11 @@ static struct vt {
 static unsigned active;
 static bool serial_first, serial_cr, serial_prefix;
 static int pending = -1;
-static bool pending_serial;
+static bool pending_serial, pending_menu;
+static uint64_t (*clock_ticks)(void);
+static uint64_t last_serial;
+/* At least one tick, even on a platform with a coarser timer. */
+enum { MENU_GAP = (OS_TICKS_PER_SECOND * 120u + 999u) / 1000u };
 
 static void emit(void *context, char ch) {
     struct vt *plane = context;
@@ -54,16 +58,22 @@ void os_console_reset_v1(void) {
     serial_first = serial_cr = serial_prefix = false;
     active = 0;
     pending = -1;
+    clock_ticks = 0;
 }
 
 bool os_console_init(const struct os_framebuffer *fb) {
+    return os_console_init_timed_v1(fb, 0);
+}
+
+bool os_console_init_timed_v1(const struct os_framebuffer *fb, uint64_t (*ticks)(void)) {
     for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
         if (!os_text_init(&vt[i].screen, fb, true) ||
             !os_tty_init(&vt[i].tty, emit, &vt[i]) ||
             !os_tty_open(&vt[i].tty, &vt[i].handle)) return false;
         vt[i].tty.clear = clear;
     }
-    serial_first = serial_cr = false;
+    serial_first = serial_cr = serial_prefix = false;
+    clock_ticks = ticks;
     pending = -1;
     os_log_detach();
     select_vt(0);
@@ -105,13 +115,18 @@ static bool serial_control(uint8_t byte) {
 
 static bool receive(bool serial, int event) {
     struct os_tty *tty = &vt[active].tty;
-    return serial ? os_tty_receive(tty, (uint8_t)event) : os_tty_keyboard_v1(tty, (unsigned)event);
+    if (!serial) return os_tty_keyboard_v1(tty, (unsigned)event);
+    if (!os_tty_receive(tty, (uint8_t)event)) return false;
+    if (tty->menu && tty->escape && clock_ticks) last_serial = clock_ticks();
+    return true;
 }
 
 bool os_console_poll(void) {
-    /* Backpressure preserves the byte and its VT until the consumer reads. */
+    struct os_tty *tty = &vt[active].tty;
+    /* Backpressure preserves the byte and its VT until the consumer reads.
+     * Never replay a menu key into the shell after its menu was dismissed. */
     if (pending >= 0) {
-        if (!receive(pending_serial, pending)) return false;
+        if (pending_menu == tty->menu && !receive(pending_serial, pending)) return false;
         pending = -1;
         return true;
     }
@@ -123,7 +138,13 @@ bool os_console_poll(void) {
         serial = !serial;
         event = serial ? os_serial_getchar() : os_keyboard_pop();
     }
-    if (event < 0) return false;
+    if (event < 0) {
+        /* Check time only after draining available input: a slow redraw
+         * must not split an arrow already buffered by the UART. */
+        if (!tty->menu || !tty->escape) return false;
+        if (clock_ticks && clock_ticks() - last_serial < MENU_GAP) return false;
+        return os_tty_menu_timeout_v1(tty);
+    }
     serial_first = !serial;
     if (event == OS_KEY_ALT_F1 || event == OS_KEY_ALT_F2) {
         unsigned index = event == OS_KEY_ALT_F1 ? 0 : 1;
@@ -132,6 +153,7 @@ bool os_console_poll(void) {
         if (!receive(serial, event)) {
             pending = event;
             pending_serial = serial;
+            pending_menu = tty->menu;
         }
     }
     return true;
