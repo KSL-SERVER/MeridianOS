@@ -45,8 +45,9 @@ bool os_tty_setattr(const struct os_chardev *dev, const struct os_termios *attrs
 /* Optional canonical line editor. A snapshot excludes LF, is NUL terminated
  * and uses byte offsets (0 <= cursor <= length < OS_TTY_LINE_MAX).
  * The callback runs synchronously in the input pump, never in an IRQ.
- * It may write candidates + prompt to this terminal and return true to
- * restart echo there. Otherwise the TTY redraws the changed suffix only. */
+ * After writing candidates and a prompt, request reprint. LITERAL passes
+ * Tab through unchanged and declines history requests (e.g. an installer
+ * confirmation is data, not a command). */
 struct os_tty_line_v1 {
     unsigned length, cursor;
     char bytes[OS_TTY_LINE_MAX];
@@ -54,8 +55,9 @@ struct os_tty_line_v1 {
 enum os_tty_request_v1 {
     OS_TTY_PREVIOUS, OS_TTY_NEXT, OS_TTY_COMPLETE, OS_TTY_RESET,
 };
-typedef bool (*os_tty_editor_v1)(void *client, enum os_tty_request_v1 request,
-                                 struct os_tty_line_v1 *line);
+enum os_tty_reply_v1 { OS_TTY_EDIT, OS_TTY_REPRINT, OS_TTY_LITERAL };
+typedef enum os_tty_reply_v1 (*os_tty_editor_v1)(
+    void *client, enum os_tty_request_v1 request, struct os_tty_line_v1 *line);
 
 typedef void (*os_tty_emit)(void *context, char ch);
 /* Private state in caller-owned lifetime storage. Each instance has its own

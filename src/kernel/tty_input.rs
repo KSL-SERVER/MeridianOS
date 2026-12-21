@@ -91,7 +91,8 @@ pub struct Line {
 // The caller supplies a writable, exclusively borrowed v1 line snapshot.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn os_tty_edit_v1(line: &mut Line, key: u32) -> bool {
+pub extern "C" fn os_tty_edit_v1(line: Option<&mut Line>, key: u32) -> bool {
+    let Some(line) = line else { return false };
     let len = line.length as usize;
     if len >= CAPACITY || line.cursor > line.length {
         return false;

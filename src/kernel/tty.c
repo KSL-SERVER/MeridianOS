@@ -192,19 +192,23 @@ static bool printable(const struct os_tty_line_v1 *line) {
 static void edit(struct os_tty *tty, unsigned key) {
     if (tty->overflow) return;
     struct os_tty_line_v1 next = tty->line;
-    if (tty->editor && (key == OS_TTY_KEY_UP || key == OS_TTY_KEY_DOWN || key == '\t')) {
-        if (tty->bad_key || !(tty->attrs.flags & OS_TTY_ECHO) || !printable(&next)) return;
+    bool literal = true;
+    if (tty->editor && (key == OS_TTY_KEY_UP || key == OS_TTY_KEY_DOWN || key == '\t') &&
+        !tty->bad_key && (tty->attrs.flags & OS_TTY_ECHO) && printable(&next)) {
         enum os_tty_request_v1 request = key == OS_TTY_KEY_UP ? OS_TTY_PREVIOUS :
                                         key == OS_TTY_KEY_DOWN ? OS_TTY_NEXT : OS_TTY_COMPLETE;
         /* Candidate output must start below the entire wrapped line. */
         if (request == OS_TTY_COMPLETE) seek(tty, tty->line.length);
-        bool listed = tty->editor(tty->client, request, &next);
+        enum os_tty_reply_v1 result = tty->editor(tty->client, request, &next);
         if (!printable(&next)) {
             tty->bad_key = true;
             return;
         }
-        if (listed) tty->line = (struct os_tty_line_v1){0};
-    } else if (!os_tty_edit_v1(&next, key)) {
+        if (result == OS_TTY_REPRINT) tty->line = (struct os_tty_line_v1){0};
+        literal = result == OS_TTY_LITERAL;
+    }
+    if (literal && (key == OS_TTY_KEY_UP || key == OS_TTY_KEY_DOWN)) return;
+    if (literal && !os_tty_edit_v1(&next, key)) {
         tty->overflow = true;
         return;
     }
@@ -213,10 +217,10 @@ static void edit(struct os_tty *tty, unsigned key) {
 }
 
 static void reset(struct os_tty *tty) {
+    if (tty->editor) (void)tty->editor(tty->client, OS_TTY_RESET, &(struct os_tty_line_v1){0});
     tty->line = (struct os_tty_line_v1){0};
     tty->overflow = tty->bad_key = false;
     tty->escape = 0;
-    if (tty->editor) (void)tty->editor(tty->client, OS_TTY_RESET, &tty->line);
 }
 
 static bool submit(struct os_tty *tty) {

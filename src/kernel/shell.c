@@ -476,34 +476,35 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 
 /* Browse the exact ring displayed by history, never a global copy. Depth
  * zero denotes the unsubmitted draft, including its insertion point. */
-static bool edit_line(void *client, enum os_tty_request_v1 request, struct os_tty_line_v1 *line) {
+static enum os_tty_reply_v1 edit_line(void *client, enum os_tty_request_v1 request,
+                                      struct os_tty_line_v1 *line) {
     struct os_shell *s = client;
     if (request == OS_TTY_RESET) {
 #if OS_SHELL_TOOLS
         s->history_depth = 0;
 #endif
-        return false;
+        return OS_TTY_EDIT;
     }
-    if (s->install_mode) return false;
+    if (s->install_mode) return OS_TTY_LITERAL;
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
-    if (os_shell_files_editing_v1(s->index)) return false;
+    if (os_shell_files_editing_v1(s->index)) return OS_TTY_LITERAL;
 #endif
     if (request == OS_TTY_COMPLETE) {
-        if (!complete(s, line)) return false;
+        if (!complete(s, line)) return OS_TTY_EDIT;
         prompt(s);
-        return true;
+        return OS_TTY_REPRINT;
     }
 #if OS_SHELL_TOOLS
-    if (!module_active(OS_MOD_TOOLS)) return false;
+    if (!module_active(OS_MOD_TOOLS)) return OS_TTY_EDIT;
     if (request == OS_TTY_PREVIOUS) {
-        if (s->history_depth == s->history_count) return false;
+        if (s->history_depth == s->history_count) return OS_TTY_EDIT;
         if (!s->history_depth) s->draft = *line;
         ++s->history_depth;
     } else {
-        if (!s->history_depth) return false;
+        if (!s->history_depth) return OS_TTY_EDIT;
         if (!--s->history_depth) {
             *line = s->draft;
-            return false;
+            return OS_TTY_EDIT;
         }
     }
     unsigned slot = (s->history_head + OS_SHELL_HISTORY - s->history_depth) % OS_SHELL_HISTORY;
@@ -515,7 +516,7 @@ static bool edit_line(void *client, enum os_tty_request_v1 request, struct os_tt
     line->bytes[n] = 0;
     line->cursor = line->length = n;
 #endif
-    return false;
+    return OS_TTY_EDIT;
 }
 
 void os_shell_modules_init_v1(void) {
