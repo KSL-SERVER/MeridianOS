@@ -1,3 +1,4 @@
+#include <os/data_io.h>
 #include <os/install.h>
 #include <os/install_io.h>
 #include <stddef.h>
@@ -22,7 +23,7 @@ bool os_install_bind_v1(const struct os_install_io_v1 *provider) {
     if (running) return false;
     target = NULL;
     if (!provider || provider->abi != OS_INSTALL_IO_ABI ||
-        provider->size < sizeof *provider || !provider->stamp || !provider->available ||
+        provider->size < offsetof(struct os_install_io_v1, sectors) || !provider->stamp || !provider->available ||
         !provider->begin || !provider->write || !provider->commit || !provider->cancel)
         return false;
     target = provider;
@@ -34,7 +35,7 @@ bool os_install_bind_v1(const struct os_install_io_v1 *provider) {
  * sectors. Legacy stage 2 loads the fixed contiguous KERNEL.BIN extent
  * directly, not a second copy outside the partition. Do not defragment it. */
 enum {
-    SECTOR = OS_INSTALL_SECTOR_BYTES, LAST = OS_INSTALL_SECTORS - 1,
+    SECTOR = OS_INSTALL_SECTOR_BYTES,
     PART = 2048, PART_SIZE = OS_INSTALL_SECTORS - 2 * PART,
     RESERVED = 32, FAT_SECTORS = 1024, FIRST_FAT = PART + RESERVED,
     ROOT = FIRST_FAT + 2 * FAT_SECTORS, FILE_CLUSTER = 5,
@@ -42,6 +43,11 @@ enum {
     CLUSTERS = PART_SIZE - RESERVED - 2 * FAT_SECTORS,
     PE_LIMIT = 0x70000, GPT_SECTORS = 32
 };
+_Static_assert(OS_DATA_PARTITION_START >= PART + PART_SIZE &&
+               OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS + GPT_SECTORS < OS_INSTALL_DATA_SECTORS,
+               "data and boot partitions must not overlap each other or GPT");
+_Static_assert((unsigned)OS_DATA_PARTITION_SECTORS == PART_SIZE &&
+               (unsigned)OS_DATA_RESERVED_SECTORS == RESERVED, "matching FAT32 geometry");
 _Static_assert(FILE_LBA == OS_INSTALL_LBA, "stage 2 must read the FAT payload");
 _Static_assert(CLUSTERS >= 65525 && (CLUSTERS + 2) * 4 <= SECTOR * FAT_SECTORS,
                "FAT32 geometry");
@@ -73,7 +79,13 @@ static uint32_t crc32(const uint8_t *p, size_t n) {
     return ~value;
 }
 
-static void partition_record(uint8_t *mbr, bool uefi) {
+static uint32_t target_sectors(void) {
+    const uint32_t blocks = !target ? 0 :
+        target->size >= sizeof *target && target->sectors ? target->sectors() : OS_INSTALL_SECTORS;
+    return blocks == OS_INSTALL_SECTORS || blocks == OS_INSTALL_DATA_SECTORS ? blocks : 0;
+}
+
+static void partition_record(uint8_t *mbr, bool uefi, uint32_t sectors) {
     if (!uefi) copy(mbr, os_install_mbr, 440);
     copy(mbr + 440, "MRDN", 4);
     uint8_t *part = mbr + 446;
@@ -83,16 +95,28 @@ static void partition_record(uint8_t *mbr, bool uefi) {
     part[4] = uefi ? 0xee : 0x0c;
     part[5] = 0xfe; part[6] = 0xff; part[7] = 0xff;
     put32(part + 8, uefi ? 1 : PART);
-    put32(part + 12, uefi ? LAST : PART_SIZE);
+    put32(part + 12, uefi ? sectors - 1 : PART_SIZE);
+    if (!uefi && sectors == OS_INSTALL_DATA_SECTORS) {
+        part += 16;
+        part[1] = part[5] = 0xfe;
+        part[2] = part[3] = part[6] = part[7] = 0xff;
+        part[4] = 0x0c; // Inactive LBA-accessed FAT32 volume.
+        put32(part + 8, OS_DATA_PARTITION_START);
+        put32(part + 12, OS_DATA_PARTITION_SECTORS);
+    }
     put16(mbr + 510, 0xaa55);
 }
 
-static bool gpt(void) {
-    /* UEFI §5.3: one 128-byte ESP entry, then 127 unused entries.
-     * Generate per-install IDs from the timestamp counter, not for security. */
+static bool gpt(uint32_t sectors) {
+    /* UEFI §5.3: the ESP at entry zero; optional general-purpose FAT32
+     * data at entry one. Per-install IDs use a timestamp, not for security. */
     static const uint8_t esp_type[16] = {
         0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,
         0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b
+    };
+    static const uint8_t data_type[16] = {
+        0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,
+        0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7
     };
     uint8_t guid[16] = {0,0,0,0,0,0,0x12,0x4a,0x9e,0x80,0,0,0,0,0,0};
     const uint64_t stamp = target->stamp();
@@ -105,32 +129,42 @@ static bool gpt(void) {
     put32(entries + 40, PART + PART_SIZE - 1);
     const char name[] = "Meridian OS";
     for (unsigned i = 0; name[i]; ++i) entries[56 + 2 * i] = name[i];
-    const uint32_t checksum = crc32(entries, sizeof entries);
+    if (sectors == OS_INSTALL_DATA_SECTORS) {
+        uint8_t *data = entries + 128;
+        copy(data, data_type, 16);
+        copy(data + 16, guid, 16);
+        data[16 + 5] = 2;
+        put32(data + 32, OS_DATA_PARTITION_START);
+        put32(data + 40, OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS - 1);
+        const char label[] = "Meridian Data";
+        for (unsigned i = 0; label[i]; ++i) data[56 + 2 * i] = label[i];
+    }
+    const uint32_t checksum = crc32(entries, sizeof entries), last = sectors - 1;
     for (unsigned pass = 0; pass < 2; ++pass) {
         const bool backup = pass == 0;
-        const uint32_t table = backup ? LAST - GPT_SECTORS : 2;
+        const uint32_t table = backup ? last - GPT_SECTORS : 2;
         uint8_t header[SECTOR] = {0};
         copy(header, "EFI PART", 8);
         put32(header + 8, 0x10000);
         put32(header + 12, 92);
-        put32(header + 24, backup ? LAST : 1);
-        put32(header + 32, backup ? 1 : LAST);
+        put32(header + 24, backup ? last : 1);
+        put32(header + 32, backup ? 1 : last);
         put32(header + 40, PART); // Keep the marker and language outside usable LBAs.
-        put32(header + 48, LAST - GPT_SECTORS - 1);
+        put32(header + 48, last - GPT_SECTORS - 1);
         copy(header + 56, guid, 16);
         put32(header + 72, table);
         put32(header + 80, 128);
         put32(header + 84, 128);
         put32(header + 88, checksum);
         put32(header + 16, crc32(header, 92));
-        // Only entry zero is non-empty; the entire array was checked blank.
+        // Only the first sector has entries; the entire array was checked blank.
         if (!target->write(table, entries) ||
-            !target->write(backup ? LAST : 1, header)) return false;
+            !target->write(backup ? last : 1, header)) return false;
     }
     return true;
 }
 
-static bool format_volume(bool uefi) {
+static bool format_volume(uint32_t start, bool uefi) {
     uint8_t b[SECTOR] = {0xeb,0x58,0x90};
     copy(b + 3, "MERIDIAN", 8);
     put16(b + 11, SECTOR);
@@ -138,13 +172,13 @@ static bool format_volume(bool uefi) {
     put16(b + 14, RESERVED);
     b[16] = 2; b[21] = 0xf8;
     put16(b + 24, 63); put16(b + 26, 255);
-    put32(b + 28, PART);
+    put32(b + 28, start);
     put32(b + 32, PART_SIZE);
     put32(b + 36, FAT_SECTORS);
     put32(b + 44, 2); // root directory
     put16(b + 48, 1); put16(b + 50, 6);
     b[64] = 0x80; b[66] = 0x29;
-    copy(b + 67, "MRDN", 4);
+    copy(b + 67, start == PART ? "MRDN" : "MRDD", 4);
     copy(b + 71, "NO NAME    FAT32   ", 19);
     b[90] = 0xcd; b[91] = 0x18; // No partition boot path.
     put16(b + 510, 0xaa55);
@@ -152,11 +186,24 @@ static bool format_volume(bool uefi) {
     put32(info, 0x41615252);
     put32(info + 484, 0x61417272);
     const unsigned blocks = (os_install_pe_size + SECTOR - 1) / SECTOR;
-    put32(info + 488, CLUSTERS - (uefi ? 3 : 1) - blocks);
-    put32(info + 492, uefi ? FILE_CLUSTER + blocks : 3);
+    // DATA clients may not update reserved sectors; leave FAT32 FSInfo hints
+    // unknown instead of making them stale after the first filesystem write.
+    put32(info + 488, start == PART ? CLUSTERS - (uefi ? 3 : 1) - blocks : UINT32_MAX);
+    put32(info + 492, start != PART ? UINT32_MAX : (uefi ? FILE_CLUSTER + blocks : 3));
     put32(info + 508, 0xaa550000);
-    return target->write(PART, b) && target->write(PART + 6, b) &&
-           target->write(PART + 1, info) && target->write(PART + 7, info);
+    return target->write(start, b) && target->write(start + 6, b) &&
+           target->write(start + 1, info) && target->write(start + 7, info);
+}
+
+static bool format_data(void) {
+    const uint32_t start = OS_DATA_PARTITION_START;
+    uint8_t fat[SECTOR] = {0};
+    put32(fat, 0x0ffffff8);
+    put32(fat + 4, 0x0fffffff);
+    put32(fat + 8, 0x0fffffff); // Root directory's single empty cluster.
+    return format_volume(start, false) &&
+           target->write(start + RESERVED, fat) &&
+           target->write(start + RESERVED + FAT_SECTORS, fat);
 }
 
 static void entry(uint8_t *p, const char *name, unsigned cluster, unsigned size) {
@@ -209,12 +256,14 @@ static bool populate(bool uefi) {
 }
 
 bool os_install_available_v1(void) {
-    return target && !running && os_install_pe_size >= SECTOR && os_install_pe_size <= PE_LIMIT &&
+    return target_sectors() && !running && os_install_pe_size >= SECTOR && os_install_pe_size <= PE_LIMIT &&
            os_install_pe[0] == 'M' && os_install_pe[1] == 'Z' && target->available();
 }
 
 bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
     if (!os_install_available_v1() || !progress) return false;
+    const uint32_t sectors = target_sectors();
+    if (!sectors) return false;
     running = true;
     progress(context, 0);
     if (!target->begin()) {
@@ -222,14 +271,15 @@ bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *cont
         return false;
     }
     uint8_t mbr[SECTOR] = {0};
-    partition_record(mbr, uefi);
+    partition_record(mbr, uefi, sectors);
     progress(context, 10);
-    if (!format_volume(uefi)) goto failed;
+    if (!format_volume(PART, uefi) ||
+        (sectors == OS_INSTALL_DATA_SECTORS && !format_data())) goto failed;
     progress(context, 30);
     if (!populate(uefi)) goto failed;
     progress(context, 75);
     if (uefi) {
-        if (!gpt()) goto failed;
+        if (!gpt(sectors)) goto failed;
     } else {
         for (unsigned i = 0; i < 32; ++i)
             if (!target->write(1 + i, os_install_stage2 + i * SECTOR)) goto failed;

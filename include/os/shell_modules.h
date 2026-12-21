@@ -9,6 +9,9 @@
 #ifndef OS_SHELL_TOOLS
 #define OS_SHELL_TOOLS 1
 #endif
+#ifndef OS_SHELL_FAT32
+#define OS_SHELL_FAT32 1
+#endif
 #ifndef OS_SHELL_RAMFS
 #define OS_SHELL_RAMFS 1
 #endif

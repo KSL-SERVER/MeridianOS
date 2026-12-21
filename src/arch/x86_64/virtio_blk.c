@@ -1,4 +1,5 @@
 #include <os/arch.h>
+#include <os/data_io.h>
 #include <os/interrupts.h>
 #include <os/install_io.h>
 #include <os/shell_modules.h>
@@ -63,11 +64,24 @@ static bool installing;
 #define installing false
 #endif
 static uint32_t capacity;
+#if OS_SHELL_FAT32
+static bool data_ready;
+#endif
 static bool supports_flush;
 static uint8_t status;
 static struct os_pci_function pci;
 static uint16_t io, previous_command;
 static const char *failure;
+
+#if OS_SHELL_FAT32
+static bool data_writable_lba(uint32_t lba) {
+    return data_ready && kind == INSTALLED && capacity == OS_INSTALL_DATA_SECTORS &&
+           lba >= OS_DATA_PARTITION_START + OS_DATA_RESERVED_SECTORS &&
+           lba < OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS;
+}
+#else
+#define data_writable_lba(lba) false
+#endif
 
 static bool fail(const char *why) {
     failure = why;
@@ -98,7 +112,7 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
         (write && (blocks != 1 ||
             !((kind == DEMO && (lba == TEST_LBA || lba == DEMO_LANGUAGE)) ||
               ((kind == TARGET || kind == INSTALLED) && lba == TARGET_LANGUAGE) ||
-              (kind == TARGET && installing && lba != TARGET_MARKER)))))
+              (kind == TARGET && installing && lba != TARGET_MARKER) || data_writable_lba(lba)))))
         return fail("invalid request or device not ready");
 
     struct descriptor *desc = (void *)queue;
@@ -138,10 +152,12 @@ static bool match(const uint8_t *a, const uint8_t *b, size_t bytes) {
 }
 
 static bool marked_target(void) {
-    static const uint8_t marker[BYTES] = "MERIDIAN_INSTALL_TARGET_V1";
-    return io && os_in32(io + CAPACITY) == OS_INSTALL_SECTORS &&
-           !os_in32(io + CAPACITY + 4) && transfer(TARGET_MARKER, false) &&
-           match(sector, marker, BYTES);
+    static const uint8_t basic[BYTES] = "MERIDIAN_INSTALL_TARGET_V1";
+    static const uint8_t data[BYTES] = "MERIDIAN_INSTALL_DATA_TARGET_V1";
+    return io && (capacity == OS_INSTALL_SECTORS || capacity == OS_INSTALL_DATA_SECTORS) &&
+           os_in32(io + CAPACITY) == capacity && !os_in32(io + CAPACITY + 4) &&
+           transfer(TARGET_MARKER, false) &&
+           match(sector, capacity == OS_INSTALL_DATA_SECTORS ? data : basic, BYTES);
 }
 
 static bool check_fixture(void) {
@@ -212,7 +228,7 @@ bool os_virtio_blk_init(void) {
     os_pci_set_command(&pci, command | PCI_MASTER);
     os_out8(io + STATUS, READY);
     capacity = os_in32(io + CAPACITY);
-    if (capacity == OS_INSTALL_SECTORS) {
+    if (capacity == OS_INSTALL_SECTORS || capacity == OS_INSTALL_DATA_SECTORS) {
         if (!supports_flush || !marked_target() || !transfer(0, false))
             return fail("missing target marker or cache flush");
         static const uint8_t empty[BYTES];
@@ -222,8 +238,8 @@ bool os_virtio_blk_init(void) {
                  match(sector + 440, (const uint8_t *)"MRDN", 4))
             kind = INSTALLED;
         else return fail("foreign target boot record");
-        os_log(kind == TARGET ? "VIRTIO-BLK: vd0 marked target 64 MiB\n" :
-                               "VIRTIO-BLK: vd0 installed 64 MiB\n");
+        os_log(kind == TARGET ? "VIRTIO-BLK: vd0 marked target " : "VIRTIO-BLK: vd0 installed ");
+        os_log(capacity == OS_INSTALL_DATA_SECTORS ? "128 MiB\n" : "64 MiB\n");
         return true;
     }
     if (!check_fixture()) return false;
@@ -301,8 +317,9 @@ static bool blank_target(void) {
     // Fail closed on ANY data beyond the explicit opt-in marker and setting.
     // Never offer a force/overwrite path, even for a partially installed disk.
     static const uint8_t empty[BYTES];
-    _Static_assert(OS_INSTALL_SECTORS % SCAN_SECTORS == 0, "whole target scan");
-    for (unsigned lba = 0; lba < OS_INSTALL_SECTORS; lba += SCAN_SECTORS) {
+    _Static_assert(OS_INSTALL_SECTORS % SCAN_SECTORS == 0 &&
+                   OS_INSTALL_DATA_SECTORS % SCAN_SECTORS == 0, "whole target scan");
+    for (unsigned lba = 0; lba < capacity; lba += SCAN_SECTORS) {
         if (!request(lba, BLK_IN, SCAN_SECTORS)) return false;
         for (unsigned i = 0; i < SCAN_SECTORS; ++i) {
             const uint8_t *p = sector + i * BYTES;
@@ -314,36 +331,145 @@ static bool blank_target(void) {
     return true;
 }
 
-/* Recheck the partition layout before modifying the reserved settings
- * sector. A recognizable marker alone is not enough on a repartitioned disk. */
+static uint32_t disk_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint64_t disk_u64(const uint8_t *p) {
+    return disk_u32(p) | (uint64_t)disk_u32(p + 4) << 32;
+}
+
+static uint32_t gpt_crc(const uint8_t *p, size_t n) {
+    uint32_t c = UINT32_MAX;
+    while (n--) {
+        c ^= *p++;
+        for (unsigned b = 0; b < 8; ++b) c = (c >> 1) ^ (c & 1 ? 0xedb88320u : 0u);
+    }
+    return ~c;
+}
+
+/* Recheck the exact supported MBR or both checksummed GPT tables before
+ * exposing settings or DATA. A recognizable disk marker is not enough.
+ * Only the explicit second FAT32 partition can become a writable volume. */
 static bool installed_layout(void) {
     static const uint8_t empty[32 * BYTES];
     static const uint8_t legacy[16] = {
         0x80,32,33,0,0x0c,0xfe,0xff,0xff, 0,8,0,0, 0,0xf0,1,0
     };
-    static const uint8_t protective[16] = {
-        0,0,2,0,0xee,0xfe,0xff,0xff, 1,0,0,0, 0xff,0xff,1,0
+    static const uint8_t legacy_data[8] = {0,0xfe,0xff,0xff,0x0c,0xfe,0xff,0xff};
+    static const uint8_t protective[8] = {0,0,2,0,0xee,0xfe,0xff,0xff};
+    static const uint8_t esp_type[16] = {
+        0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,
+        0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b
     };
+    static const uint8_t data_type[16] = {
+        0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,
+        0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7
+    };
+    const bool data = capacity == OS_INSTALL_DATA_SECTORS;
     if (!transfer(0, false) || !match(sector + 440, (const uint8_t *)"MRDN", 4) ||
-        sector[510] != 0x55 || sector[511] != 0xaa ||
-        !match(sector + 462, empty, 48)) return false;
-    if (match(sector + 446, legacy, 16)) return true;
-    if (!match(sector + 446, protective, 16)) return false;
-    const uint64_t part[2] = {2048, 129023};
-    const uint64_t usable[2] = {2048, OS_INSTALL_SECTORS - 34};
+        sector[510] != 0x55 || sector[511] != 0xaa)
+        return false;
+    if (match(sector + 446, legacy, 16)) {
+        return !data ? match(sector + 462, empty, 48) :
+               match(sector + 462, legacy_data, 8) &&
+               disk_u32(sector + 470) == OS_DATA_PARTITION_START &&
+               disk_u32(sector + 474) == OS_DATA_PARTITION_SECTORS &&
+               match(sector + 478, empty, 32);
+    }
+    const uint32_t last = capacity - 1;
+    if (!match(sector + 446, protective, 8) || disk_u32(sector + 454) != 1 ||
+        disk_u32(sector + 458) != last || !match(sector + 462, empty, 48))
+        return false;
+    uint32_t table_crc = 0;
+    uint8_t disk_guid[16];
     for (unsigned backup = 0; backup < 2; ++backup) {
-        const uint64_t table[2] = {backup ? OS_INSTALL_SECTORS - 33 : 2,
-                                   UINT64_C(128) << 32 | 128};
-        if (!transfer(backup ? OS_INSTALL_SECTORS - 1 : 1, false) ||
-            !match(sector, (const uint8_t *)"EFI PART", 8) ||
-            !match(sector + 40, (const uint8_t *)usable, 16) ||
-            !match(sector + 72, (const uint8_t *)table, 16) ||
-            !request((uint32_t)table[0], BLK_IN, 32) ||
-            !match(sector + 32, (const uint8_t *)part, 16) ||
-            !match(sector + 128, empty, sizeof empty - 128)) return false;
+        const uint32_t header = backup ? last : 1, table = backup ? last - 32 : 2;
+        if (!transfer(header, false) || !match(sector, (const uint8_t *)"EFI PART", 8) ||
+            disk_u32(sector + 8) != 0x10000 || disk_u32(sector + 12) != 92 ||
+            disk_u32(sector + 20) || disk_u64(sector + 24) != header ||
+            disk_u64(sector + 32) != (backup ? 1 : last) ||
+            disk_u64(sector + 40) != 2048 || disk_u64(sector + 48) != last - 33 ||
+            disk_u64(sector + 72) != table || disk_u32(sector + 80) != 128 ||
+            disk_u32(sector + 84) != 128)
+            return false;
+        const uint32_t crc = disk_u32(sector + 16);
+        for (unsigned i = 16; i < 20; ++i) sector[i] = 0;
+        if (gpt_crc(sector, 92) != crc) return false;
+        const uint32_t expected = disk_u32(sector + 88);
+        if (!backup) {
+            table_crc = expected;
+            for (unsigned i = 0; i < sizeof disk_guid; ++i) disk_guid[i] = sector[56 + i];
+        } else if (table_crc != expected || !match(disk_guid, sector + 56, sizeof disk_guid))
+            return false;
+        const unsigned used_entries = (data ? 2 : 1) * 128;
+        if (!request(table, BLK_IN, 32) || gpt_crc(sector, sizeof empty) != expected ||
+            !match(sector, esp_type, sizeof esp_type) ||
+            disk_u64(sector + 32) != 2048 || disk_u64(sector + 40) != 129023 ||
+            !match(sector + used_entries, empty, sizeof empty - used_entries))
+            return false;
+        if (data && (!match(sector + 128, data_type, sizeof data_type) ||
+            disk_u64(sector + 160) != OS_DATA_PARTITION_START ||
+            disk_u64(sector + 168) != OS_DATA_PARTITION_START + OS_DATA_PARTITION_SECTORS - 1))
+            return false;
     }
     return true;
 }
+
+#if OS_SHELL_FAT32
+static bool data_bpb(uint32_t lba) {
+    return transfer(lba, false) && sector[11] == 0 && sector[12] == 2 && sector[13] == 1 &&
+           sector[14] == OS_DATA_RESERVED_SECTORS && sector[15] == 0 && sector[16] == 2 &&
+           disk_u32(sector + 17) == 0 && sector[21] == 0xf8 && !sector[22] && !sector[23] &&
+           disk_u32(sector + 28) == OS_DATA_PARTITION_START &&
+           disk_u32(sector + 32) == OS_DATA_PARTITION_SECTORS && disk_u32(sector + 36) == 1024 &&
+           disk_u32(sector + 40) == 0 && disk_u32(sector + 44) == 2 &&
+           disk_u32(sector + 48) == 0x00060001 && !sector[64 + 1] && sector[66] == 0x29 &&
+           match(sector + 67, (const uint8_t *)"MRDD", 4) && sector[510] == 0x55 && sector[511] == 0xaa;
+}
+
+static bool data_device(uint64_t *volume_sectors) {
+    if (!io || installing || !supports_flush || !volume_sectors || kind != INSTALLED ||
+        capacity != OS_INSTALL_DATA_SECTORS)
+        return false;
+    if (!data_ready) {
+        data_ready = marked_target() && installed_layout() &&
+                     data_bpb(OS_DATA_PARTITION_START) && data_bpb(OS_DATA_PARTITION_START + 6);
+        if (!data_ready) return false;
+    }
+    *volume_sectors = OS_DATA_PARTITION_SECTORS;
+    return true;
+}
+
+static bool data_read(uint32_t relative_sector, void *block) {
+    if (!io || !data_ready || installing || !block || relative_sector >= OS_DATA_PARTITION_SECTORS ||
+        !transfer(OS_DATA_PARTITION_START + relative_sector, false))
+        return false;
+    uint8_t *out = block;
+    for (unsigned i = 0; i < BYTES; ++i) out[i] = sector[i];
+    return true;
+}
+
+static bool data_write(uint32_t relative_sector, const void *block) {
+    if (!io || !data_ready || installing || !block || relative_sector < OS_DATA_RESERVED_SECTORS ||
+        relative_sector >= OS_DATA_PARTITION_SECTORS)
+        return false;
+    return write_verified(OS_DATA_PARTITION_START + relative_sector, block);
+}
+
+static bool data_flush(void) {
+    return io && data_ready && !installing && request(0, BLK_FLUSH, 0);
+}
+
+const struct os_data_io_v1 *os_data_interface_v1(void) {
+    static const struct os_data_io_v1 callbacks = {
+        .version = OS_DATA_IO_ABI, .size = sizeof(struct os_data_io_v1),
+        .device = data_device, .read = data_read, .write = data_write, .flush = data_flush
+    };
+    uint64_t ignored;
+    return data_device(&ignored) ? &callbacks : NULL;
+}
+#endif
 
 static bool language_slot(bool writing) {
     if (!io || installing || !supports_flush) return false;
@@ -389,7 +515,7 @@ static bool os_target_begin(void) {
 }
 
 static bool os_target_write(uint32_t lba, const uint8_t data[BYTES]) {
-    return installing && io && data && lba && lba < OS_INSTALL_SECTORS &&
+    return installing && io && data && lba && lba < capacity &&
            lba != TARGET_MARKER && lba != TARGET_LANGUAGE && write_verified(lba, data);
 }
 
@@ -412,12 +538,16 @@ static void os_target_cancel(void) {
     }
 }
 
+static uint32_t os_target_capacity(void) {
+    return capacity;
+}
+
 const struct os_install_io_v1 *os_target_interface_v1(void) {
     static const struct os_install_io_v1 operations = {
         .abi = OS_INSTALL_IO_ABI, .size = sizeof(struct os_install_io_v1),
         .stamp = os_target_stamp, .available = os_target_available,
         .begin = os_target_begin, .write = os_target_write,
-        .commit = os_target_commit, .cancel = os_target_cancel
+        .commit = os_target_commit, .cancel = os_target_cancel, .sectors = os_target_capacity
     };
     return os_target_available() ? &operations : NULL;
 }
