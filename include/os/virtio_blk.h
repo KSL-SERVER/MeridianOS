@@ -3,8 +3,8 @@
 
 #include <stdbool.h>
 
-/* Single console caller, with PIT running. Only explicitly marked images
- * qualify. The disk diagnostic still only runs on the original fixture. */
+/* One synchronous BSP caller, with PIT running. Probing enumerates the
+ * bounded Virtio inventory without writing to disk. */
 bool os_virtio_blk_init(void);
 /* True means the read/write check passed. False with a null reason means
  * no diagnostic disk was accepted and no check was attempted; a non-null
