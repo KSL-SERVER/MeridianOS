@@ -1,7 +1,7 @@
 name: Release ISO
 
 # 打包发布：推送 v* tag 时自动构建并发布 GitHub Release；也可手动运行输入版本号。
-# CNB 的 tag 由本流水线同步创建。tag 与 Release 标题只用版本号，如 v0.0.1。
+# CNB 的 tag 由本流水线同步创建。tag 与 Release 标题只用版本号，如 vX.Y.Z。
 
 on:
   push:
@@ -10,10 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（tag 与 Release 标题），例如 v0.0.1'
+        description: '版本号（tag 与 Release 标题），例如 vX.Y.Z'
         type: string
         required: true
-        default: 'v0.0.1'
 
 permissions:
   contents: read
@@ -23,19 +22,24 @@ jobs:
     name: Build ISO
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Validate version
+        id: version
         env:
           VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
-          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Version must look like v0.0.1"
+          if [[ "${#VERSION}" -gt 48 || ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected vMAJOR.MINOR.PATCH (48 characters maximum)"
             exit 1
           fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Install toolchain
         run: |
           sudo apt-get update
@@ -44,15 +48,13 @@ jobs:
       - name: Fetch and verify pinned tools from the GitHub archive
         run: make tools
       - name: Build and test
-        run: make -j2 CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 all check
+        run: make -j2 VERSION="$VERSION" CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 all check
       - name: Boot smoke (UEFI + Legacy BIOS)
-        run: make CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 smoke
+        run: make VERSION="$VERSION" CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 smoke
       - name: Package ISO
-        env:
-          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
-          make CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 iso
+          make VERSION="$VERSION" CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 iso
           mkdir -p release-files
           cp build/MeridianOS-x86_64.iso "release-files/MeridianOS-${VERSION}-x86_64.iso"
           (cd release-files && sha256sum -- *.iso > SHA256SUMS)
@@ -66,12 +68,14 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
-      group: release-${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      group: release-${{ needs.build.outputs.version }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +86,6 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -99,12 +102,14 @@ jobs:
     name: Mirror to CNB Release
     # 与 GitHub Release 并行：只依赖构建，不等 GitHub 发布完成。
     needs: build
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     concurrency:
-      group: cnb-release-${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      group: cnb-release-${{ needs.build.outputs.version }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -117,7 +122,6 @@ jobs:
       - name: Sync release tag to CNB
         env:
           CNB_GIT_TOKEN: ${{ secrets.GIT_PASSWORD }}
-          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           : "${CNB_GIT_TOKEN:?Missing GIT_PASSWORD secret}"
@@ -139,7 +143,6 @@ jobs:
       - name: Ensure CNB Release exists
         env:
           CNB_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN || secrets.GIT_PASSWORD }}
-          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           url="https://api.cnb.cool/SDCOM/MeridianOS/-/releases"
@@ -161,7 +164,6 @@ jobs:
       - name: Upload attachments to CNB Release
         env:
           CNB_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN || secrets.GIT_PASSWORD }}
-          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
           files=$(cd release-files && ls | paste -sd, -)
