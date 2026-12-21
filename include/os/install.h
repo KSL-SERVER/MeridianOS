@@ -6,11 +6,18 @@
 
 enum { OS_INSTALL_DISK_LIMIT = 4 };
 enum os_install_disk_status_v1 {
-    OS_INSTALL_DISK_CANDIDATE = 1, /* Complete blank scan remains mandatory. */
+    OS_INSTALL_DISK_CANDIDATE = 1, /* Selectable. NOT proof that the device is empty. */
     OS_INSTALL_DISK_PROTECTED,
     OS_INSTALL_DISK_READONLY,
     OS_INSTALL_DISK_UNSUPPORTED,
     OS_INSTALL_DISK_ERROR,
+};
+enum os_install_result_v1 {
+    OS_INSTALL_OK = 0,
+    OS_INSTALL_CHANGED, /* Identity or metadata no longer matches the selection. */
+    OS_INSTALL_PROTECTED,
+    OS_INSTALL_IO_ERROR,
+    OS_INSTALL_FAILED,
 };
 enum os_install_disk_type_v1 {
     OS_INSTALL_DISK_VIRTIO = 1,
@@ -36,9 +43,16 @@ bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *cont
 uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit);
 bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
                                 void (*progress)(void *, unsigned), void *context);
-/* New wizard path requires a valid snapshot language. A NULL disk selects
- * the original, separately restricted marked automation path. */
+/* These older calls retain their blank-only policy. A NULL disk selects
+ * the separately restricted marked automation path. */
 bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
                                  void (*progress)(void *, unsigned), void *context);
+
+/* Destructive Live wizard only. Requires a fresh inventory entry and
+ * explicit confirmation of the exact target and loss of its old layout.
+ * Quick format is not secure erasure. Never accepts NULL or a fixture. */
+enum os_install_result_v1 os_install_run_confirmed_v1(
+    const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
+    void (*progress)(void *, unsigned), void *context);
 
 #endif

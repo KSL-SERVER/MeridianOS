@@ -72,7 +72,11 @@ struct drive {
     uint64_t reported_sectors, identity;
     uint16_t count, io, previous_command;
     uint8_t status, type, state, port, sata_index;
-    bool installing, data_ready, supports_flush;
+    bool installing, data_ready, supports_flush, replacing;
+#if OS_SHELL_INSTALLER
+    bool snapshot_valid;
+    uint32_t snapshot[4];
+#endif
 };
 static struct drive drives[OS_INSTALL_DISK_LIMIT];
 static struct drive *unit, *fixture, *local_disk;
@@ -165,7 +169,8 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
             !((unit->kind == DEMO && (lba == TEST_LBA || lba == DEMO_LANGUAGE)) ||
               ((unit->kind == TARGET || unit->kind == INSTALLED) && lba == TARGET_LANGUAGE) ||
               (unit->installing && ((unit->kind == TARGET && lba != TARGET_MARKER) ||
-                                     unit->kind == BLANK)) || data_writable_lba(lba) || manager_writable_lba(lba)))))
+                                     unit->kind == BLANK || (unit->replacing && unit->kind == PROTECTED))) ||
+              data_writable_lba(lba) || manager_writable_lba(lba)))))
         return fail("invalid request or device not ready");
 
 #if OS_AHCI
@@ -334,6 +339,7 @@ static bool probe_drive(unsigned index) {
         const bool no_marker = match(unit->sector, blank_sector, BYTES);
         if (!transfer(0, false)) return false;
         unit->state = OS_INSTALL_DISK_PROTECTED;
+        unit->kind = PROTECTED;
         if (match(unit->sector, blank_sector, BYTES)) {
             /* A marker alone can never grant SATA write access. Only the
              * existing Virtio single-disk fixture supports automated setup. */
@@ -345,7 +351,7 @@ static bool probe_drive(unsigned index) {
         } else if (marked && capacity_ok() && unit->sector[510] == 0x55 && unit->sector[511] == 0xaa &&
                    match(unit->sector + 440, (const uint8_t *)"MRDN", 4)) {
             unit->kind = INSTALLED;
-        } else unit->kind = PROTECTED;
+        }
         os_log(unit->type == OS_INSTALL_DISK_AHCI ? "AHCI: sd" : "VIRTIO-BLK: vd"); os_log_uint(index);
         switch (unit->kind) {
         case TARGET: os_log(" marked target "); break;
@@ -538,7 +544,7 @@ static bool blank_target(bool marked) {
         if (!os_ahci_blank_v1(unit->sata_index)) {
             unit->kind = PROTECTED;
             unit->state = OS_INSTALL_DISK_PROTECTED;
-            os_log("AHCI: cannot verify empty install target\n");
+            os_log("AHCI: cannot verify empty disk\n");
             return false;
         }
         return same_device();
@@ -555,7 +561,7 @@ static bool blank_target(bool marked) {
             if (!match(p, blank_sector, BYTES) || (marked && lba + i == TARGET_MARKER)) {
                 unit->kind = PROTECTED;
                 unit->state = OS_INSTALL_DISK_PROTECTED;
-                os_log("VIRTIO-BLK: non-empty install target\n");
+                os_log("VIRTIO-BLK: non-empty disk\n");
                 return false;
             }
         }
@@ -793,19 +799,133 @@ static bool os_target_begin(void) {
     return true;
 }
 
-static bool os_target_begin_selected(const struct os_install_disk_v1 *selection) {
-    if (transaction || !selection || !selection->ordinal || selection->ordinal > found ||
+static bool selection_matches(const struct os_install_disk_v1 *selection) {
+    if (transaction || editing || !selection || !selection->ordinal || selection->ordinal > found ||
         found > OS_INSTALL_DISK_LIMIT) return false;
     unit = &drives[selection->ordinal - 1];
-    if (!capacity_ok() || unit->state != OS_INSTALL_DISK_CANDIDATE || selection->identity != unit->identity ||
-        selection->sectors != unit->reported_sectors || selection->type != unit->type ||
-        selection->bus != unit->pci.bus || selection->device != unit->pci.device ||
-        selection->function != unit->pci.function ||
-        (unit->type == OS_INSTALL_DISK_AHCI && selection->port != unit->port) ||
+    return selection->identity && selection->identity == unit->identity &&
+           selection->sectors == unit->reported_sectors && selection->type == unit->type &&
+           selection->bus == unit->pci.bus && selection->device == unit->pci.device &&
+           selection->function == unit->pci.function && selection->port == unit->port;
+}
+
+static bool os_target_begin_selected(const struct os_install_disk_v1 *selection) {
+    if (!selection_matches(selection) || !capacity_ok() || unit->state != OS_INSTALL_DISK_CANDIDATE ||
         !blank_target(false)) return false;
     unit->installing = true;
     transaction = unit;
     return true;
+}
+
+/* The Live wizard may replace foreign layouts after confirmation. Never
+ * infer a safe target just from an empty MBR. Protect project media even
+ * if presented as a resized SATA disk, not just as USB or ATAPI. The boot
+ * ABI has no arbitrary firmware-to-block-device mapping; these are the
+ * formats produced by our build, not a generic hotplug/source detector. */
+enum { BOOT_START = 2048, GPT_TAIL = 33 };
+static bool reserved_media(const uint8_t *mbr) {
+    const uint8_t *marker = mbr + TARGET_MARKER * BYTES;
+    const uint8_t *payload = mbr + 33 * BYTES;
+    return match(mbr + 440, (const uint8_t *)"MRDN", 4) ||
+           match(mbr + 440, (const uint8_t *)"MRDU", 4) ||
+           match(mbr + 384, (const uint8_t *)"MERIDIAN_DATA_MBR_V1", 20) ||
+           match(marker, (const uint8_t *)"MERIDIAN_INSTALL_", 17) ||
+           (mbr[446] == 0x80 && mbr[450] == 0xef &&
+            disk_u32(mbr + 454) == BOOT_START && disk_u32(mbr + 458) == 129024) ||
+           (mbr[0] == 0xfa && mbr[1] == 0xea && payload[0] == 'M' && payload[1] == 'Z');
+}
+
+/* A menu can remain open on another VT. Pin the first accepted layout
+ * snapshot for the boot, so a second list cannot refresh an old approval.
+ * CRC detects stale layout metadata, not malicious devices. Management
+ * mutations also bump epoch; managed volumes are never installer targets. */
+static enum os_install_result_v1 inspect_target(bool listing) {
+    if (!operational()) return OS_INSTALL_IO_ERROR;
+    if (unit->installing || !capacity_ok() || !unit->supports_flush || unit->epoch ||
+        unit == local_disk || unit == mounted || unit->data_ready ||
+        (unit->kind != PROTECTED && unit->kind != BLANK)) return OS_INSTALL_PROTECTED;
+    bool changed;
+    if (!recheck_device(&changed)) return changed ? OS_INSTALL_CHANGED : OS_INSTALL_IO_ERROR;
+    const uint8_t *p = unit->sector;
+    uint32_t sample[4];
+    if (!request(0, BLK_IN, TARGET_LANGUAGE + 1)) return OS_INSTALL_IO_ERROR;
+    if (reserved_media(p)) return OS_INSTALL_PROTECTED;
+    sample[0] = gpt_crc(p, (TARGET_LANGUAGE + 1) * BYTES);
+    if (!request(unit->capacity - GPT_TAIL, BLK_IN, GPT_TAIL)) return OS_INSTALL_IO_ERROR;
+    sample[1] = gpt_crc(p, GPT_TAIL * BYTES);
+    if (!transfer(BOOT_START, false)) return OS_INSTALL_IO_ERROR;
+    if (match(p + 3, (const uint8_t *)"MERIDIAN", 8) &&
+        match(p + 67, (const uint8_t *)"MRDN", 4)) return OS_INSTALL_PROTECTED;
+    sample[2] = gpt_crc(p, BYTES);
+    if (!transfer(64, false)) return OS_INSTALL_IO_ERROR; // ISO9660 primary descriptor
+    if (match(p + 1, (const uint8_t *)"CD001", 5) &&
+        match(p + 40, (const uint8_t *)"MERIDIANOS", 10)) return OS_INSTALL_PROTECTED;
+    sample[3] = gpt_crc(p, BYTES);
+    if (!unit->snapshot_valid) {
+        if (!listing) return OS_INSTALL_CHANGED;
+        for (unsigned i = 0; i < 4; ++i) unit->snapshot[i] = sample[i];
+        unit->snapshot_valid = true;
+    } else {
+        for (unsigned i = 0; i < 4; ++i)
+            if (sample[i] != unit->snapshot[i]) return OS_INSTALL_CHANGED;
+    }
+    return OS_INSTALL_OK;
+}
+
+static uint32_t os_target_list(struct os_install_disk_v1 *out, uint32_t limit) {
+    const uint32_t count = os_disk_list_v1(out, limit);
+    if (count > OS_INSTALL_DISK_LIMIT || editing) return count;
+    for (uint32_t i = 0; i < count && i < limit; ++i) {
+        unit = &drives[i];
+        if (unit->state != OS_INSTALL_DISK_CANDIDATE && unit->state != OS_INSTALL_DISK_PROTECTED)
+            continue;
+        const enum os_install_result_v1 status = inspect_target(true);
+        out[i].state = status == OS_INSTALL_OK ? OS_INSTALL_DISK_CANDIDATE :
+                       status == OS_INSTALL_IO_ERROR ? OS_INSTALL_DISK_ERROR : OS_INSTALL_DISK_PROTECTED;
+    }
+    return count;
+}
+
+static bool readable_metadata(uint32_t start, uint32_t count) {
+    while (count) {
+        const unsigned n = count < SCAN_SECTORS ? count : SCAN_SECTORS;
+        if (!request(start, BLK_IN, n)) return false;
+        start += n;
+        count -= n;
+    }
+    return true;
+}
+
+static enum os_install_result_v1 os_target_begin_confirmed(const struct os_install_disk_v1 *disk) {
+    if (!selection_matches(disk)) return OS_INSTALL_CHANGED;
+    if (disk->state != OS_INSTALL_DISK_CANDIDATE) return OS_INSTALL_PROTECTED;
+    const enum os_install_result_v1 result = inspect_target(false);
+    if (result != OS_INSTALL_OK) return result;
+    /* Read before writing, but never require the metadata to be zero.
+     * This preflight has a fixed upper bound even on a 64 GiB disk. */
+    if (!readable_metadata(BOOT_START, OS_DATA_ROOT + 3) ||
+        (unit->capacity >= OS_INSTALL_DATA_SECTORS &&
+         !readable_metadata(OS_DATA_PARTITION_START, OS_DATA_ROOT + 1))) return OS_INSTALL_IO_ERROR;
+    bool changed;
+    if (!recheck_device(&changed)) return changed ? OS_INSTALL_CHANGED : OS_INSTALL_IO_ERROR;
+    unit->installing = unit->replacing = true;
+    transaction = unit;
+    os_log("INSTALL: selected disk revalidated; replacing layout, no blank scan\n");
+    return OS_INSTALL_OK;
+}
+
+static bool os_target_prepare_confirmed(void) {
+    if (!transaction || !transaction->replacing || !transaction->installing) return false;
+    unit = transaction;
+    /* Unpublish the previous boot records first. Cover both entire GPT
+     * arrays (including LBA 33), settings/marker, both FATs, roots and
+     * the two EFI directory clusters. Unallocated file data is not wiped. */
+    return clear_metadata(0, TARGET_LANGUAGE + 1) &&
+           clear_metadata(unit->capacity - GPT_TAIL, GPT_TAIL) &&
+           request(0, BLK_FLUSH, 0) &&
+           clear_metadata(BOOT_START, OS_DATA_ROOT + 3) &&
+           (unit->capacity < OS_INSTALL_DATA_SECTORS ||
+            clear_metadata(OS_DATA_PARTITION_START, OS_DATA_ROOT + 1));
 }
 
 /* Do not turn an active install into general write access to the gap
@@ -834,7 +954,7 @@ static bool commit_target(const uint8_t mbr[BYTES], unsigned language) {
     if (!transaction || !mbr) return false;
     unit = transaction;
     if (!unit->installing || !same_device()) return false;
-    const bool unmarked = unit->kind == BLANK;
+    const bool unmarked = unit->replacing || unit->kind == BLANK;
     if (unmarked) {
         if (!transfer(TARGET_MARKER, false) || !match(unit->sector, blank_sector, BYTES)) return false;
     } else if (!marked_target()) return false;
@@ -846,7 +966,7 @@ static bool commit_target(const uint8_t mbr[BYTES], unsigned language) {
     if (unmarked && !write_verified(TARGET_MARKER, install_marker())) return false;
     if (!request(0, BLK_FLUSH, 0) || !write_verified(0, mbr) ||
         !request(0, BLK_FLUSH, 0)) return false;
-    unit->installing = false;
+    unit->installing = unit->replacing = false;
     unit->kind = INSTALLED;
     unit->state = OS_INSTALL_DISK_PROTECTED;
     transaction = NULL;
@@ -865,7 +985,7 @@ static void os_target_cancel(void) {
     if (transaction) {
         unit = transaction;
         transaction = NULL;
-        unit->installing = false;
+        unit->installing = unit->replacing = false;
         (void)fail("installation interrupted; check target before use");
     }
 }
@@ -880,8 +1000,9 @@ const struct os_install_io_v1 *os_target_interface_v1(void) {
         .stamp = os_target_stamp, .available = os_target_available,
         .begin = os_target_begin, .write = os_target_write,
         .commit = os_target_commit, .cancel = os_target_cancel, .sectors = os_target_capacity,
-        .list = os_disk_list_v1, .begin_selected = os_target_begin_selected,
-        .commit_localized = os_target_commit_localized
+        .list = os_target_list, .begin_selected = os_target_begin_selected,
+        .commit_localized = os_target_commit_localized,
+        .begin_confirmed = os_target_begin_confirmed, .prepare_confirmed = os_target_prepare_confirmed
     };
     return &operations;
 }

@@ -2,6 +2,7 @@
 #define OS_MODULE_SERVICES_H
 
 #include <os/dirent.h>
+#include <os/install.h>
 #include <os/module.h>
 #include <os/boot.h>
 #include <os/tty.h>
@@ -9,7 +10,6 @@
 struct os_shell;
 struct os_data_io_v1;
 struct os_install_io_v1;
-struct os_install_disk_v1;
 
 enum os_builtin_module_v1 {
     OS_MOD_TTY = 1, OS_MOD_STORAGE, OS_MOD_TOOLS, OS_MOD_LOCALE,
@@ -56,6 +56,8 @@ struct os_installer_module_v1 {
     bool (*run_selected)(const struct os_install_disk_v1 *, bool, void (*)(void *, unsigned), void *);
     bool (*run_localized)(const struct os_install_disk_v1 *, bool, unsigned,
                           void (*)(void *, unsigned), void *);
+    enum os_install_result_v1 (*run_confirmed)(const struct os_install_disk_v1 *, bool,
+                                               unsigned, void (*)(void *, unsigned), void *);
 };
 
 int os_builtin_modules_boot_v1(const struct os_framebuffer *fb, bool storage_ready);

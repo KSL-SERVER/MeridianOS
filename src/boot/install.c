@@ -31,6 +31,12 @@ bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uef
     (void)disk; (void)uefi; (void)language; (void)progress; (void)context;
     return false;
 }
+enum os_install_result_v1 os_install_run_confirmed_v1(
+    const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
+    void (*progress)(void *, unsigned), void *context) {
+    (void)disk; (void)uefi; (void)language; (void)progress; (void)context;
+    return OS_INSTALL_FAILED;
+}
 #else
 static const struct os_install_io_v1 *target;
 static bool running;
@@ -46,9 +52,10 @@ bool os_install_bind_v1(const struct os_install_io_v1 *provider) {
     return true;
 }
 
-/* Disk format: one 62 MiB FAT32 partition at 1 MiB. The verified blank
- * target supplies all zero padding, unallocated FAT entries and empty data
- * sectors. Legacy stage 2 loads the fixed contiguous KERNEL.BIN extent
+/* Disk format: one 62 MiB FAT32 boot partition at 1 MiB. The provider
+ * verifies blank media for legacy callers or clears all format metadata
+ * for a confirmed replacement. Never rely on unallocated file data being
+ * zero. Legacy stage 2 loads the fixed contiguous KERNEL.BIN extent
  * directly, not a second copy outside the partition. Do not defragment it. */
 enum {
     SECTOR = OS_INSTALL_SECTOR_BYTES,
@@ -173,7 +180,7 @@ static bool gpt(uint32_t sectors) {
         put32(header + 84, 128);
         put32(header + 88, checksum);
         put32(header + 16, crc32(header, 92));
-        // Only the first sector has entries; the entire array was checked blank.
+        // Only the first sector has entries; the provider ensures a zeroed tail.
         if (!target->write(table, entries) ||
             !target->write(backup ? last : 1, header)) return false;
     }
@@ -269,19 +276,29 @@ uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit) {
            disks && limit <= OS_INSTALL_DISK_LIMIT ? target->list(disks, limit) : 0;
 }
 
-static bool run(const struct os_install_disk_v1 *selected, uint32_t sectors, bool uefi, unsigned language,
-                void (*progress)(void *, unsigned), void *context) {
-    if (language && (target->size < sizeof *target || !target->commit_localized)) return false;
+static enum os_install_result_v1 run(const struct os_install_disk_v1 *selected, uint32_t sectors,
+                                     bool uefi, unsigned language, bool confirmed,
+                                     void (*progress)(void *, unsigned), void *context) {
+    if (language && (target->size < offsetof(struct os_install_io_v1, begin_confirmed) ||
+                     !target->commit_localized)) return OS_INSTALL_FAILED;
     running = true;
     progress(context, 0);
-    if (!(selected ? target->begin_selected(selected) : target->begin())) {
+    enum os_install_result_v1 status = OS_INSTALL_OK;
+    if (confirmed) status = target->begin_confirmed(selected);
+    else if (!(selected ? target->begin_selected(selected) : target->begin())) status = OS_INSTALL_FAILED;
+    if (status != OS_INSTALL_OK) {
         running = false;
-        return false;
+        return status;
     }
-    if (target_sectors(selected) != sectors) goto failed;
+    if (target_sectors(selected) != sectors) {
+        status = OS_INSTALL_CHANGED;
+        goto failed;
+    }
     uint8_t mbr[SECTOR] = {0};
     partition_record(mbr, uefi, sectors);
     progress(context, 10);
+    status = OS_INSTALL_IO_ERROR;
+    if (confirmed && !target->prepare_confirmed()) goto failed;
     if (!format_volume(PART, uefi) ||
         (sectors >= OS_INSTALL_DATA_SECTORS && !format_data())) goto failed;
     progress(context, 30);
@@ -297,15 +314,16 @@ static bool run(const struct os_install_disk_v1 *selected, uint32_t sectors, boo
     if (!(language ? target->commit_localized(mbr, language) : target->commit(mbr))) goto failed;
     progress(context, 100);
     running = false;
-    return true;
+    return OS_INSTALL_OK;
 failed:
     target->cancel();
     running = false;
-    return false;
+    return status;
 }
 
 bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
-    return progress && os_install_available_v1() && run(NULL, target_sectors(NULL), uefi, 0, progress, context);
+    return progress && os_install_available_v1() &&
+           run(NULL, target_sectors(NULL), uefi, 0, false, progress, context) == OS_INSTALL_OK;
 }
 
 static bool selected_ready(const struct os_install_disk_v1 *disk) {
@@ -317,13 +335,24 @@ static bool selected_ready(const struct os_install_disk_v1 *disk) {
 bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
                                 void (*progress)(void *, unsigned), void *context) {
     return progress && selected_ready(disk) &&
-           run(disk, (uint32_t)disk->sectors, uefi, 0, progress, context);
+           run(disk, (uint32_t)disk->sectors, uefi, 0, false, progress, context) == OS_INSTALL_OK;
 }
 
 bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
                                  void (*progress)(void *, unsigned), void *context) {
     if (!progress || !os_language_valid_v1(language) ||
         !(disk ? selected_ready(disk) : os_install_available_v1())) return false;
-    return run(disk, disk ? (uint32_t)disk->sectors : target_sectors(NULL), uefi, language, progress, context);
+    return run(disk, disk ? (uint32_t)disk->sectors : target_sectors(NULL), uefi, language, false,
+               progress, context) == OS_INSTALL_OK;
+}
+
+enum os_install_result_v1 os_install_run_confirmed_v1(
+    const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
+    void (*progress)(void *, unsigned), void *context) {
+    if (!progress || !os_language_valid_v1(language) || !payload_ready() ||
+        target->size < sizeof *target || !target->begin_confirmed || !target->prepare_confirmed)
+        return OS_INSTALL_FAILED;
+    if (!selected_ready(disk)) return OS_INSTALL_PROTECTED;
+    return run(disk, (uint32_t)disk->sectors, uefi, language, true, progress, context);
 }
 #endif

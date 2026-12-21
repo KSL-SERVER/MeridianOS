@@ -19,9 +19,9 @@ static inline bool os_install_capacity_v1(uint8_t type, uint64_t sectors) {
 }
 
 /* Bounded transaction capability. The original marker-only prefix remains
- * usable by automated tests. Optional normal install validates the selected
- * device identity and scans the blank disk again before any write. Both
- * paths write LBA 0 last. No general-purpose raw write API is exposed. */
+ * usable by automated tests. Legacy callers still require a blank target.
+ * The separate confirmed path invalidates old metadata before formatting.
+ * All paths publish the bootable MBR last. No general raw write API. */
 struct os_install_io_v1 {
     uint32_t abi, size;
     uint64_t (*stamp)(void);
@@ -38,6 +38,11 @@ struct os_install_io_v1 {
     /* Stage the installed locale on the selected target, verify and flush
      * it before writing the final boot record. Older providers may omit it. */
     bool (*commit_localized)(const uint8_t mbr[OS_INSTALL_SECTOR_BYTES], unsigned language);
+    /* Optional tail. begin_confirmed only validates and opens the transaction;
+     * prepare_confirmed clears the exact metadata regions the formatter
+     * otherwise assumes are blank. Neither is used for marked automation. */
+    enum os_install_result_v1 (*begin_confirmed)(const struct os_install_disk_v1 *);
+    bool (*prepare_confirmed)(void);
 };
 
 /* Platform provider, valid for this boot. NULL when no target is eligible. */
