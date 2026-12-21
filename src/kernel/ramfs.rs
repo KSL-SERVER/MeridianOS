@@ -1,0 +1,441 @@
+#![no_std]
+
+// Stage 2 shell workspace, not the stage 3 persistent VFS. A node owns a
+// single fixed block. Directories store only a parent ID and a name. No
+// links or recursive removal: every non-root node has exactly one parent.
+use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
+
+const SLOTS: usize = 32;
+const BLOCK: usize = 1024;
+const TTYS: usize = 2;
+const NAME: usize = 31;
+const FILE: u8 = 1;
+const DIR: u8 = 2;
+const ROOT: usize = 0;
+
+#[derive(Copy, Clone)]
+struct Text<const N: usize> {
+    data: [u8; N],
+    used: usize,
+}
+
+impl<const N: usize> Text<N> {
+    const EMPTY: Self = Self { data: [0; N], used: 0 };
+
+    fn bytes(&self) -> &[u8] {
+        self.data.get(..self.used).unwrap_or_default()
+    }
+
+    fn append(&mut self, src: &[u8]) {
+        // Callers check the whole operation (including any trailing LF)
+        // before appending. Never expose a partially written line.
+        if let Some(dst) = self.data.get_mut(self.used..self.used + src.len()) {
+            for (to, from) in dst.iter_mut().zip(src) { *to = *from; }
+            self.used += src.len();
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct Node {
+    kind: u8,
+    parent: usize,
+    name: Text<NAME>,
+    body: Text<BLOCK>,
+}
+
+impl Node {
+    const EMPTY: Self = Self { kind: 0, parent: 0, name: Text::EMPTY, body: Text::EMPTY };
+    fn rename(&mut self, parent: usize, name: &[u8]) {
+        self.parent = parent;
+        self.name.used = 0;
+        self.name.append(name);
+    }
+    fn matches(&self, parent: usize, name: &[u8]) -> bool {
+        self.kind != 0 && self.parent == parent && same(self.name.bytes(), name)
+    }
+}
+
+#[derive(Copy, Clone)]
+struct Session {
+    cwd: usize,
+    draft: Node, // kind == FILE only while editing; saved explicitly
+}
+
+const EMPTY_SESSION: Session = Session { cwd: ROOT, draft: Node::EMPTY };
+
+struct Fs {
+    nodes: [Node; SLOTS + 1], // zero is the permanent root
+    sessions: [Session; TTYS],
+}
+
+#[derive(Clone, Copy)]
+enum Message {
+    Syntax, Missing, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
+    Full, TooLong, TooLarge, Cycle, Editor, Saved, Cancelled, Empty, Capacity,
+}
+
+use Message::*;
+type Result<T> = core::result::Result<T, Message>;
+
+impl Message {
+    fn text(self, lang: u32) -> &'static str {
+        let (en, cn, tw) = match self {
+            Syntax => ("Invalid arguments. Type help.\n", "参数错误，请输入 help。\n", "參數錯誤，請輸入 help。\n"),
+            Missing => ("Path not found.\n", "找不到路径。\n", "找不到路徑。\n"),
+            Invalid => ("Invalid path.\n", "路径无效。\n", "路徑無效。\n"),
+            NotDir => ("Not a directory.\n", "不是目录。\n", "不是目錄。\n"),
+            IsDir => ("Expected a file.\n", "需要文件。\n", "需要檔案。\n"),
+            Exists => ("Destination exists.\n", "目标已存在。\n", "目標已存在。\n"),
+            Busy => ("In use.\n", "正在使用。\n", "正在使用。\n"),
+            NotEmpty => ("Directory not empty.\n", "目录非空。\n", "目錄非空。\n"),
+            Full => ("RAMFS full.\n", "内存盘已满。\n", "記憶體磁碟已滿。\n"),
+            TooLong => ("Name exceeds 31 bytes.\n", "名称超过 31 字节。\n", "名稱超過 31 位元組。\n"),
+            TooLarge => ("File exceeds 1024 bytes. Line rejected.\n", "文件超过 1024 字节，本行未写入。\n", "檔案超過 1024 位元組，本行未寫入。\n"),
+            Cycle => ("Cannot move a directory into itself.\n", "不能移到自身目录内。\n", "不能移到自身目錄內。\n"),
+            Editor => ("Append lines | :p print  :d drop last  :clear erase  :wq save  :q cancel\n",
+                       "追加行 | :p 查看  :d 删除末行  :clear 清空  :wq 保存  :q 取消\n",
+                       "追加行 | :p 查看  :d 刪除末行  :clear 清空  :wq 儲存  :q 取消\n"),
+            Saved => ("Saved in RAM.\n", "已保存到内存。\n", "已儲存到記憶體。\n"),
+            Cancelled => ("Edit cancelled.\n", "已取消编辑。\n", "已取消編輯。\n"),
+            Empty => ("(empty)\n", "（空）\n", "（空）\n"),
+            Capacity => (" slots used; 1024 bytes/file; volatile\n", " 项已用；每文件 1024 字节，重启清空\n", " 項已用；每檔案 1024 位元組，重啟清空\n"),
+        };
+        match lang { 2 => cn, 3 => tw, _ => en }
+    }
+}
+
+type Emit = extern "C" fn(*mut c_void, *const u8, usize);
+struct Output { lang: u32, emit: Emit, ctx: *mut c_void }
+
+impl Output {
+    fn write(&self, bytes: &[u8]) {
+        if !bytes.is_empty() { (self.emit)(self.ctx, bytes.as_ptr(), bytes.len()); }
+    }
+
+    fn message(&self, msg: Message) { self.write(msg.text(self.lang).as_bytes()); }
+
+    fn number(&self, n: usize) {
+        if n >= 10 { self.number(n / 10); }
+        self.write(&[b'0' + (n % 10) as u8]);
+    }
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x,y)| x == y)
+}
+
+fn word(input: &[u8]) -> (&[u8], &[u8]) {
+    let skip_spaces = |s: &mut &'_ [u8]| {
+        while let [b' ', rest @ ..] = *s { *s = rest; }
+    };
+    let mut s = input;
+    skip_spaces(&mut s);
+    let len = s.iter().position(|&b| b == b' ').unwrap_or(s.len());
+    let name = s.get(..len).unwrap_or_default();
+    s = s.get(len..).unwrap_or_default();
+    skip_spaces(&mut s);
+    (name, s)
+}
+
+struct Place<'a> { parent: usize, name: &'a [u8], id: Option<usize> }
+
+impl Fs {
+    fn get(&self, id: usize) -> Result<&Node> { self.nodes.get(id).ok_or(Invalid) }
+    fn get_mut(&mut self, id: usize) -> Result<&mut Node> { self.nodes.get_mut(id).ok_or(Invalid) }
+    fn free(&self) -> Result<usize> {
+        self.nodes.iter().position(|n| n.kind == 0).ok_or(Full)
+    }
+    fn lookup(&self, parent: usize, name: &[u8]) -> Option<usize> {
+        self.nodes.iter().position(|n| n.matches(parent, name))
+    }
+    fn writable(&self, parent: usize, name: &[u8]) -> Result<()> {
+        if name.is_empty() { return Err(Invalid); }
+        if self.sessions.iter().any(|s| s.draft.matches(parent, name)) { return Err(Busy); }
+        Ok(())
+    }
+
+    // Do not lexically collapse "missing/.." or "file/..". All non-final
+    // components must exist and be directories; a missing leaf may be created.
+    fn locate<'a>(&self, cwd: usize, path: &'a [u8], mkdir: bool) -> Result<Place<'a>> {
+        if path.is_empty() { return Err(Syntax); }
+        let mut dir = if path.first() == Some(&b'/') { ROOT } else { cwd };
+        let mut parts = path.split(|&b| b == b'/').filter(|p| !p.is_empty()).peekable();
+        while let Some(part) = parts.next() {
+            if part == b"." { continue; }
+            if part == b".." { dir = self.get(dir)?.parent; continue; }
+            if part.len() > NAME { return Err(TooLong); }
+            let id = self.lookup(dir, part);
+            if parts.peek().is_none() {
+                if path.last() == Some(&b'/') {
+                    match id {
+                        Some(i) if self.get(i)?.kind != DIR => return Err(NotDir),
+                        None if !mkdir => return Err(Missing),
+                        _ => {}
+                    }
+                }
+                return Ok(Place {parent: dir, name: part, id});
+            }
+            dir = id.ok_or(Missing)?;
+            if self.get(dir)?.kind != DIR { return Err(NotDir); }
+        }
+        // Root, "." and ".." are meaningful for reading but not mutations.
+        Ok(Place { parent: dir, name: b"", id: Some(dir) })
+    }
+
+    fn pwd(&self, mut id: usize, out: &Output) -> Result<()> {
+        let mut path = [ROOT; SLOTS];
+        for elem in &mut path {
+            if id == ROOT { break; }
+            *elem = id;
+            id = self.get(id)?.parent;
+        }
+        if id != ROOT { return Err(Cycle); }
+        out.write(b"/");
+        let mut separator = false;
+        for &node in path.iter().rev().filter(|&&id| id != ROOT) {
+            if separator { out.write(b"/"); }
+            separator = true;
+            out.write(self.get(node)?.name.bytes());
+        }
+        out.write(b"\n");
+        Ok(())
+    }
+
+    fn list(&self, id: usize, out: &Output) -> Result<()> {
+        let entry = self.get(id)?;
+        if entry.kind == FILE {
+            out.write(entry.name.bytes());
+            out.write(b"\n");
+            return Ok(());
+        }
+        let mut empty = true;
+        for n in self.nodes.iter().skip(1).filter(|n| n.kind != 0 && n.parent == id) {
+            empty = false;
+            out.write(n.name.bytes());
+            out.write(if n.kind == DIR { b"/\n" } else { b"\n" });
+        }
+        if empty { out.message(Empty); }
+        Ok(())
+    }
+
+    fn transfer(&mut self, src: Place, cwd: usize, dst: &[u8], mv: bool) -> Result<()> {
+        let id = src.id.ok_or(Missing)?;
+        if src.name.is_empty() { return Err(Invalid); }
+        if !mv && self.get(id)?.kind == DIR { return Err(IsDir); }
+        let target = self.locate(cwd, dst, false)?;
+        let (parent, name) = match target.id {
+            Some(dir) if self.get(dir)?.kind == DIR => (dir, src.name),
+            Some(_) => return Err(Exists),
+            None => (target.parent, target.name),
+        };
+        self.writable(parent, name)?;
+        if self.lookup(parent, name).is_some() { return Err(Exists); }
+        let dest = if mv {
+            self.writable(src.parent, src.name)?;
+            let mut ancestor = parent;
+            while ancestor != ROOT {
+                if ancestor == id { return Err(Cycle); }
+                ancestor = self.get(ancestor)?.parent;
+            }
+            id
+        } else {
+            let free = self.free()?;
+            *self.get_mut(free)? = *self.get(id)?;
+            free
+        };
+        self.get_mut(dest)?.rename(parent, name);
+        Ok(())
+    }
+    fn edit(&mut self, tty: usize, line: &[u8], out: &Output) -> Result<()> {
+        let draft = &mut self.sessions.get_mut(tty).ok_or(Invalid)?.draft;
+        let body = &mut draft.body;
+        match line {
+            b":q" => {
+                *draft = Node::EMPTY;
+                out.message(Cancelled);
+            }
+            b":wq" => {
+                // A new file takes its slot only on save, so cancel is a
+                // genuine no-op. A full disk leaves the draft recoverable.
+                let parent = draft.parent;
+                let name = draft.name.bytes();
+                let id = match self.nodes.iter().position(|n| n.matches(parent, name)) {
+                    Some(existing) => existing,
+                    None => self.nodes.iter().position(|n| n.kind == 0).ok_or(Full)?,
+                };
+                *self.nodes.get_mut(id).ok_or(Invalid)? = *draft;
+                *draft = Node::EMPTY;
+                out.message(Saved);
+            }
+            b":p" => out.write(body.bytes()),
+            b":clear" => body.used = 0,
+            b":d" => {
+                body.used = body.bytes().iter().rev().skip(1)
+                    .position(|&b| b == b'\n').map_or(0, |n| body.used - n - 1);
+            }
+            _ => {
+                // Prefix a command with an extra ':' to store it literally.
+                let text = match line { [b':', rest @ ..] if rest.first() == Some(&b':') => rest, _ => line };
+                if body.used + text.len() + 1 > BLOCK { return Err(TooLarge); }
+                body.append(text);
+                body.append(b"\n");
+            }
+        }
+        Ok(())
+    }
+
+    fn command(&mut self, tty: usize, line: &[u8], out: &Output) -> Result<bool> {
+        let session = self.sessions.get(tty).ok_or(Invalid)?;
+        if session.draft.kind == FILE {
+            self.edit(tty, line, out)?;
+            return Ok(true);
+        }
+        let cwd = session.cwd;
+        let (cmd, args) = word(line);
+        let (path, tail) = word(args);
+        match cmd {
+            b"ls" | b"cd" | b"mkdir" | b"touch" | b"rm" | b"cat" | b"edit" |
+            b"pwd" | b"df" => if !tail.is_empty() { return Err(Syntax); },
+            b"cp" | b"mv" => if tail.is_empty() || !word(tail).1.is_empty() { return Err(Syntax); },
+            b"write" => if tail.is_empty() { return Err(Syntax); },
+            _ => return Ok(false),
+        }
+        if cmd == b"pwd" || cmd == b"df" {
+            if !path.is_empty() { return Err(Syntax); }
+            if cmd == b"pwd" {
+                self.pwd(cwd, out)?;
+            } else {
+                let used = self.nodes.iter().skip(1).filter(|n| n.kind != 0).count();
+                out.write(b"RAMFS /  ");
+                out.number(used); out.write(b"/"); out.number(SLOTS);
+                out.message(Capacity);
+            }
+            return Ok(true);
+        }
+        let path = match (cmd, path) {
+            (b"cd", b"") => b"/".as_slice(),
+            (b"ls", b"") => b".".as_slice(),
+            _ => path,
+        };
+        let place = self.locate(cwd, path, cmd == b"mkdir")?;
+        let Place {parent, name, id} = place;
+        match cmd {
+            b"ls" => self.list(id.ok_or(Missing)?, out)?,
+            b"cd" => {
+                let dir = id.ok_or(Missing)?;
+                if self.get(dir)?.kind != DIR { return Err(NotDir); }
+                self.sessions.get_mut(tty).ok_or(Invalid)?.cwd = dir;
+            }
+            b"cat" => {
+                let file = self.get(id.ok_or(Missing)?)?;
+                if file.kind != FILE { return Err(IsDir); }
+                out.write(file.body.bytes());
+            }
+            b"cp" | b"mv" => self.transfer(place, cwd, tail, cmd == b"mv")?,
+            b"rm" => {
+                let index = id.ok_or(Missing)?;
+                self.writable(parent, name)?;
+                if self.sessions.iter().any(|s| s.cwd == index ||
+                        (s.draft.kind == FILE && s.draft.parent == index)) { return Err(Busy); }
+                if self.nodes.iter().any(|n| n.kind != 0 && n.parent == index) { return Err(NotEmpty); }
+                *self.get_mut(index)? = Node::EMPTY;
+            }
+            _ => {
+                self.writable(parent, name)?;
+                if let Some(i) = id {
+                    if cmd == b"mkdir" { return Err(Exists); }
+                    if self.get(i)?.kind == DIR { return Err(IsDir); }
+                }
+                if cmd == b"edit" {
+                    let draft = &mut self.sessions.get_mut(tty).ok_or(Invalid)?.draft;
+                    if let Some(i) = id {
+                        *draft = *self.nodes.get(i).ok_or(Invalid)?;
+                    } else {
+                        *draft = Node::EMPTY;
+                        draft.kind = FILE;
+                        draft.rename(parent, name);
+                    }
+                    out.write(draft.body.bytes());
+                    out.message(Editor);
+                } else {
+                    let index = match id { Some(i) => i, None => self.free()? };
+                    let entry = self.get_mut(index)?;
+                    if id.is_none() {
+                        entry.kind = if cmd == b"mkdir" { DIR } else { FILE };
+                        entry.rename(parent, name);
+                    }
+                    if cmd == b"write" {
+                        // TTY line limit is strictly smaller than BLOCK.
+                        entry.body.used = 0;
+                        entry.body.append(tail);
+                        entry.body.append(b"\n");
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+// No allocation, panic glue or spin-waits. The TTY pump is single-threaded;
+// reject reentry (including from an output callback) without aliasing Fs.
+struct Storage(UnsafeCell<Fs>);
+// SAFETY: only access through access(), guarded by HELD.
+unsafe impl Sync for Storage {}
+static HELD: AtomicBool = AtomicBool::new(false);
+static FS: Storage = Storage(UnsafeCell::new(Fs {
+    nodes: [Node::EMPTY; SLOTS + 1],
+    sessions: [EMPTY_SESSION; TTYS],
+}));
+
+fn access(tty: u32, f: impl FnOnce(&mut Fs, usize) -> bool) -> bool {
+    if tty as usize >= TTYS || HELD.swap(true, Ordering::Acquire) { return false; }
+    // SAFETY: the lock grants unique access until f returns. f cannot
+    // return a reference. No other code dereferences the stored pointer.
+    let fs = unsafe { &mut *FS.0.get() };
+    fs.nodes[ROOT].kind = DIR;
+    let result = f(fs, tty as usize);
+    HELD.store(false, Ordering::Release);
+    result
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn os_ramfs_open_v1(tty: u32) {
+    access(tty, |fs, i| {
+        if let Some(s) = fs.sessions.get_mut(i) { *s = EMPTY_SESSION; }
+        true
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn os_ramfs_cancel_v1(tty: u32) {
+    access(tty, |fs, i| {
+        if let Some(s) = fs.sessions.get_mut(i) { s.draft = Node::EMPTY; }
+        true
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn os_ramfs_editing_v1(tty: u32) -> bool {
+    access(tty, |fs, i| fs.sessions.get(i).is_some_and(|s| s.draft.kind == FILE))
+}
+
+/// # Safety
+/// Kernel callers supply a readable span for this call, a synchronous C
+/// callback and its valid context; the callback must not mutate the span.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_command_v1(
+    tty: u32, line: *const u8, len: usize, lang: u32, emit: Option<Emit>, ctx: *mut c_void,
+) -> bool {
+    let Some(emit) = emit else { return false; };
+    if line.is_null() || len >= 128 { return false; }
+    let bytes = unsafe { core::slice::from_raw_parts(line, len) };
+    if !bytes.iter().all(|b| (b' '..=b'~').contains(b)) { return false; }
+    let out = Output {lang, emit, ctx};
+    access(tty, |fs, i| match fs.command(i, bytes, &out) {
+        Ok(handled) => handled,
+        Err(msg) => { out.message(msg); true }
+    })
+}
+
