@@ -1,8 +1,6 @@
 name: Build and boot x86-64
+# 仅手动触发（维护者明确要求时在 Actions 运行），不随 push/PR 自动跑，省额度。
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
