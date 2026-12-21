@@ -49,35 +49,37 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 - `help` 分组列出指令。用 `version`、`uname` 查看开发映像和体系结构；`uptime` 显示 PIT 计时，`date` 读取 CMOS RTC（无时区转换，年份限 2000–2099）。`hostname` 和 `whoami` 显示当前内核 Shell 的固定标识，不代表用户账户或网络配置；`env` 显示内建会话变量。
 - `history` 显示每个 TTY 最近 12 条命令（不含编辑内容和安装确认，不落盘），`clear` 清除当前 TTY 的显示，`ps` 是内核线程视图，`free` 以 KiB 显示物理页分配器统计。`reboot` 和 `shutdown` 目前只实现 QEMU q35 电源控制；其他平台报不支持。
 - 文件命令：`ls [路径]`、`cd [目录]`、`pwd`、`cat 文件`、`write 文件 文本`（覆盖并追加换行）、`mkdir 目录`、`rm 路径`（不递归）、`cp 源文件 目标`、`mv 源 目标`、`touch 文件`。路径和内容输入目前限 ASCII；复制与移动拒绝覆盖，`touch` 不实现文件时间戳。
-- `edit 文件` 打开行编辑器；输入文本追加行，`:p` 预览、`:d` 删除末行、`:clear` 清空草稿、`:wq` 保存退出、`:q` 或 Ctrl+C 丢弃。两个 TTY 共享根目录，各自保留工作目录与编辑草稿。`df` 报告 RAMFS 占用，最多 32 个条目、每个名称 31 字节、每个文本文件 1024 字节（含换行）。重启会丢失文件；这不是阶段 3 的 VFS 或磁盘文件系统。
+- `edit 文件` 打开行编辑器；输入文本追加行，`:p` 预览、`:d` 删除末行、`:clear` 清空草稿、`:wq` 保存退出、`:q` 或 Ctrl+C 丢弃。两个 TTY 共享根目录，各自保留工作目录与编辑草稿。`df` 标识当前文件系统：`FAT32` 下使用 8.3 短文件名，文件和目录存于 DATA 分区，重启保留；没有受支持的数据分区时降级为易失 `RAMFS`（最多 32 个条目、名称 31 字节）。两者均仅接收 ASCII 输入，文本文件上限 1024 字节（含换行），不暴露引导分区。阶段 3 再引入统一 VFS。
+  当前 FAT32 是有界读写实现：每个目录占一个 512 字节簇（根目录 16 项，子目录扣除两个 dot 项后 14 项），最大目录深度 16、最多 256 个可达簇；支持同目录重命名、跨目录移动文件，不支持长文件名、跨目录移动整个目录或任意外部 FAT 卷。断电不保证事务回滚；发现不一致不会尝试自动修复。
+  格式参考 [Microsoft FAT32 盘上规范 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf) 与 [UEFI 2.11 §13 媒体访问](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html#file-system-format)，没有引入外部文件系统实现代码。
 - `lang en`、`lang zh-CN`、`lang zh-TW` 即时切换所有虚拟控制台的 Shell 提示；机器诊断字段与命令名保持稳定。只在识别出的专用测试盘或本安装器写出的引导盘的保留扇区保存语言，没接可用盘或写入失败时明确提示本次有效。GOP/VBE 中文显示使用预置的 Shell 字形子集，不等同于通用 Unicode 文本控制台。
   默认 `make run` 每次创建临时测试盘副本；需跨 QEMU 进程保存语言时，请重复使用同一专用盘文件。内置中文点阵为 Meridian Shell Bitmap，源自 [Noto Sans CJK 2.004](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans)，© 2014–2021 Adobe；字形以 SIL OFL 1.1 分发，许可与字形一起嵌入映像（见 `src/kernel/shell_glyphs.h`）。
 
 ### 模块裁剪
 
-默认包含四个可选模块。构建开关 `SHELL_TOOLS`、`SHELL_RAMFS`、`SHELL_LOCALE`、`INSTALLER` 各自可设为 `0`；不支持运行时装卸。切分由构建与版本化接口实施，未启用的模块不注册命令，TTY 仍可启动，`help` 只列实际可用功能。
+默认包含五个可选模块。构建开关 `SHELL_TOOLS`、`SHELL_RAMFS`、`SHELL_FAT32`、`SHELL_LOCALE`、`INSTALLER` 各自可设为 `0`；不支持运行时装卸。切分由构建与版本化接口实施，未启用的模块不注册命令，TTY 仍可启动，`help` 只列实际可用功能。
 
 ```sh
-make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_LOCALE=0 INSTALLER=0 all iso
+make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 INSTALLER=0 all iso
 ```
 
-`SHELL_TOOLS` 调用 TTY 和平台服务，`SHELL_RAMFS` 依赖 TTY 写出与所选语言 ID（无语言包时为英文），语言模块可选用合格 virtio 设置盘，安装模块绑定 `os_install_io_v1` 且仅 Live 映像携带安装数据。无匹配块设备时，语言切换只在本次有效，安装拒绝执行；不会退回无约束磁盘写入。
+`SHELL_TOOLS` 调用 TTY 和平台服务，`SHELL_RAMFS` 依赖 TTY 写出与所选语言 ID（无语言包时为英文），`SHELL_FAT32` 绑定受限的 `os_data_io_v1` 并要求合格 DATA 卷，语言模块可选用合格 virtio 设置盘，安装模块绑定 `os_install_io_v1` 且仅 Live 映像携带安装数据。无匹配块设备时，语言切换只在本次有效，安装拒绝执行；不会退回无约束磁盘写入。
 
 ### 安装到隔离的 QEMU 磁盘
 
-`make iso` 构建双启动 Live ISO。仅允许一个 64 MiB、明确标记、其余为空的 legacy virtio-blk 文件镜像，不用宿主块设备、已有磁盘或分区：
+`make iso` 构建双启动 Live ISO。默认使用一个 128 MiB、明确标记、其余为空的 transitional virtio-blk 文件镜像，不用宿主块设备、已有磁盘或分区：
 
 ```sh
 test ! -e meridian-target.img || exit 1
-truncate -s 64M meridian-target.img
-printf %s MERIDIAN_INSTALL_TARGET_V1 | dd of=meridian-target.img bs=512 seek=34 conv=notrunc
+truncate -s 128M meridian-target.img
+printf %s MERIDIAN_INSTALL_DATA_TARGET_V1 | dd of=meridian-target.img bs=512 seek=34 conv=notrunc
 qemu-system-x86_64 -machine q35 -m 256M -boot order=d \
   -cdrom build/MeridianOS-x86_64.iso \
   -drive if=none,id=vd0,format=raw,file=meridian-target.img \
   -device virtio-blk-pci,drive=vd0,disable-modern=off,disable-legacy=off,vectors=0
 ```
 
-在 Shell 里输入 `install` 查看目标；输入 `install vd0 legacy` 或 `install vd0 uefi` 二选一，确认时准确输入 `ERASE vd0`，或按 Ctrl+C 取消。安装进度到达 100% 后移除 ISO，按安装时选定的固件从该盘启动（UEFI 用普通 OVMF 并提供对应的 pflash 固件/变量文件）。Legacy 使用活动 MBR 分区与 FAT32，UEFI 使用 GPT 与 FAT32 ESP；仅安装所选方式的引导。Legacy 引导从分区内固定连续位置读 `KERNEL.BIN`，请勿整理碎片或移动它。
+在 Shell 里输入 `install` 查看目标；输入 `install vd0 legacy` 或 `install vd0 uefi` 二选一，确认时准确输入 `ERASE vd0`，或按 Ctrl+C 取消。安装进度到达 100% 后移除 ISO，按安装时选定的固件从该盘启动（UEFI 用普通 OVMF 并提供对应的 pflash 固件/变量文件）。Legacy 使用活动 MBR 分区与 FAT32，UEFI 使用 GPT 与 FAT32 ESP；仅安装所选方式的引导。128 MiB 目标还会格式化独立 FAT32 DATA 卷，与引导分区同格式但分区隔离；语言仍保存在预留设置扇区。原有 64 MiB + `MERIDIAN_INSTALL_TARGET_V1` 测试盘仍可单引导安装，但没有 DATA 卷，文件命令使用 RAMFS。Legacy 引导从分区内固定连续位置读 `KERNEL.BIN`，请勿整理碎片或移动它。
 QEMU 请保留 virtio 的现代和传统接口：固件可走现代接口，内核当前走传统接口。使用 QEMU 10.0.13 测试时，SeaBIOS 不接受设备上传统接口的 1024 项队列。
 
 安装前检查全盘；写入逐扇区读回，最后写入启动记录并刷盘。I/O 失败不宣称成功；失败或中途断电后丢弃该测试镜像，重新创建空盘。当前不提供事务回滚、真实硬盘选择、任意容量、Secure Boot 或生产磁盘驱动。
