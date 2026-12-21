@@ -2,14 +2,37 @@
 #define OS_INSTALL_H
 
 #include <stdbool.h>
+#include <stdint.h>
+
+enum { OS_INSTALL_DISK_LIMIT = 4 };
+enum os_install_disk_status_v1 {
+    OS_INSTALL_DISK_CANDIDATE = 1, /* Complete blank scan remains mandatory. */
+    OS_INSTALL_DISK_PROTECTED,
+    OS_INSTALL_DISK_READONLY,
+    OS_INSTALL_DISK_UNSUPPORTED,
+    OS_INSTALL_DISK_ERROR,
+};
+enum os_install_disk_type_v1 {
+    OS_INSTALL_DISK_VIRTIO = 1,
+    OS_INSTALL_DISK_VIRTIO_MODERN,
+};
+struct os_install_disk_v1 {
+    uint64_t sectors, identity;
+    uint32_t ordinal, state;
+    uint8_t bus, device, function, type;
+};
 
 struct os_install_io_v1;
-/* Required capability: os_install_io_v1; no implicit device dependency.
- * Passing NULL detaches the provider. Bind/unbind is denied while running.
- * Single 64 or 128 MiB explicitly marked, otherwise blank target (vd0). The caller
- * must obtain confirmation. No payload is provided on non-Live boots. */
+/* Build capability only: true on Live media even with zero disks. */
+bool os_install_payload_present_v1(void);
 bool os_install_bind_v1(const struct os_install_io_v1 *provider);
+/* Legacy automation requires a single explicitly marked test disk. */
 bool os_install_available_v1(void);
 bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context);
+/* Normal Live install. The caller confirms the exact disk before running.
+ * The response may exceed limit to report omitted inventory entries. */
+uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit);
+bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
+                                void (*progress)(void *, unsigned), void *context);
 
 #endif

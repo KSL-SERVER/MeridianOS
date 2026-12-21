@@ -57,7 +57,14 @@ static const struct storage_module_v1 storage = {
 
 static bool storage_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
     (void)unused; (void)count;
-    return ((const struct boot_context *)ctx)->storage_ready;
+    const bool detected = ((const struct boot_context *)ctx)->storage_ready;
+#if OS_SHELL_INSTALLER
+    // A Live installer can publish a useful empty inventory. DATA still
+    // refuses to mount unless an installed disk passed its own validation.
+    return detected || os_install_payload_present_v1();
+#else
+    return detected;
+#endif
 }
 
 static void stateless_fini(void *ctx) { (void)ctx; }
@@ -122,7 +129,8 @@ static void fat_fini(void *ctx) {
 
 #if OS_SHELL_INSTALLER
 static const struct os_installer_module_v1 installer = {
-    ABI(os_installer_module_v1), os_install_available_v1, os_install_run_v1
+    ABI(os_installer_module_v1), os_install_available_v1, os_install_run_v1,
+    os_install_list_v1, os_install_run_selected_v1
 };
 static bool installer_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;

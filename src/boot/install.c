@@ -4,13 +4,23 @@
 #include <stddef.h>
 
 /* Linked twice: the installed system and regular test images have no
- * embedded copy of themselves. Only the Live ISO has the source payload. */
+ * embedded copy of themselves. Only the Live media contains the source payload. */
 #ifndef OS_LIVE_INSTALLER
+bool os_install_payload_present_v1(void) { return false; }
 bool os_install_bind_v1(const struct os_install_io_v1 *provider) {
     (void)provider;
     return false;
 }
 bool os_install_available_v1(void) { return false; }
+uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit) {
+    (void)disks; (void)limit;
+    return 0;
+}
+bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
+                                void (*progress)(void *, unsigned), void *context) {
+    (void)disk; (void)uefi; (void)progress; (void)context;
+    return false;
+}
 bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
     (void)uefi; (void)progress; (void)context;
     return false;
@@ -81,7 +91,7 @@ static uint32_t crc32(const uint8_t *p, size_t n) {
 
 static uint32_t target_sectors(void) {
     const uint32_t blocks = !target ? 0 :
-        target->size >= sizeof *target && target->sectors ? target->sectors() : OS_INSTALL_SECTORS;
+        target->size >= offsetof(struct os_install_io_v1, list) && target->sectors ? target->sectors() : OS_INSTALL_SECTORS;
     return blocks == OS_INSTALL_SECTORS || blocks == OS_INSTALL_DATA_SECTORS ? blocks : 0;
 }
 
@@ -255,21 +265,33 @@ static bool populate(bool uefi) {
     return true;
 }
 
-bool os_install_available_v1(void) {
-    return target_sectors() && !running && os_install_pe_size >= SECTOR && os_install_pe_size <= PE_LIMIT &&
-           os_install_pe[0] == 'M' && os_install_pe[1] == 'Z' && target->available();
+bool os_install_payload_present_v1(void) {
+    return os_install_pe_size >= SECTOR && os_install_pe_size <= PE_LIMIT &&
+           os_install_pe[0] == 'M' && os_install_pe[1] == 'Z';
 }
 
-bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
-    if (!os_install_available_v1() || !progress) return false;
-    const uint32_t sectors = target_sectors();
-    if (!sectors) return false;
+static bool payload_ready(void) {
+    return target && !running && os_install_payload_present_v1();
+}
+
+bool os_install_available_v1(void) {
+    return payload_ready() && target->available() && target_sectors();
+}
+
+uint32_t os_install_list_v1(struct os_install_disk_v1 *disks, uint32_t limit) {
+    return payload_ready() && target->size >= sizeof *target && target->list &&
+           disks && limit <= OS_INSTALL_DISK_LIMIT ? target->list(disks, limit) : 0;
+}
+
+static bool run(const struct os_install_disk_v1 *selected, uint32_t sectors, bool uefi,
+                void (*progress)(void *, unsigned), void *context) {
     running = true;
     progress(context, 0);
-    if (!target->begin()) {
+    if (!(selected ? target->begin_selected(selected) : target->begin())) {
         running = false;
         return false;
     }
+    if (target_sectors() != sectors) goto failed;
     uint8_t mbr[SECTOR] = {0};
     partition_record(mbr, uefi, sectors);
     progress(context, 10);
@@ -293,5 +315,17 @@ failed:
     target->cancel();
     running = false;
     return false;
+}
+
+bool os_install_run_v1(bool uefi, void (*progress)(void *, unsigned), void *context) {
+    return progress && os_install_available_v1() && run(NULL, target_sectors(), uefi, progress, context);
+}
+
+bool os_install_run_selected_v1(const struct os_install_disk_v1 *disk, bool uefi,
+                                void (*progress)(void *, unsigned), void *context) {
+    if (!payload_ready() || !disk || !progress || target->size < sizeof *target || !target->begin_selected ||
+        disk->state != OS_INSTALL_DISK_CANDIDATE ||
+        (disk->sectors != OS_INSTALL_SECTORS && disk->sectors != OS_INSTALL_DATA_SECTORS)) return false;
+    return run(disk, (uint32_t)disk->sectors, uefi, progress, context);
 }
 #endif
