@@ -318,6 +318,8 @@ static void show_help(struct os_shell *s, const char *query) {
 }
 
 #if OS_SHELL_INSTALLER
+enum { INSTALL_AUTO_UEFI = 1, INSTALL_AUTO_BIOS, INSTALL_DISK, INSTALL_MODE, INSTALL_YES, INSTALL_ERASE };
+
 #ifndef OS_SHELL_HOST_TEST
 static void install_progress(void *context, unsigned percent) {
     struct os_shell *s = context;
@@ -325,63 +327,188 @@ static void install_progress(void *context, unsigned percent) {
 }
 #endif
 
+static bool installer_call(struct os_shell *s, bool execute, bool uefi,
+                           const struct os_install_disk_v1 *disk) {
 #ifndef OS_SHELL_HOST_TEST
-static bool installer_call(struct os_shell *s, bool execute, bool uefi) {
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_INSTALLER, OS_MODULE_ABI_V1,
                              sizeof(struct os_installer_module_v1), &ref) != OS_MODULE_OK)
         return false;
     const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
-    const bool result = execute ? api->run(uefi, install_progress, s) : api->available();
+    const bool result = !execute ? api->available() :
+        disk ? api->run_selected(disk, uefi, install_progress, s) :
+               api->run(uefi, install_progress, s);
     (void)os_module_release_v1(ref.token);
     return result;
-}
+#else
+    (void)s; (void)execute; (void)uefi; (void)disk;
+    return false;
 #endif
+}
+
+static uint32_t installer_disks(struct os_install_disk_v1 *disks, bool *live) {
+    if (live) *live = false;
+#ifndef OS_SHELL_HOST_TEST
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_INSTALLER, OS_MODULE_ABI_V1,
+                             sizeof(struct os_installer_module_v1), &ref) != OS_MODULE_OK)
+        return 0;
+    const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
+    if (live) *live = true;
+    const uint32_t found = api->list(disks, OS_INSTALL_DISK_LIMIT);
+    (void)os_module_release_v1(ref.token);
+    return found;
+#else
+    (void)disks;
+    return 0;
+#endif
+}
+
+static void disk_name(struct os_shell *s, unsigned ordinal) {
+    put(s, "vd"); decimal(s, ordinal - 1);
+}
+
+static void disk_row(struct os_shell *s, const struct os_install_disk_v1 *disk) {
+    decimal(s, disk->ordinal); put(s, ") "); disk_name(s, disk->ordinal);
+    put(s, " - ");
+    if (disk->sectors) {
+        decimal(s, disk->sectors / 2048);
+        put(s, " MiB");
+    } else msg(s, "Unknown capacity");
+    put(s, " - ");
+    put(s, disk->type == OS_INSTALL_DISK_VIRTIO ? "Virtio block" : "Virtio block (modern)");
+    put(s, " [PCI "); number(s, disk->bus, 16, 2);
+    put(s, ":"); number(s, disk->device, 16, 2);
+    put(s, "."); number(s, disk->function, 16, 1);
+    put(s, "] - ");
+    const char *state = "Unsupported";
+    switch (disk->state) {
+    case OS_INSTALL_DISK_CANDIDATE: state = "Candidate (must be blank)"; break;
+    case OS_INSTALL_DISK_PROTECTED: state = "Protected or contains data"; break;
+    case OS_INSTALL_DISK_READONLY: state = "Read-only"; break;
+    case OS_INSTALL_DISK_ERROR: state = "I/O unavailable"; break;
+    }
+    msg(s, state); put(s, "\n");
+}
+
+static bool installer_cancel(struct os_shell *s) {
+    s->install_mode = 0;
+    msg(s, "Installation cancelled.\n");
+    return true;
+}
+
+static bool installer_result(struct os_shell *s, bool ok, bool normal) {
+    if (ok) msg(s, "Installation complete. Remove the live media before booting the target.\n");
+    else if (normal) msg(s, "Installation stopped. Check that the selected disk is unchanged and blank. Do not boot it.\n");
+    else msg(s, "Installation failed. Do not boot the target.\n");
+    return true;
+}
 
 static bool install_command(struct os_shell *s, const char *line) {
-    if (s->install_mode) {
-        const bool uefi = s->install_mode == 1;
+    switch (s->install_mode) {
+    case INSTALL_AUTO_UEFI:
+    case INSTALL_AUTO_BIOS: {
+        const bool uefi = s->install_mode == INSTALL_AUTO_UEFI;
+        if (!equal(line, "ERASE vd0")) return installer_cancel(s);
         s->install_mode = 0;
-        if (!equal(line, "ERASE vd0")) { msg(s, "Installation cancelled.\n"); return true; }
-#ifndef OS_SHELL_HOST_TEST
-        if (installer_call(s, true, uefi)) {
-            msg(s, "Installation complete. Remove the live media before booting the target.\n");
+        return installer_result(s, installer_call(s, true, uefi, 0), false);
+    }
+    case INSTALL_DISK: {
+        if (line[0] < '1' || line[0] > '0' + OS_INSTALL_DISK_LIMIT || line[1])
+            return installer_cancel(s);
+        struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
+        const uint32_t found = installer_disks(disks, 0);
+        const unsigned slot = (unsigned)(line[0] - '1');
+        if (found > OS_INSTALL_DISK_LIMIT || slot >= found ||
+            disks[slot].ordinal != slot + 1 || disks[slot].state != OS_INSTALL_DISK_CANDIDATE) {
+            s->install_mode = 0;
+            msg(s, "Selected disk is not an eligible installation target.\n");
             return true;
         }
-#else
-        (void)uefi;
-#endif
-        msg(s, "Installation failed. Do not boot the target.\n");
+        s->install_disk = disks[slot];
+        s->install_mode = INSTALL_MODE;
+        msg(s, "Select boot mode: 1 for Legacy BIOS, 2 for UEFI.\n");
         return true;
+    }
+    case INSTALL_MODE:
+        if (equal(line, "1") || equal(line, "legacy")) s->install_uefi = false;
+        else if (equal(line, "2") || equal(line, "uefi")) s->install_uefi = true;
+        else return installer_cancel(s);
+        s->install_mode = INSTALL_YES;
+        msg(s, "All data on "); disk_name(s, s->install_disk.ordinal);
+        msg(s, " will be erased. Boot mode: ");
+        put(s, s->install_uefi ? "UEFI" : "Legacy BIOS"); put(s, "\n");
+        msg(s, "Type yes to continue or Ctrl+C to cancel.\n");
+        return true;
+    case INSTALL_YES:
+        if (!equal(line, "yes")) return installer_cancel(s);
+        s->install_mode = INSTALL_ERASE;
+        msg(s, "Type ERASE "); disk_name(s, s->install_disk.ordinal);
+        msg(s, " to confirm, or Ctrl+C to cancel.\n");
+        return true;
+    case INSTALL_ERASE: {
+        char expected[] = "ERASE vd0";
+        if (!s->install_disk.ordinal || s->install_disk.ordinal > OS_INSTALL_DISK_LIMIT)
+            return installer_cancel(s);
+        expected[8] = (char)('0' + s->install_disk.ordinal - 1);
+        if (!equal(line, expected)) return installer_cancel(s);
+        s->install_mode = 0;
+        return installer_result(s, installer_call(s, true, s->install_uefi, &s->install_disk), true);
+    }
+    default:
+        break;
     }
     const char *arg = argument(line, "install");
     if (!arg) return false;
     if (!*arg) {
-#ifndef OS_SHELL_HOST_TEST
-        if (installer_call(s, false, false))
-            msg(s, "Available target: vd0 (marked 64/128 MiB disposable virtio disk)\n");
-        else
-#endif
-            msg(s, "No eligible install target. Boot live media and attach a marked disposable disk.\n");
-        msg(s, "Usage: install vd0 uefi|legacy\n");
+        struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
+        bool live;
+        const uint32_t found = installer_disks(disks, &live);
+        if (!live) {
+            msg(s, "Boot from installation media to start the installer.\n");
+            return true;
+        }
+        if (!found) {
+            msg(s, "No disk detected. Connect a supported disk and reboot.\n");
+            return true;
+        }
+        bool candidates = false;
+        for (unsigned i = 0; i < found && i < OS_INSTALL_DISK_LIMIT; ++i) {
+            disk_row(s, &disks[i]);
+            candidates |= disks[i].state == OS_INSTALL_DISK_CANDIDATE;
+        }
+        if (found > OS_INSTALL_DISK_LIMIT) {
+            msg(s, "Too many Virtio disks. Disconnect extra disks and reboot.\n");
+        } else if (candidates) {
+            s->install_mode = INSTALL_DISK;
+            msg(s, "Select a disk number or press Ctrl+C to cancel.\n");
+        } else {
+            msg(s, "No eligible install target. Attach a blank writable 64 or 128 MiB Virtio disk.\n");
+        }
+        return true;
+    }
+
+    /* Historical, explicitly marked automation path. Not advertised to
+     * normal installations and never accepts an unmarked device. */
+    if (equal(arg, "--test-target")) {
+        msg(s, installer_call(s, false, false, 0) ?
+            "Available target: vd0 (marked 64/128 MiB disposable virtio disk)\n" :
+            "No eligible install target. Boot live media and attach a marked disposable disk.\n");
         return true;
     }
     const bool uefi = equal(arg, "vd0 uefi");
     if (!uefi && !equal(arg, "vd0 legacy")) {
-        msg(s, "Usage: install vd0 uefi|legacy\n");
+        msg(s, "Usage: install\n");
         return true;
     }
-#ifndef OS_SHELL_HOST_TEST
-    if (installer_call(s, false, false)) {
-        s->install_mode = uefi ? 1 : 2;
+    if (installer_call(s, false, false, 0)) {
+        s->install_mode = uefi ? INSTALL_AUTO_UEFI : INSTALL_AUTO_BIOS;
         msg(s, "All data on vd0 will be erased. Type ERASE vd0 to continue or Ctrl+C to cancel.\n");
-        return true;
+    } else {
+        msg(s, "No eligible install target. Boot live media and attach a marked disposable disk.\n");
     }
-#endif
-    msg(s, "No eligible install target. Boot live media and attach a marked disposable disk.\n");
     return true;
 }
-
 #endif
 
 static void command(struct os_shell *s, const char *line, size_t len, struct os_termios attrs) {

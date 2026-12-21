@@ -3,6 +3,9 @@
 
 #include <os/tty.h>
 #include <os/shell_modules.h>
+#if OS_SHELL_INSTALLER
+#include <os/install.h>
+#endif
 
 /* A Shell is a client of one TTY. Keep one session per terminal, including
  * while it is in the background. Neither the input source nor the display
@@ -18,7 +21,11 @@ struct os_shell {
     struct os_tty_line_v1 draft;
     char history[OS_SHELL_HISTORY][OS_TTY_LINE_MAX];
 #endif
-    unsigned install_mode; /* 0 idle, 1 UEFI, 2 Legacy */
+    unsigned install_mode; /* 0 idle; otherwise a confirmation step. */
+#if OS_SHELL_INSTALLER
+    struct os_install_disk_v1 install_disk;
+    bool install_uefi;
+#endif
 };
 
 void os_shell_modules_init_v1(void);

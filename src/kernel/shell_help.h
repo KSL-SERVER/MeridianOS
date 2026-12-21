@@ -156,13 +156,10 @@ static const struct help_topic topics[] = {
         "切换所有终端的语言。有可用的设置盘时保存。", "切換所有終端的語言。有可用的設定磁碟時儲存。")},
 #endif
 #if OS_SHELL_INSTALLER
-    {"install", H_INSTALL, TR("[vd0 uefi|legacy]", "[vd0 uefi|legacy]", "[vd0 uefi|legacy]"),
-     TR("Marked test disk vd0 and one boot mode; omit both to check.",
-        "指定测试盘 vd0 和一种启动模式，省略两者时查看目标。",
-        "指定測試磁碟 vd0 與一種啟動模式，省略兩者時查看目標。"),
-     TR("Install from Live media. Confirmation erases vd0. Ctrl+C cancels.",
-        "从 Live 介质安装。确认后会清除 vd0，按 Ctrl+C 取消。",
-        "從 Live 媒體安裝。確認後會清除 vd0，按 Ctrl+C 取消。")},
+    {"install", H_INSTALL, NO_ARGS,
+     TR("Select a blank disk and boot mode. Confirmation erases the selected disk. Ctrl+C cancels.",
+        "选择空白磁盘与启动模式，确认后清空所选磁盘；按 Ctrl+C 取消。",
+        "選取空白磁碟與啟動模式，確認後清空所選磁碟；按 Ctrl+C 取消。")},
 #endif
     {"tty", H_TERMINAL, NO_ARGS,
      TR("Show terminal number, input mode, echo and interrupt settings.",
