@@ -185,6 +185,8 @@ make smoke
 - `make smoke`：分别用 OVMF 和 SeaBIOS 冷启动；独立入口为 `make smoke-uefi`、`make smoke-bios`。启动后用 QEMU 实际 VGA 截屏确认控制台像素；用 QMP 注入
   键盘事件执行 `mem`、`pci`、`threads`、`sched`、`disk` 和两次 `ticks`；要求交替运行、空闲唤醒、回收和磁盘往返验证结果，并通过 QMP 检查实际扇区 I/O、退出后逐字节比对副本。
   重启到第二次启动，再用 `fault` 验证 #UD、错误码和指令地址的日志。工具就绪后，QEMU 测试本身不使用网络，任何一步未满足断言均返回非零。
+- 开始 smoke 时先暂停虚拟 CPU，建立 QMP 会话并确认加速方式，再放行固件。QMP 请求按编号匹配回复，异步事件不会延长单次请求的截止时间；QMP 等待和客体串口就绪分别计时。
+  若失败，先看 `build/qemu[-bios]-qmp.log` 的最后一条命令、耗时和事件，再对照串口与 stderr；不要把 QMP 握手超时当成内核启动失败。
 - 启动时探测当前用户能否以读写方式打开 `/dev/kvm` 并创建空虚拟机；探测失败用 TCG。
   `make smoke` 用 QMP 确认实际加速方式，见 `build/qemu-launch.log` 和 `build/qemu-bios-launch.log`。屏幕与串口输出按相同前缀区分。Codespaces 有
   设备但当前账号没有权限时也可以直接跑，不需要为了测试修改宿主权限。
