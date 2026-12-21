@@ -14,7 +14,8 @@ struct os_shell {
     bool raw;
     struct os_termios saved;
 #if OS_SHELL_TOOLS
-    unsigned history_head, history_count;
+    unsigned history_head, history_count, history_depth;
+    struct os_tty_line_v1 draft;
     char history[OS_SHELL_HISTORY][OS_TTY_LINE_MAX];
 #endif
     unsigned install_mode; /* 0 idle, 1 UEFI, 2 Legacy */

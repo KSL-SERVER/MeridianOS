@@ -142,6 +142,11 @@ static bool help_available(enum help_group group) {
     }
 }
 
+static bool complete(struct os_shell *s, struct os_tty_line_v1 *line) {
+    (void)s; (void)line;
+    return false;
+}
+
 static void help_group(struct os_shell *s, enum help_group group, const char *title) {
     if (!help_available(group)) return;
     msg(s, title);
@@ -287,7 +292,7 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
     while (*line == ' ') { ++line; --len; }
     if (!*line) return;
 #if OS_SHELL_TOOLS
-    if (!equal(line, "history")) {
+    if ((attrs.flags & OS_TTY_ECHO) && !equal(line, "history")) {
 #ifdef OS_SHELL_HOST_TEST
         os_shell_tools_record_v1(s, line);
 #else
@@ -362,6 +367,50 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
     }
 }
 
+/* Browse the exact ring displayed by history, never a global copy. Depth
+ * zero denotes the unsubmitted draft, including its insertion point. */
+static bool edit_line(void *client, enum os_tty_request_v1 request, struct os_tty_line_v1 *line) {
+    struct os_shell *s = client;
+    if (request == OS_TTY_RESET) {
+#if OS_SHELL_TOOLS
+        s->history_depth = 0;
+#endif
+        return false;
+    }
+    if (s->install_mode) return false;
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (os_shell_files_editing_v1(s->index)) return false;
+#endif
+    if (request == OS_TTY_COMPLETE) {
+        if (!complete(s, line)) return false;
+        prompt(s);
+        return true;
+    }
+#if OS_SHELL_TOOLS
+    if (!module_active(OS_MOD_TOOLS)) return false;
+    if (request == OS_TTY_PREVIOUS) {
+        if (s->history_depth == s->history_count) return false;
+        if (!s->history_depth) s->draft = *line;
+        ++s->history_depth;
+    } else {
+        if (!s->history_depth) return false;
+        if (!--s->history_depth) {
+            *line = s->draft;
+            return false;
+        }
+    }
+    unsigned slot = (s->history_head + OS_SHELL_HISTORY - s->history_depth) % OS_SHELL_HISTORY;
+    unsigned n = 0;
+    while (s->history[slot][n] && n + 1 < OS_TTY_LINE_MAX) {
+        line->bytes[n] = s->history[slot][n];
+        ++n;
+    }
+    line->bytes[n] = 0;
+    line->cursor = line->length = n;
+#endif
+    return false;
+}
+
 void os_shell_modules_init_v1(void) {
 #ifdef OS_SHELL_HOST_TEST
     os_locale_init_v1();
@@ -373,10 +422,12 @@ void os_shell_modules_init_v1(void) {
 
 bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
     if (!s || !os_tty_open(tty, &s->device)) return false;
+    tty->editor = edit_line;
+    tty->client = s;
     s->index = index;
     s->raw = false;
 #if OS_SHELL_TOOLS
-    s->history_head = s->history_count = 0;
+    s->history_head = s->history_count = s->history_depth = 0;
 #endif
     s->install_mode = 0;
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32

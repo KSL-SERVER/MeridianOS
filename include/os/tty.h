@@ -66,6 +66,8 @@ struct os_tty {
     void (*clear)(void *context);
     void *context;
     struct os_termios attrs;
+    os_tty_editor_v1 editor;
+    void *client;
     uint8_t edit[OS_TTY_LINE_MAX - 1];
     unsigned used;
     bool overflow;
