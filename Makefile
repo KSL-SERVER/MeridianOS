@@ -8,6 +8,18 @@ NASM ?= nasm
 XORRISO ?= xorriso
 PYTHON ?= python3
 BUILD ?= build
+SHELL_TOOLS ?= 1
+SHELL_RAMFS ?= 1
+SHELL_FAT32 ?= 1
+SHELL_LOCALE ?= 1
+INSTALLER ?= 1
+SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_FAT32) $(SHELL_LOCALE) $(INSTALLER)
+ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),5)
+$(error SHELL_TOOLS, SHELL_RAMFS, SHELL_FAT32, SHELL_LOCALE and INSTALLER must each be 0 or 1)
+endif
+SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
+    -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER)
+SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 # Only consume the reviewed GitHub archive snapshot, never the moving main.
 TOOLS_URL := https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive
 # Release label for diagnostics only; raw URLs always pin the full commit.
@@ -36,6 +48,9 @@ BIOS := $(BUILD)/meridian-bios.img
 BIOS_MBR := $(BUILD)/bios-mbr.bin
 BIOS_STAGE2 := $(BUILD)/bios-stage2.bin
 ISO := $(BUILD)/MeridianOS-x86_64.iso
+LIVE := $(BUILD)/live
+LIVE_EFI := $(LIVE)/BOOTX64.EFI
+INSTALL_LBA := 4131
 CD_BOOT := $(BUILD)/bios-cd-boot.bin
 CD_STAGE2 := $(BUILD)/bios-cd-stage2.bin
 BIOS_LAYOUT := $(BUILD)/bios-kernel.inc
@@ -46,21 +61,47 @@ FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
 CFLAGS := -std=c17 $(FREESTANDING)
 CXXFLAGS_GUEST := -std=c++17 $(FREESTANDING) -fno-exceptions -fno-rtti \
     -fno-threadsafe-statics -fno-use-cxa-atexit
-ARCH_FLAGS := --target=$(TARGET) -Iinclude
+ARCH_FLAGS := --target=$(TARGET) -Iinclude $(SHELL_FLAGS)
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
+ifeq ($(SHELL_TOOLS),0)
+SOURCES := $(filter-out src/kernel/shell_tools.c src/arch/x86_64/platform.c,$(SOURCES))
+endif
+ifeq ($(SHELL_LOCALE),0)
+SOURCES := $(filter-out src/kernel/locale.c,$(SOURCES))
+endif
+ifeq ($(SHELL_RAMFS)$(SHELL_FAT32),00)
+SOURCES := $(filter-out src/kernel/shell_files.c,$(SOURCES))
+endif
+ifeq ($(INSTALLER),0)
+SOURCES := $(filter-out src/boot/install.c,$(SOURCES))
+endif
 OBJECTS := $(addprefix $(BUILD)/obj/,$(addsuffix .obj,$(SOURCES)))
 PIXEL_CPP := src/ui/pixel_codec.cpp
 OBJECTS += $(BUILD)/obj/$(PIXEL_CPP).obj
 RUST_TTY := src/kernel/tty_input.rs
-RUST_TTY_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C panic=abort \
+RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C panic=abort \
     -C opt-level=2 -C no-vectorize-loops -C no-vectorize-slp
+RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
+ifeq ($(SHELL_RAMFS),1)
+OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
+endif
+ifeq ($(SHELL_FAT32),1)
+OBJECTS += $(BUILD)/obj/src/kernel/fat32.rs.obj
+endif
+HOST_RAMFS := $(BUILD)/host/ramfs.o
 HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
 .PHONY: all iso tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
+
+.PHONY: shell-config-force
+$(SHELL_CONFIG): shell-config-force
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(SHELL_FLAGS)' > $@.tmp; \
+	   if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 uefi: $(EFI)
 bios: $(BIOS)
 iso: $(ISO)
@@ -94,15 +135,15 @@ tools:
 $(TOOLS)/%: | tools
 	@test -f "$@"
 
-$(BUILD)/obj/%.c.obj: %.c
+$(BUILD)/obj/%.c.obj: %.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 
-$(BUILD)/obj/%.S.obj: %.S
+$(BUILD)/obj/%.S.obj: %.S Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) -g -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 
-$(BUILD)/obj/%.cpp.obj: %.cpp Makefile
+$(BUILD)/obj/%.cpp.obj: %.cpp Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(CLANGXX) $(ARCH_FLAGS) $(CXXFLAGS_GUEST) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 
@@ -112,13 +153,17 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
-	$(RUSTC) $(RUST_TTY_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
 
 $(HOST_TTY): $(RUST_TTY) include/os/tty_input.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
-	$(RUSTC) $(RUST_TTY_FLAGS) $< -o $@
+	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
-$(EFI): $(OBJECTS) Makefile
+$(HOST_RAMFS): $(RUST_RAMFS) include/os/ramfs.h rust-toolchain.toml Makefile
+	@mkdir -p $(@D)
+	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
+
+$(EFI): $(OBJECTS) Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
 		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(BUILD)/kernel.map \
@@ -141,21 +186,55 @@ $(CD_BOOT): src/boot/bios/mbr.asm Makefile
 	@mkdir -p $(@D)
 	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror $< -o $@
 
-$(CD_STAGE2): src/boot/bios/stage2.asm $(BIOS_LAYOUT) Makefile
-	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(BUILD)/ $< -o $@
+# Link the normal system once, then embed it as installation media in a
+# separate Live image. BIOS layout always describes the corresponding PE.
+ifeq ($(INSTALLER),1)
+$(LIVE)/stage2.bin: src/boot/bios/stage2.asm $(BIOS_LAYOUT) Makefile
+	@mkdir -p $(@D)
+	$(NASM) -DINSTALL_LBA=$(INSTALL_LBA) -f bin -Wall -Werror -I$(BUILD)/ $< -o $@
+
+$(LIVE)/payload.obj: src/boot/bios/payload.asm $(EFI) $(BIOS_MBR) $(LIVE)/stage2.bin Makefile
+	$(NASM) -f win64 -Wall -Werror -DPE_FILE='"$(EFI)"' -DMBR_FILE='"$(BIOS_MBR)"' \
+		-DSTAGE2_FILE='"$(LIVE)/stage2.bin"' $< -o $@
+
+$(LIVE)/install.obj: src/boot/install.c include/os/install_io.h include/os/install.h Makefile $(SHELL_CONFIG)
+	@mkdir -p $(@D)
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -DOS_LIVE_INSTALLER -DOS_INSTALL_LBA=$(INSTALL_LBA) -c $< -o $@
+
+LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/boot/install.c.obj,$(OBJECTS)) \
+    $(LIVE)/install.obj $(LIVE)/payload.obj
+$(LIVE_EFI): $(LIVE_OBJECTS) Makefile $(SHELL_CONFIG)
+	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
+		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(LIVE)/kernel.map \
+		/debug /pdb:$(LIVE)/kernel.pdb /pdbaltpath:kernel.pdb /out:$@ $(LIVE_OBJECTS)
+
+$(LIVE)/bios-kernel.inc: $(TOOLS)/scripts/bios_image.py $(LIVE_EFI)
+	$(PYTHON) -B $< layout $(LIVE_EFI) $@
+
+OPTICAL_EFI := $(LIVE_EFI)
+OPTICAL_LAYOUT := $(LIVE)/bios-kernel.inc
+OPTICAL_INCLUDE := $(LIVE)
+else
+OPTICAL_EFI := $(EFI)
+OPTICAL_LAYOUT := $(BIOS_LAYOUT)
+OPTICAL_INCLUDE := $(BUILD)
+endif
+
+$(CD_STAGE2): src/boot/bios/stage2.asm $(OPTICAL_LAYOUT) Makefile $(SHELL_CONFIG)
+	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(OPTICAL_INCLUDE)/ $< -o $@
 
 # Optical image only: an El Torito CD is not a disk-emulation or hybrid USB image.
-$(ISO): $(EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
+$(ISO): $(OPTICAL_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
 	@set -eu; dir=$$(mktemp -d '$(@D)/iso.XXXXXX'); trap 'rm -rf "$$dir"' EXIT; \
 	  mkdir -p "$$dir/root/EFI/BOOT"; \
-	  cp '$(EFI)' "$$dir/root/EFI/BOOT/BOOTX64.EFI"; \
+	  cp '$(OPTICAL_EFI)' "$$dir/root/EFI/BOOT/BOOTX64.EFI"; \
 	  cp '$(BIOS)' "$$dir/root/meridian-bios.img"; \
-	  cat '$(CD_BOOT)' '$(CD_STAGE2)' '$(EFI)' > "$$dir/root/bios-cd.img"; \
+	  cat '$(CD_BOOT)' '$(CD_STAGE2)' '$(OPTICAL_EFI)' > "$$dir/root/bios-cd.img"; \
 	  truncate -s %2048 "$$dir/root/bios-cd.img"; \
 	  truncate -s 16M "$$dir/root/esp.img"; \
 	  mkfs.vfat -F 16 -s 1 "$$dir/root/esp.img"; \
 	  mmd -i "$$dir/root/esp.img" ::/EFI ::/EFI/BOOT; \
-	  mcopy -i "$$dir/root/esp.img" '$(EFI)' ::/EFI/BOOT/; \
+	  mcopy -i "$$dir/root/esp.img" '$(OPTICAL_EFI)' ::/EFI/BOOT/; \
 	  $(XORRISO) -as mkisofs -iso-level 3 -full-iso9660-filenames -volid MERIDIANOS \
 	    -b bios-cd.img -no-emul-boot -boot-load-size 4 -boot-info-table \
 	    -eltorito-alt-boot -e esp.img -no-emul-boot -boot-load-size 32768 \
@@ -183,20 +262,23 @@ $(BUILD)/test-tty: $(TOOLS)/tests/tty.c src/kernel/tty.c include/os/tty.h $(HOST
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) -o $@
 
-$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c $(wildcard include/os/*.h) $(HOST_PIXEL) $(HOST_TTY) Makefile
+$(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/text.c src/kernel/surface.c src/kernel/tty.c src/kernel/shell_glyphs.h $(wildcard include/os/*.h) $(HOST_PIXEL) $(HOST_TTY) Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
+	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/tty.c $(wildcard include/os/*.h) $(HOST_TTY) Makefile
+$(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) -o $@
+	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) -o $@
 
-check: $(BUILD)/test-surface $(BUILD)/test-boot-map $(BUILD)/test-tty $(BUILD)/test-console $(BUILD)/test-shell
+ifeq ($(SHELL_TOOLS)$(SHELL_RAMFS)$(SHELL_LOCALE)$(INSTALLER),1111)
+HOST_SHELL_TEST := $(BUILD)/test-shell
+endif
+check: $(BUILD)/test-surface $(BUILD)/test-boot-map $(BUILD)/test-tty $(BUILD)/test-console $(HOST_SHELL_TEST)
 	$(BUILD)/test-surface
 	$(BUILD)/test-boot-map
 	$(BUILD)/test-tty
 	$(BUILD)/test-console
-	$(BUILD)/test-shell
+	$(if $(HOST_SHELL_TEST),$(HOST_SHELL_TEST),@echo "Full configuration Shell unit test omitted (optional modules disabled)")
 	PYTHONPATH="$(abspath $(TOOLS))" $(PYTHON) -B -m unittest discover -s $(TOOLS)/tests -p 'test_*.py'
 
 run: $(EFI) $(VIRTIO_TEST) $(TOOLS)/scripts/qemu.py

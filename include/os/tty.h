@@ -48,6 +48,7 @@ typedef void (*os_tty_emit)(void *context, char ch);
  * the output callback is synchronous and must not reenter this TTY. */
 struct os_tty {
     os_tty_emit emit;
+    void (*clear)(void *context);
     void *context;
     struct os_termios attrs;
     uint8_t edit[OS_TTY_LINE_MAX - 1];
@@ -58,6 +59,7 @@ struct os_tty {
 };
 
 bool os_tty_init(struct os_tty *tty, os_tty_emit emit, void *context);
+bool os_tty_clear(const struct os_chardev *dev);
 bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
 /* false = backpressure, drain before retrying this byte. An overlong line
  * is rejected as a whole on Enter (OS_TTY_OVERFLOW); ^U or ^C cancels it. */
