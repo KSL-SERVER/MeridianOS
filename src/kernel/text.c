@@ -5,8 +5,19 @@
 #include "shell_glyphs.h"
 #endif
 
-// Original 5x7 diagnostic alphabet, shared by kernel logging and TTYs.
-static const uint8_t letters[26][7] = {
+/* Shared by logs and TTYs. In a 6x10 cell the baseline is the boundary
+ * after row 6. Lowercase bowls occupy rows 2..6, descenders 7..8.
+ * Keep row 9 exclusively for the cursor, including at the right edge.
+ * The 16px CJK face has 14px above that baseline and 2px below it. */
+enum {
+    CW = 6, PAD = 8, ASCENT = 7, DESCENT = 2,
+    INK_ROWS = ASCENT + DESCENT, CH = INK_ROWS + 1,
+    WIDE_SIZE = 16, WIDE_ASCENT = 14
+};
+_Static_assert(WIDE_ASCENT <= 2 * ASCENT && WIDE_SIZE - WIDE_ASCENT <= 2 * DESCENT,
+               "CJK bitmap must fit above the cursor");
+
+static const uint8_t letters[26][INK_ROWS] = {
     {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14},
     {30,17,17,17,17,17,30}, {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16},
     {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17}, {14,4,4,4,4,4,14},
@@ -17,38 +28,37 @@ static const uint8_t letters[26][7] = {
     {17,17,17,17,17,10,4}, {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
     {17,17,10,4,4,4,4}, {31,1,2,4,8,16,31},
 };
-static const uint8_t lower[26][7] = {
+static const uint8_t lower[26][INK_ROWS] = {
     {0,0,14,1,15,17,15}, {16,16,30,17,17,17,30}, {0,0,14,17,16,17,14},
     {1,1,15,17,17,17,15}, {0,0,14,17,31,16,14}, {6,9,8,28,8,8,8},
-    {0,15,17,17,15,1,14}, {16,16,30,17,17,17,17}, {4,0,12,4,4,4,14},
-    {2,0,6,2,2,18,12}, {16,16,18,20,24,20,18}, {12,4,4,4,4,4,14},
+    {0,0,15,17,17,17,15,1,14}, {16,16,30,17,17,17,17}, {4,0,12,4,4,4,14},
+    {2,0,6,2,2,2,2,18,12}, {16,16,18,20,24,20,18}, {12,4,4,4,4,4,14},
     {0,0,26,21,21,21,21}, {0,0,30,17,17,17,17}, {0,0,14,17,17,17,14},
-    {0,30,17,17,30,16,16}, {0,15,17,17,15,1,1}, {0,0,22,25,16,16,16},
+    {0,0,30,17,17,17,30,16,16}, {0,0,15,17,17,17,15,1,1}, {0,0,22,25,16,16,16},
     {0,0,15,16,14,1,30}, {8,8,30,8,8,9,6}, {0,0,17,17,17,17,15},
     {0,0,17,17,17,10,4}, {0,0,17,17,21,21,10}, {0,0,17,10,4,10,17},
-    {0,17,17,17,15,1,14}, {0,0,31,2,4,8,31},
+    {0,0,17,17,17,17,15,1,14}, {0,0,31,2,4,8,31},
 };
-static const uint8_t digits[10][7] = {
+static const uint8_t digits[10][INK_ROWS] = {
     {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31},
     {30,1,1,14,1,1,30}, {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30},
     {14,16,16,30,17,17,14}, {31,1,2,4,8,8,8}, {14,17,17,14,17,17,14},
     {14,17,17,15,1,1,14},
 };
-static const uint8_t punctuation[][8] = {
+static const uint8_t punctuation[][1 + INK_ROWS] = {
     {'.',0,0,0,0,0,4,4}, {':',0,4,4,0,4,4,0}, {'-',0,0,0,31,0,0,0},
     {'>',16,8,4,2,4,8,16}, {'=',0,0,31,0,31,0,0}, {'/',1,1,2,4,8,16,16},
     {'[',14,8,8,8,8,8,14}, {']',14,2,2,2,2,2,14}, {'?',14,17,1,2,4,0,4},
-    {'(',2,4,8,8,8,4,2}, {')',8,4,2,2,2,4,8}, {'_',0,0,0,0,0,0,31},
+    {'(',2,4,8,8,8,4,2}, {')',8,4,2,2,2,4,8}, {'_',0,0,0,0,0,0,0,31},
     {'+',0,4,4,31,4,4,0}, {'!',4,4,4,4,4,0,4},
-    {'^',4,10,17,0,0,0,0}, {'|',4,4,4,4,4,4,4}, {',',0,0,0,0,0,4,8},
-    {'<',1,2,4,8,4,2,1}, {';',0,4,4,0,4,4,8}, {'~',0,0,8,21,2,0,0},
+    {'^',4,10,17,0,0,0,0}, {'|',4,4,4,4,4,4,4}, {',',0,0,0,0,0,4,4,8},
+    {'<',1,2,4,8,4,2,1}, {';',0,4,4,0,0,4,4,8}, {'~',0,0,8,21,2,0,0},
     {'%',24,25,2,4,8,19,3}, {'@',14,17,23,21,23,16,14}, {'*',0,21,14,31,14,21,0},
     {'#',10,10,31,10,31,10,10}, {'$',4,15,20,14,5,30,4}, {'&',12,18,20,8,21,18,13},
     {'{',3,4,4,8,4,4,3}, {'}',24,4,4,2,4,4,24}, {'\\',16,8,8,4,2,2,1},
     {'\'',4,4,8,0,0,0,0}, {'"',10,10,10,0,0,0,0}, {'\x60',8,4,0,0,0,0,0},
 };
 
-enum { CW = 6, CH = 10, PAD = 8 };
 static const uint32_t bg = 0x101b29, ink = 0xe0edff, accent = 0x63dfd1;
 
 static const uint8_t *glyph(char ch) {
@@ -84,6 +94,22 @@ static const uint16_t *wide_glyph(uint16_t code) {
     return NULL;
 }
 
+/* The 1x diagnostic font is an area average, not every other bit:
+ * thin strokes on odd rows or columns must not disappear. */
+static uint32_t compact_ink(const uint16_t *rows, unsigned x) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        n += (rows[i] >> (15 - x)) & 1u;
+        n += (rows[i] >> (14 - x)) & 1u;
+    }
+    uint32_t color = 0;
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        unsigned a = (bg >> shift) & 255u, b = (ink >> shift) & 255u;
+        color |= ((a * (4 - n) + b * n) / 4) << shift;
+    }
+    return color;
+}
+
 static void draw(const struct os_text *text, unsigned x, unsigned y, uint16_t ch) {
     unsigned k = text->scale;
     unsigned sx = PAD + x * CW * k, sy = PAD + y * CH * k;
@@ -92,23 +118,24 @@ static void draw(const struct os_text *text, unsigned x, unsigned y, uint16_t ch
         const uint16_t *rows = wide_glyph(ch);
         if (!rows) return;
         os_surface_fill(&text->surface, sx + CW * k, sy, CW * k, CH * k, bg);
-        /* 16px at the normal 12x20 cell size. Keep the tiny diagnostic
-         * 6x10 mode bounded even when no full-size scanout is available. */
         unsigned step = 2 / k;
-        for (unsigned j = 0; j < 16; j += step) {
-            for (unsigned i = 0; i < 16; i += step) {
-                if (rows[j] & (0x8000u >> i))
-                    os_surface_fill(&text->surface, sx + 2*k + i/step, sy + k + j/step, 1, 1, ink);
+        unsigned top = sy + ASCENT * k - WIDE_ASCENT / step;
+        for (unsigned j = 0; j < WIDE_SIZE; j += step) {
+            for (unsigned i = 0; i < WIDE_SIZE; i += step) {
+                uint32_t color = step == 2 ? compact_ink(rows + j, i)
+                                           : (rows[j] & (0x8000u >> i) ? ink : bg);
+                if (color != bg)
+                    os_surface_fill(&text->surface, sx + 2*k + i/step, top + j/step, 1, 1, color);
             }
         }
         return;
     }
     const uint8_t *g = glyph((char)ch);
     if (!g) return;
-    for (unsigned j = 0; j < 7; ++j) {
+    for (unsigned j = 0; j < INK_ROWS; ++j) {
         for (unsigned i = 0; i < 5; ++i) {
             if (g[j] & (16u >> i))
-                os_surface_fill(&text->surface, sx + i * k, sy + (j + 1) * k, k, k, ink);
+                os_surface_fill(&text->surface, sx + i * k, sy + j * k, k, k, ink);
         }
     }
 }
