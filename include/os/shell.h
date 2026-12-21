@@ -3,6 +3,9 @@
 
 #include <os/tty.h>
 #include <os/shell_modules.h>
+#if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
+#include <os/shell_disk.h>
+#endif
 #if OS_SHELL_INSTALLER || (OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST))
 #include <os/install.h>
 #endif
@@ -17,6 +20,9 @@ struct os_shell {
     bool raw;
     struct os_termios saved;
 #if OS_SHELL_TOOLS
+#ifndef OS_SHELL_HOST_TEST
+    struct os_shell_disk_v1 disk;
+#endif
     unsigned history_head, history_count, history_depth;
     struct os_tty_line_v1 draft;
     char history[OS_SHELL_HISTORY][OS_TTY_LINE_MAX];
@@ -36,10 +42,6 @@ void os_shell_modules_init_v1(void);
 #if OS_SHELL_INSTALLER || (OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST))
 void os_shell_disk_name_v1(const struct os_install_disk_v1 *disk, char name[4]);
 void os_shell_disk_row_v1(struct os_shell *s, const struct os_install_disk_v1 *disk, bool wizard);
-#endif
-#if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
-/* Read-only inventory, including installed systems without the Live installer. */
-bool os_shell_list_disks_v1(struct os_shell *s);
 #endif
 void os_shell_message_v1(struct os_shell *, const char *);
 const char *os_shell_language_v1(void);

@@ -422,18 +422,6 @@ void os_shell_disk_row_v1(struct os_shell *s, const struct os_install_disk_v1 *d
 }
 #endif
 
-#if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
-bool os_shell_list_disks_v1(struct os_shell *s) {
-    struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
-    const uint32_t found = os_disk_list_v1(disks, OS_INSTALL_DISK_LIMIT);
-    for (unsigned i = 0; i < found && i < OS_INSTALL_DISK_LIMIT; ++i)
-        os_shell_disk_row_v1(s, &disks[i], false);
-    if (found > OS_INSTALL_DISK_LIMIT)
-        msg(s, "Too many disks. Disconnect extra disks and reboot.\n");
-    return found != 0;
-}
-#endif
-
 #if OS_SHELL_INSTALLER
 static bool installer_cancel(struct os_shell *s) {
     s->install_mode = 0;
@@ -816,6 +804,9 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
     tty->client = s;
     s->index = index;
     s->raw = false;
+#if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
+    s->disk.step = 0;
+#endif
 #if OS_SHELL_TOOLS
     s->history_head = s->history_count = s->history_depth = 0;
 #endif
@@ -851,6 +842,13 @@ bool os_shell_poll(struct os_shell *s) {
     char input[OS_TTY_LINE_MAX];
     const int n = os_chardev_read(&s->device, input, s->raw ? 1 : sizeof input);
     if (!n || n == OS_CHARDEV_INVALID) return false;
+#if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
+    if (s->disk.step) {
+        os_shell_disk_event_v1(s, n);
+        if (!s->disk.step) prompt(s);
+        return true;
+    }
+#endif
 #if OS_SHELL_INSTALLER
     if (s->install_mode >= INSTALL_DISK) {
         install_event(s, n);
@@ -898,6 +896,9 @@ bool os_shell_poll(struct os_shell *s) {
     }
 #if OS_SHELL_INSTALLER
     if (s->install_mode >= INSTALL_DISK) return true;
+#endif
+#if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
+    if (s->disk.step) return true;
 #endif
     if (!s->raw) prompt(s);
     return true;
