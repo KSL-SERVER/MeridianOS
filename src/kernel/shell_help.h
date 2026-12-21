@@ -158,9 +158,12 @@ static const struct help_topic topics[] = {
 #endif
 #if OS_SHELL_INSTALLER
     {"install", H_INSTALL, NO_ARGS,
-     TR("Select a blank SATA or Virtio disk and boot mode. Confirmation erases the selected disk. Ctrl+C cancels.",
-        "选择空白 SATA 或 Virtio 磁盘与启动模式，确认后清空所选磁盘；按 Ctrl+C 取消。",
-        "選取空白 SATA 或 Virtio 磁碟與啟動模式，確認後清空所選磁碟；按 Ctrl+C 取消。")},
+     TR("Choose a blank SATA or Virtio disk, boot mode and language. Confirm to erase the disk.\n"
+        "Up/Down: move   Enter: select   Esc: back   Ctrl+C: cancel",
+        "选择空白 SATA 或 Virtio 磁盘、启动模式与语言，确认后清空所选磁盘。\n"
+        "Up/Down: 选择   Enter: 确认   Esc: 返回   Ctrl+C: 取消",
+        "選取空白 SATA 或 Virtio 磁碟、啟動模式與語言，確認後清空所選磁碟。\n"
+        "Up/Down: 選取   Enter: 確認   Esc: 返回   Ctrl+C: 取消")},
 #endif
     {"tty", H_TERMINAL, NO_ARGS,
      TR("Show terminal number, input mode, echo and interrupt settings.",
