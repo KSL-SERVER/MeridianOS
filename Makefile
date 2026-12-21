@@ -20,6 +20,10 @@ endif
 SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
     -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER)
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
+VERSION_HEADER := $(BUILD)/generated/os_build_version.h
+# Pass literal input to the recipe as data, never as Make or shell source.
+override VERSION := $(value VERSION)
+export VERSION
 # Only consume the reviewed GitHub archive snapshot, never the moving main.
 TOOLS_URL := https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive
 # Release label for diagnostics only; raw URLs always pin the full commit.
@@ -66,7 +70,7 @@ FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
 CFLAGS := -std=c17 $(FREESTANDING)
 CXXFLAGS_GUEST := -std=c++17 $(FREESTANDING) -fno-exceptions -fno-rtti \
     -fno-threadsafe-statics -fno-use-cxa-atexit
-ARCH_FLAGS := --target=$(TARGET) -Iinclude $(SHELL_FLAGS)
+ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
 ifeq ($(SHELL_TOOLS),0)
 SOURCES := $(filter-out src/kernel/shell_tools.c src/arch/x86_64/platform.c,$(SOURCES))
@@ -102,6 +106,25 @@ DEPS := $(OBJECTS:.obj=.d)
 
 .PHONY: all iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
+
+# Re-evaluate on every build (including a tag change without a checkout).
+# Only touch the header if the value changed, so incremental builds stay cheap.
+.PHONY: version-force
+$(VERSION_HEADER): version-force
+	@set -eu; export LC_ALL=C; \
+	  version=$$VERSION; pattern='^v[0-9]+\.[0-9]+\.[0-9]+$$'; \
+	  if [ -z "$$version" ] && [ -e .git ]; then \
+	    version=$$(git tag --points-at HEAD --sort=-version:refname --list 'v*' 2>/dev/null | grep -Em1 "$$pattern" || :); \
+	  fi; \
+	  version=$${version:-dev}; \
+	  if [ "$${#version}" -gt 48 ] || { [ "$$version" != dev ] && ! printf '%s' "$$version" | grep -zEq "$$pattern"; }; then \
+	    echo 'Expected VERSION=dev or vMAJOR.MINOR.PATCH (48 characters maximum)' >&2; exit 1; \
+	  fi; \
+	  mkdir -p '$(@D)'; \
+	  printf '#define OS_BUILD_VERSION "%s"\n' "$$version" > '$@.tmp'; \
+	  if cmp -s '$@.tmp' '$@'; then rm '$@.tmp'; else mv '$@.tmp' '$@'; fi
+
+$(BUILD)/obj/src/kernel/main.c.obj $(BUILD)/obj/src/kernel/shell_tools.c.obj: $(VERSION_HEADER)
 
 .PHONY: shell-config-force
 $(SHELL_CONFIG): shell-config-force
@@ -299,9 +322,9 @@ $(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
+$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) -o $@
+	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -I$(BUILD)/generated -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) -o $@
 
 ifeq ($(SHELL_TOOLS)$(SHELL_RAMFS)$(SHELL_LOCALE)$(INSTALLER),1111)
 HOST_SHELL_TEST := $(BUILD)/test-shell

@@ -1,3 +1,4 @@
+#include <os_build_version.h>
 #include <stdbool.h>
 #include <os/boot.h>
 #include <os/console.h>
@@ -41,7 +42,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_interrupts_prepare();
     os_log_screen_init(&info->framebuffer);
     const bool bios = info->firmware == OS_FIRMWARE_BIOS;
-    os_log("Meridian OS | x86-64\n");
+    os_log("Meridian OS | x86-64 | " OS_BUILD_VERSION "\n");
     os_log(bios ? "BIOS: long mode handoff complete\n" : "UEFI: ExitBootServices complete\n");
     os_log(bios ? "VBE " : "GOP "); os_log_uint(info->framebuffer.width); os_log("x");
     os_log_uint(info->framebuffer.height); os_log(" pitch=");

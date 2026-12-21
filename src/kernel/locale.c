@@ -41,7 +41,6 @@ static const struct message {
     {"\nSwitch: Alt+F1/F2 or serial Ctrl+] then 1/2.\nType help for commands.\n",
      "\n切换终端: Alt+F1/F2 或串口 Ctrl+] 后按 1/2。\n输入 help 查看命令。\n",
      "\n切換終端: Alt+F1/F2 或序列埠 Ctrl+] 後按 1/2。\n輸入 help 查看指令。\n"},
-    {"Meridian OS development (TTY ABI v1)\n", "Meridian OS 开发版 (TTY ABI v1)\n", "Meridian OS 開發版 (TTY ABI v1)\n"},
     {"RTC clock unavailable.\n", "实时时钟不可用。\n", "即時時鐘無法使用。\n"},
     {"Unknown command. Type help.\n", "未知命令。请输入 help。\n", "未知指令。請輸入 help。\n"},
     {"Invalid command input.\n", "命令输入无效。\n", "指令輸入無效。\n"},

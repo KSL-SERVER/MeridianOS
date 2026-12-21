@@ -1,3 +1,4 @@
+#include <os_build_version.h>
 #include <os/interrupts.h>
 #include <os/locale.h>
 #include <os/memory.h>
@@ -85,7 +86,7 @@ static void show_clock(struct os_shell *s) {
 
 bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     if (equal(line, "version")) {
-        msg(s, "Meridian OS development (TTY ABI v1)\n");
+        put(s, "Meridian OS " OS_BUILD_VERSION " (TTY ABI v1)\n");
     } else if (equal(line, "clear")) {
         if (!os_tty_clear(&s->device)) put(s, "\033[2J\033[H");
     } else if (equal(line, "uptime")) {
