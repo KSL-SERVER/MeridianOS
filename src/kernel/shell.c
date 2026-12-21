@@ -7,18 +7,11 @@
 #include <os/shell_tools.h>
 #include <stddef.h>
 #include "shell_help.h"
+#include "shell_output.h"
 
 static bool equal(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
     return *a == *b;
-}
-
-/* TTY writes synchronously consume the whole span. These helpers have no
- * global destination; even callbacks write only to the requesting session. */
-static void put(struct os_shell *s, const char *text) {
-    size_t n = 0;
-    while (text[n]) ++n;
-    (void)os_chardev_write(&s->device, text, n);
 }
 
 void os_shell_message_v1(struct os_shell *s, const char *key) {
@@ -76,24 +69,6 @@ static void write_span(void *context, const char *bytes, size_t len) {
 }
 
 #endif
-
-static void number(struct os_shell *s, uint64_t value, unsigned base, unsigned width) {
-    char digits[20]; // enough for uint64_t in decimal or hexadecimal
-    unsigned n = 0;
-    do {
-        digits[sizeof digits - ++n] = "0123456789abcdef"[value % base];
-        value /= base;
-    } while (value || n < width);
-    (void)os_chardev_write(&s->device, digits + sizeof digits - n, n);
-}
-
-static void decimal(struct os_shell *s, uint64_t value) {
-    number(s, value, 10, 1);
-}
-
-static void tty_name(struct os_shell *s) {
-    put(s, "TTY"); decimal(s, s->index + 1);
-}
 
 static void prompt(struct os_shell *s) {
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
@@ -392,20 +367,20 @@ static uint32_t installer_disks(struct os_install_disk_v1 *disks, bool *live) {
 /* Inventory numbers span both controllers. Use the same disk name in
  * the inventory, selection and destructive confirmation. */
 _Static_assert(OS_INSTALL_DISK_LIMIT <= 9, "single-digit disk selection");
-static void disk_name(const struct os_install_disk_v1 *disk, char name[4]) {
+void os_shell_disk_name_v1(const struct os_install_disk_v1 *disk, char name[4]) {
     name[0] = disk->type == OS_INSTALL_DISK_AHCI ? 's' : 'v';
     name[1] = 'd';
     name[2] = (char)('0' + disk->ordinal - 1);
     name[3] = '\0';
 }
 
-static void disk_row(struct os_shell *s, const struct os_install_disk_v1 *disk, bool wizard) {
+void os_shell_disk_row_v1(struct os_shell *s, const struct os_install_disk_v1 *disk, bool wizard) {
     void (*translate)(struct os_shell *, const char *) = msg;
 #if OS_SHELL_INSTALLER
     if (wizard) translate = install_msg;
 #endif
     char name[4];
-    disk_name(disk, name);
+    os_shell_disk_name_v1(disk, name);
     decimal(s, disk->ordinal); put(s, ") "); put(s, name);
     put(s, " - ");
     if (disk->sectors) {
@@ -452,7 +427,7 @@ bool os_shell_list_disks_v1(struct os_shell *s) {
     struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
     const uint32_t found = os_disk_list_v1(disks, OS_INSTALL_DISK_LIMIT);
     for (unsigned i = 0; i < found && i < OS_INSTALL_DISK_LIMIT; ++i)
-        disk_row(s, &disks[i], false);
+        os_shell_disk_row_v1(s, &disks[i], false);
     if (found > OS_INSTALL_DISK_LIMIT)
         msg(s, "Too many disks. Disconnect extra disks and reboot.\n");
     return found != 0;
@@ -503,11 +478,11 @@ static void marker(struct os_shell *s, unsigned i) {
 
 static void install_summary(struct os_shell *s) {
     const struct os_install_disk_v1 *disk = &s->install_disks[s->install_index];
-    disk_row(s, disk, true);
+    os_shell_disk_row_v1(s, disk, true);
     if (disk->type == OS_INSTALL_DISK_AHCI)
         install_msg(s, "Boot: 62 MiB, DATA: 62 MiB. Remaining space will be unused.\n");
     char name[4];
-    disk_name(disk, name);
+    os_shell_disk_name_v1(disk, name);
     install_msg(s, "All data on "); put(s, name);
     install_msg(s, " will be erased. Boot mode: ");
     put(s, s->install_uefi ? "UEFI\n" : "Legacy BIOS\n");
@@ -525,7 +500,7 @@ static void install_draw(struct os_shell *s) {
         install_msg(s, "Select a target disk\n\n");
         for (unsigned i = 0; i < last; ++i) {
             marker(s, i);
-            disk_row(s, &s->install_disks[i], true);
+            os_shell_disk_row_v1(s, &s->install_disks[i], true);
         }
         break;
     case INSTALL_MODE:
@@ -541,7 +516,7 @@ static void install_draw(struct os_shell *s) {
         break;
     case INSTALL_CONFIRM: {
         char name[4];
-        disk_name(&s->install_disks[s->install_index], name);
+        os_shell_disk_name_v1(&s->install_disks[s->install_index], name);
         install_msg(s, "Confirm installation\n\n");
         install_summary(s);
         marker(s, 0); install_msg(s, "Back\n");
@@ -655,7 +630,7 @@ static bool install_command(struct os_shell *s, const char *line) {
             ++s->install_index;
         if (found > OS_INSTALL_DISK_LIMIT || s->install_index == found) {
             for (unsigned i = 0; i < s->install_count; ++i)
-                disk_row(s, &s->install_disks[i], true);
+                os_shell_disk_row_v1(s, &s->install_disks[i], true);
             install_msg(s, found > OS_INSTALL_DISK_LIMIT ?
                 "Too many disks. Disconnect extra disks and reboot.\n" :
                 "No eligible install target. Attach a blank writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");

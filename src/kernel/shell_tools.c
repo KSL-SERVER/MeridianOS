@@ -8,39 +8,14 @@
 #include <os/shell_files.h>
 #include <os/shell_tools.h>
 #include <os/virtio_blk.h>
+#include "shell_output.h"
 
 static bool equal(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
     return *a == *b;
 }
 
-/* TTY writes synchronously consume the whole span. These helpers have no
- * global destination; even callbacks write only to the requesting session. */
-static void put(struct os_shell *s, const char *text) {
-    size_t n = 0;
-    while (text[n]) ++n;
-    (void)os_chardev_write(&s->device, text, n);
-}
-
 static void msg(struct os_shell *s, const char *key) { os_shell_message_v1(s, key); }
-
-static void number(struct os_shell *s, uint64_t value, unsigned base, unsigned width) {
-    char digits[20]; // enough for uint64_t in decimal or hexadecimal
-    unsigned n = 0;
-    do {
-        digits[sizeof digits - ++n] = "0123456789abcdef"[value % base];
-        value /= base;
-    } while (value || n < width);
-    (void)os_chardev_write(&s->device, digits + sizeof digits - n, n);
-}
-
-static void decimal(struct os_shell *s, uint64_t value) {
-    number(s, value, 10, 1);
-}
-
-static void tty_name(struct os_shell *s) {
-    put(s, "TTY"); decimal(s, s->index + 1);
-}
 
 static void print_pci(const struct os_pci_function *f, void *context) {
     struct os_shell *s = context;

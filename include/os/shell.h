@@ -3,7 +3,7 @@
 
 #include <os/tty.h>
 #include <os/shell_modules.h>
-#if OS_SHELL_INSTALLER
+#if OS_SHELL_INSTALLER || (OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST))
 #include <os/install.h>
 #endif
 
@@ -33,6 +33,10 @@ struct os_shell {
 };
 
 void os_shell_modules_init_v1(void);
+#if OS_SHELL_INSTALLER || (OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST))
+void os_shell_disk_name_v1(const struct os_install_disk_v1 *disk, char name[4]);
+void os_shell_disk_row_v1(struct os_shell *s, const struct os_install_disk_v1 *disk, bool wizard);
+#endif
 #if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
 /* Read-only inventory, including installed systems without the Live installer. */
 bool os_shell_list_disks_v1(struct os_shell *s);
