@@ -4,7 +4,9 @@
 
 ## ISO 打包
 
-- 可以打包为可启动 ISO：El Torito 启动记录指向 FAT 格式的 ESP 镜像，内含 `BOOTX64.EFI` 与内核资源，UEFI 固件可直接从光盘/USB 启动；打包工具用 xorriso，CI 可加产物步骤。
+- 安装 `xorriso`、`dosfstools`、`mtools` 后运行 `make iso`，得到 `build/MeridianOS-x86_64.iso`。将其作为虚拟机的**光盘**连接，Legacy BIOS 与 x86-64 UEFI 均有 El Torito 不模拟条目。
+- 首条为 Legacy BIOS，引导目录载入 4 个 512 字节单位。引导信息表给出 CD 启动映像所在的 ISO LBA；引导器用 CD 的 2048 字节 EDD 读取二阶段和共用 PE 内核。第二条为 UEFI，指向 16 MiB FAT16 ESP，目录载入计数为 32768，含 `EFI/BOOT/BOOTX64.EFI`。构建会检查两条目录项的类型与计数。
+- ISO 内另附 `meridian-bios.img`，用于原有裸硬盘启动；它不是 El Torito 的首条引导映像。光盘双启动不等同于将 ISO 原样写入 USB 或 Secure Boot，也不替代 VMware 与真机实测。
 - Live ISO（启动进系统、跑在内存）：阶段 2 TTY 完成后即可打包。
 - 安装 ISO（分区、写盘、装引导）：依赖阶段 3 的存储驱动、文件系统与安装程序，后做。
 
@@ -16,4 +18,4 @@
 
 - 阶段 1 提供 UEFI 和 Legacy BIOS 两条 x86-64 启动链，使用同一个 PE 内核。BIOS 通过 MBR、二阶段加载器、E820 和 VBE 进入内核。实际布局及限制见[启动与验证手册](bringup.md)。
 - `make bios` 输出 `build/meridian-bios.img`；`make run-bios` 和 `make smoke-bios` 以 SeaBIOS 启动。它是按扇区布局的裸镜像，不是安装介质，不含可挂载的 MBR 分区，也不要求宿主机磁盘。
-- 双启动 ISO、分区表读写和安装器不包含在本次交付中，仍按前述阶段安排。现代设备通常没有 CSM；真实设备与旧固件兼容度需要另行验证。
+- 分区表读写和安装器仍按前述阶段安排。现代设备通常没有 CSM；真实设备与旧固件兼容度需要另行验证。
