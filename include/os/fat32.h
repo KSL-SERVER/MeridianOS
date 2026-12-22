@@ -19,6 +19,11 @@ bool os_fat32_editing_v1(unsigned tty);
 bool os_fat32_command_v1(unsigned tty, const char *line, size_t len, unsigned lang,
                          os_fat32_emit_v1 emit, void *ctx);
 
+/* 0: error; 1: deleted; 2: missing ignored by -f. */
+unsigned os_fat32_remove_path_v1(unsigned tty, const char *path, size_t len,
+                                    bool recursive, bool force, bool directory,
+                                    unsigned lang, os_fat32_emit_v1 emit, void *ctx);
+
 os_read_dir_v1 os_fat32_read_dir_v1;
 os_write_cwd_v1 os_fat32_write_cwd_v1;
 #endif
