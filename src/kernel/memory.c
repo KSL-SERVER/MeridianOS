@@ -9,8 +9,10 @@
 #define FRAME_COUNT (OS_MEMORY_PHYSICAL_LIMIT_V1 / OS_PAGE_SIZE)
 #define FIRST_FRAME (0x100000u / OS_PAGE_SIZE)
 
-enum frame_use { RESERVED, FREE, PAGE, TABLE, HEAP };
-_Static_assert(HEAP < 16, "frame state must fit in a nibble");
+enum frame_use {
+    RESERVED, FREE, PAGE, TABLE, HEAP, RUN_SINGLE, RUN_FIRST, RUN_BODY, RUN_LAST
+};
+_Static_assert(RUN_LAST < 16, "frame state must fit in a nibble");
 static uint8_t frames[FRAME_COUNT / 2];
 static size_t low_cursor, high_cursor, limit;
 static bool high_memory_online;
@@ -136,6 +138,93 @@ void os_memory_identity_ready_v1(void) { high_memory_online = true; }
 uint64_t os_page_alloc(void) { return take(PAGE); }
 uint64_t os_page_table_alloc(void) { return take(TABLE); }
 bool os_page_free(uint64_t address) { return release(address, PAGE); }
+
+/* Bound searches to what the current page tables can address. The PA
+ * numbers stay 64-bit at the ABI boundary; indices are bounded by FRAME_COUNT
+ * before arithmetic or indexing. Caller ranges cannot touch firmware holes. */
+static bool run_bounds(uint64_t min, uint64_t max, size_t *begin, size_t *end) {
+    if (min >= max || min % OS_PAGE_SIZE || max % OS_PAGE_SIZE ||
+        min >= OS_MEMORY_PHYSICAL_LIMIT_V1)
+        return false;
+    const size_t lo = min / OS_PAGE_SIZE;
+    const uint64_t hi = max / OS_PAGE_SIZE;
+    *begin = lo < FIRST_FRAME ? FIRST_FRAME : lo;
+    *end = hi < limit ? (size_t)hi : limit;
+    if (!high_memory_online && *end > BOOT_TABLE_LIMIT)
+        *end = BOOT_TABLE_LIMIT;
+    return *begin < *end;
+}
+
+uint64_t os_page_run_largest_v1(uint64_t min, uint64_t max) {
+    size_t begin, end, longest = 0, length = 0;
+    if (!run_bounds(min, max, &begin, &end))
+        return 0;
+    for (size_t i = begin; i < end; ++i) {
+        if (state(i) != FREE)
+            length = 0;
+        else if (++length > longest)
+            longest = length;
+    }
+    return longest;
+}
+
+static size_t align_frame(size_t frame, size_t align) {
+    return (frame + align - 1) & ~(align - 1);
+}
+
+uint64_t os_page_run_alloc_v1(size_t pages, size_t align, uint64_t min, uint64_t max) {
+    size_t begin, end;
+    if (!pages || pages > available || !align || align > FRAME_COUNT ||
+        (align & (align - 1)) || !run_bounds(min, max, &begin, &end))
+        return 0;
+    size_t i = align_frame(begin, align);
+    while (i < end && pages <= end - i) {
+        size_t len = 0;
+        while (len < pages && state(i + len) == FREE)
+            ++len;
+        if (len != pages) {
+            // A later start at or before the blocking frame cannot fit.
+            i = align_frame(i + len + 1, align);
+            continue;
+        }
+        for (size_t j = 0; j < pages; ++j) {
+            enum frame_use use = pages == 1 ? RUN_SINGLE :
+                                 j == 0 ? RUN_FIRST :
+                                 j == pages - 1 ? RUN_LAST : RUN_BODY;
+            set_state(i + j, use);
+        }
+        available -= pages;
+        return (uint64_t)i * OS_PAGE_SIZE;
+    }
+    return 0;
+}
+
+bool os_page_run_free_v1(uint64_t base, size_t pages) {
+    const size_t i = base / OS_PAGE_SIZE;
+    if (!pages || base % OS_PAGE_SIZE || i >= limit || pages > limit - i)
+        return false;
+    if (pages == 1) {
+        if (state(i) != RUN_SINGLE)
+            return false;
+    } else {
+        if (state(i) != RUN_FIRST || state(i + pages - 1) != RUN_LAST)
+            return false;
+        for (size_t j = 1; j < pages - 1; ++j)
+            if (state(i + j) != RUN_BODY)
+                return false;
+    }
+    // Only modify state after the entire span has been authenticated by its
+    // allocator markers, never merge adjacent allocations into one free.
+    for (size_t j = 0; j < pages; ++j)
+        set_state(i + j, FREE);
+    if (i < BOOT_TABLE_LIMIT && i < low_cursor)
+        low_cursor = i;
+    const size_t high = i < BOOT_TABLE_LIMIT ? BOOT_TABLE_LIMIT : i;
+    if (i + pages > BOOT_TABLE_LIMIT && high < high_cursor)
+        high_cursor = high;
+    available += pages;
+    return true;
+}
 
 /* A heap page holds a list of adjacent, aligned blocks. Split on allocation,
  * merge both neighbors on free and return empty pages to the frame allocator. */

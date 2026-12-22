@@ -25,6 +25,18 @@ uint64_t os_memory_high_pages_v1(void);
 uint64_t os_page_alloc(void); /* Identity-mapped physical address, or 0. */
 bool os_page_free(uint64_t address);
 
+/* Physically contiguous pages within [min, max), both page-aligned.
+ * align_pages is a nonzero power of two. No implicit device DMA mapping;
+ * a caller must still enforce device ownership and cache/flush semantics.
+ * The result is identity mapped, not zeroed. Free must match the exact
+ * base and length originally returned. These calls are not IRQ-safe. */
+uint64_t os_page_run_alloc_v1(size_t pages, size_t align_pages,
+                              uint64_t min, uint64_t max);
+bool os_page_run_free_v1(uint64_t base, size_t pages);
+/* Largest free contiguous extent in the requested physical range, in pages.
+ * This is an on-demand scan without alignment filtering or allocation. */
+uint64_t os_page_run_largest_v1(uint64_t min, uint64_t max);
+
 /* Small, 16-byte-aligned objects only. Neither allocator clears payloads. */
 void *os_alloc(size_t size);
 bool os_free(void *ptr);
