@@ -1,9 +1,11 @@
 #include <os/arch.h>
 #include <os/interrupts.h>
+#include <os/irq.h>
 #include <os/log.h>
 #include <os/scheduler.h>
 #include <os/tty_input.h>
 #include "clock.h"
+#include "pic.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -65,25 +67,7 @@ void os_interrupts_prepare(void) {
     __asm__ volatile("lidt %0" :: "m"(idtr) : "memory");
 }
 
-enum {
-    PIC_MASTER = 0x20, PIC_SLAVE = 0xa0, PIC_EOI = 0x20,
-    IRQ_BASE = 32, IRQ_TIMER = IRQ_BASE, IRQ_KEYBOARD = IRQ_BASE + 1,
-    KBD_DATA = 0x60, KBD_CONTROL = 0x64
-};
-
-static void pic_init(void) {
-    /* QEMU PC: first 8259A at IRQ_BASE, second cascaded via IRQ2. */
-    os_out8(PIC_MASTER, 0x11);
-    os_out8(PIC_SLAVE, 0x11);
-    os_out8(PIC_MASTER + 1, IRQ_BASE);
-    os_out8(PIC_SLAVE + 1, IRQ_BASE + 8);
-    os_out8(PIC_MASTER + 1, 1 << 2);
-    os_out8(PIC_SLAVE + 1, 2);
-    os_out8(PIC_MASTER + 1, 1);
-    os_out8(PIC_SLAVE + 1, 1);
-    os_out8(PIC_MASTER + 1, 0xff);
-    os_out8(PIC_SLAVE + 1, 0xff);
-}
+enum { IRQ_TIMER = 0, IRQ_KEYBOARD = 1, KBD_DATA = 0x60, KBD_CONTROL = 0x64 };
 
 static uint64_t ticks;
 
@@ -243,39 +227,40 @@ static _Noreturn void exception(const struct interrupt_frame *frame) {
     os_panic("unhandled x86-64 exception");
 }
 
+static uint32_t timer_irq(void *owner, uint32_t line) {
+    (void)owner;
+    (void)line;
+    /* IRQ0 on this CPU is the sole writer. Do not roll time backwards. */
+    uint64_t now = os_ticks();
+    if (now != UINT64_MAX) __atomic_store_n(&ticks, now + 1, __ATOMIC_RELAXED);
+    return OS_IRQ_HANDLED;
+}
+
+static uint32_t keyboard_irq(void *owner, uint32_t line) {
+    (void)owner;
+    (void)line;
+    uint8_t status = os_in8(KBD_CONTROL);
+    if (!(status & 1)) return OS_IRQ_NOT_MINE;
+    uint8_t code = os_in8(KBD_DATA);
+    if (!(status & 0xe0)) /* no timeout/parity errors or auxiliary data */
+        keyboard_byte(code);
+    return OS_IRQ_HANDLED;
+}
+
 /* Called only by interrupt_entry.S with interrupts disabled. */
 void os_interrupt_dispatch(const struct interrupt_frame *frame) {
     uint64_t v = frame->vector;
-    if (v < IRQ_BASE || v >= IRQ_BASE + 16)
+    if (v < PIC_VECTOR_BASE || v >= PIC_VECTOR_BASE + PIC_LINES)
         exception(frame);
 
-    if (v == IRQ_TIMER) {
-        /* IRQ0 on this CPU is the sole writer. Do not roll time backwards. */
-        uint64_t now = os_ticks();
-        if (now != UINT64_MAX) __atomic_store_n(&ticks, now + 1, __ATOMIC_RELAXED);
-    } else if (v == IRQ_KEYBOARD) {
-        uint8_t status = os_in8(KBD_CONTROL);
-        if (status & 1) {
-            uint8_t code = os_in8(KBD_DATA);
-            if (!(status & 0xe0)) /* no timeout/parity errors or auxiliary data */
-                keyboard_byte(code);
-        }
-    } else if (v == IRQ_BASE + 7 || v == IRQ_BASE + 15) {
-        uint16_t pic = v == IRQ_BASE + 7 ? PIC_MASTER : PIC_SLAVE;
-        os_out8(pic, 0x0b); /* read in-service register */
-        if (!(os_in8(pic) & 0x80)) {
-            if (pic == PIC_SLAVE)
-                os_out8(PIC_MASTER, PIC_EOI); /* spurious IRQ15: cascade only */
-            return;
-        }
-    }
-    if (v >= IRQ_BASE + 8)
-        os_out8(PIC_SLAVE, PIC_EOI);
-    os_out8(PIC_MASTER, PIC_EOI);
+    uint32_t line = (uint32_t)(v - PIC_VECTOR_BASE);
+    if (!os_pic_begin_v1(line)) return;
+    bool handled = os_irq_dispatch_v1(line);
+    os_pic_end_v1(line);
     /* No PIC service is outstanding when the interrupted stack is parked.
      * Only preempt the current kernel CS with an interruptible return frame;
      * user transitions need their own stack/privilege handling later. */
-    if (v == IRQ_TIMER && frame->cs == 0x08 && (frame->rflags & (1u << 9)))
+    if (handled && line == IRQ_TIMER && frame->cs == 0x08 && (frame->rflags & (1u << 9)))
         os_scheduler_tick_v1();
 }
 
@@ -285,10 +270,23 @@ void os_interrupts_disable(void) {
 
 void os_interrupts_init(void) {
     os_interrupts_disable();
-    pic_init();
+    os_pic_init_v1();
     bool keyboard = keyboard_init();
     os_x86_clock_init_v1();
-    os_out8(PIC_MASTER + 1, keyboard ? 0xfc : 0xfe);
+    /* Built-ins have static owner storage and remain bound for this boot.
+     * The PIT is mandatory; the optional keyboard degrades to serial. */
+    if (!os_irq_claim_v1(IRQ_TIMER, 0, &ticks, timer_irq, NULL))
+        os_panic("cannot claim PIT interrupt");
+    if (keyboard && !os_irq_claim_v1(IRQ_KEYBOARD, 0, queue, keyboard_irq, NULL))
+        keyboard = false;
+    struct os_irq_info_v1 info;
+    if (!os_irq_query_v1(IRQ_TIMER, &info) || info.owners != 1)
+        os_panic("missing PIT interrupt owner");
+    os_log("IRQ v1: PIC PIT="); os_log_uint(info.vector);
+    if (keyboard && os_irq_query_v1(IRQ_KEYBOARD, &info)) {
+        os_log(" PS/2="); os_log_uint(info.vector);
+    }
+    os_log("\n");
     os_log(keyboard ? "PS/2 keyboard ready\n" : "PS/2 unavailable; use serial\n");
     __asm__ volatile("sti" ::: "memory");
 }

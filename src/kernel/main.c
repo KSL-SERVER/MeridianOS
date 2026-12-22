@@ -6,6 +6,7 @@
 #include <os/module_services.h>
 #include <os/memory.h>
 #include <os/interrupts.h>
+#include <os/irq.h>
 #include <os/pci.h>
 #include <os/scheduler.h>
 #include <os/shell.h>
@@ -26,7 +27,8 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
             os_panic("cannot open TTY for shell");
 
     for (;;) {
-        bool worked = terminal->poll();
+        bool worked = os_irq_poll_v1();
+        if (terminal->poll()) worked = true;
         const unsigned active = terminal->active();
         for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
             if (os_shell_poll(&shells[(active + i) % OS_CONSOLE_COUNT]))
