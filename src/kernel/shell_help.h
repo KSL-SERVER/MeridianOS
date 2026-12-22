@@ -123,6 +123,13 @@ static const struct help_topic topics[] = {
         "新目录的路径，上级目录必须已存在。", "新目錄的路徑，上層目錄必須已存在。"),
      TR("Create a directory. Example: mkdir docs",
         "创建目录。示例: mkdir docs", "建立目錄。範例: mkdir docs")},
+    {"runaway", H_FILES, NO_ARGS,
+     TR("Clear the current RAMFS or DATA root after three separate y + Enter confirmations.\n"
+        "Leave any other terminal at / and close editors first. Boot and partitions are untouched.",
+        "连续 3 次输入 y 并按 Enter，清空当前 RAMFS 或 DATA 分区。\n"
+        "先退出编辑，并在两个终端返回 /。不改启动区和分区表。",
+        "連續 3 次輸入 y 並按 Enter，清空目前的 RAMFS 或 DATA 分割區。\n"
+        "先退出編輯，並在兩個終端返回 /。不改啟動區與分割表。")},
     {"rm", H_FILES, TR("[-r] [-f] [--] PATH...", "[-r] [-f] [--] 路径...", "[-r] [-f] [--] 路徑..."),
      TR("-r removes a directory tree; -f ignores missing items. * and ? match paths.",
         "-r 递归删除目录，-f 忽略不存在的项。路径支持 * 和 ?。",

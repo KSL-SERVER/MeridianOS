@@ -256,7 +256,7 @@ void os_tty_menu_focus_v1(struct os_tty *tty, bool focused) {
      * confirmations before the next read, even on loss of focus. */
     tty->head = tty->count = 0;
     tty->escape = 0;
-    if (focused) enqueue(tty, OS_TTY_MENU_RESUME);
+    if (focused || tty->confirm_y) enqueue(tty, OS_TTY_MENU_RESUME);
 }
 
 bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled) {
@@ -267,9 +267,21 @@ bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled) {
         if (!(tty->attrs.flags & OS_TTY_ICANON) || tty->count || tty->line.length ||
             tty->overflow || tty->bad_key || tty->escape) return false;
     } else {
+        tty->confirm_y = false;
         os_tty_menu_focus_v1(tty, false);
     }
     tty->menu = enabled;
+    tty->confirm_cr = false;
+    return true;
+}
+
+bool os_tty_confirm_y_v1(const struct os_chardev *dev) {
+    if (!dev || dev->ops != &tty_ops || !dev->device) return false;
+    struct os_tty *tty = dev->device;
+    if (tty->menu && !tty->confirm_y) return false;
+    if (!os_tty_menu_v1(dev, true)) return false;
+    tty->confirm_y = true;
+    tty->head = tty->count = tty->escape = 0;
     return true;
 }
 
@@ -288,6 +300,16 @@ static bool menu_key(struct os_tty *tty, unsigned key, bool serial) {
     } else {
         /* A PS/2 key is complete, never a continuation of a UART prefix. */
         tty->escape = 0;
+    }
+    if (tty->confirm_y) {
+        /* CRLF is one Enter on COM1. Never treat a line paste as a new prompt. */
+        const bool skip_lf = serial && key == '\n' && tty->confirm_cr;
+        tty->confirm_cr = serial && key == '\r';
+        if (skip_lf) return true;
+        if (key == 'y') enqueue(tty, OS_TTY_CONFIRM_Y);
+        else if (key == '\r' || key == '\n') enqueue(tty, OS_TTY_MENU_ENTER);
+        else enqueue(tty, OS_TTY_BAD_KEY);
+        return true;
     }
     switch (key) {
     case OS_TTY_KEY_UP:   enqueue(tty, OS_TTY_MENU_UP); break;

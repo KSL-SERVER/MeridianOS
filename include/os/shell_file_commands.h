@@ -7,6 +7,7 @@ struct os_shell;
 struct os_shell_remove_v1 {
     unsigned phase, selected;
     bool recursive, force;
+    bool runaway, typed_y, persistent;
     struct os_glob_v1 targets;
 };
 

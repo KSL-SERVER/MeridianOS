@@ -2,6 +2,8 @@
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
 #include <os/shell_file_commands.h>
 #include <os/shell_files.h>
+#include <os/console.h>
+#include <os/locale.h>
 #include "shell_output.h"
 
 struct span { const char *p; size_t n; };
@@ -154,9 +156,148 @@ static void remove_menu(struct os_shell *s) {
     msg(s, "\nUp/Down: move   Enter: select   Esc: back   Ctrl+C: cancel\n");
 }
 
+/* The joke has no disk capability: it uses only the selected Shell provider.
+ * Like ordinary rm, it cannot operate on a boot partition or the root node. */
+static const char *egg_text(unsigned lang, const char *en, const char *cn, const char *tw) {
+    return lang == OS_LANG_ZH_CN ? cn : lang == OS_LANG_ZH_TW ? tw : en;
+}
+
+static void egg_note(struct os_shell *s, unsigned lang,
+                     const char *en, const char *cn, const char *tw) {
+    put(s, egg_text(lang, en, cn, tw));
+}
+
+static bool can_clear_root(void) {
+    for (unsigned tty = 0; tty < OS_CONSOLE_COUNT; ++tty) {
+        struct buffer cwd = {0};
+        if (os_shell_files_editing_v1(tty) ||
+            !os_shell_files_write_cwd_v1(tty, append, &cwd) ||
+            cwd.overflow || cwd.used != 1 || cwd.text[0] != '/') return false;
+    }
+    return true;
+}
+
+struct root_scan { char first[OS_TTY_LINE_MAX]; unsigned count; bool invalid; };
+
+static void root_entry(void *ctx, const char *name, size_t len, bool directory, bool folded_name) {
+    (void)directory; (void)folded_name;
+    struct root_scan *scan = ctx;
+    if (scan->invalid) return;
+    if (!name || !len || len >= sizeof scan->first ||
+        same((struct span){name, len}, ".") || same((struct span){name, len}, "..") ||
+        scan->count == 32) { scan->invalid = true; return; }
+    for (size_t i = 0; i < len; ++i) {
+        if (name[i] <= ' ' || name[i] > '~' || name[i] == '/') {
+            scan->invalid = true; return;
+        }
+        if (!scan->count) scan->first[i] = name[i];
+    }
+    ++scan->count;
+}
+
+static bool read_root(struct os_shell *s, struct root_scan *scan) {
+    *scan = (struct root_scan){0};
+    return os_shell_files_read_dir_v1(s->index, "/", 1, root_entry, scan) && !scan->invalid;
+}
+
+static bool clear_root(struct os_shell *s, unsigned lang, output_fn emit, void *ctx) {
+    struct root_scan scan;
+    if (!read_root(s, &scan)) return false;
+    struct os_shell_remove_v1 *r = &s->remove;
+    r->recursive = true; r->force = false;
+    while (scan.count) {
+        const unsigned previous = scan.count;
+        struct buffer line = {0};
+        literal(&line, "rm -r -- /");
+        literal(&line, scan.first);
+        /* The old command ABI reports dispatch, not operation success.
+         * Verify the directory changed before starting another deletion. */
+        if (!run_file(s, &line, lang, emit, ctx) || !read_root(s, &scan) ||
+            scan.count != previous - 1) return false;
+    }
+    return true;
+}
+
+static void runaway_prompt(struct os_shell *s, unsigned lang) {
+    const struct os_shell_remove_v1 *r = &s->remove;
+    put(s, "["); decimal(s, r->phase); put(s, "/3] ");
+    if (r->persistent) {
+        egg_note(s, lang, "Permanently delete every file on the mounted FAT32 DATA volume (/). ",
+                         "永久删除当前 FAT32 DATA 分区（/）的全部文件。",
+                         "永久刪除目前 FAT32 DATA 分割區（/）的全部檔案。");
+    } else {
+        egg_note(s, lang, "Delete every file in RAMFS (/). No disk will be touched. ",
+                         "清空 RAMFS（/），不写入硬盘。",
+                         "清空 RAMFS（/），不寫入硬碟。");
+    }
+    egg_note(s, lang, "\nType y then Enter to continue; any other input cancels: ",
+                     "\n输入 y 再按 Enter 继续，其他输入取消：",
+                     "\n輸入 y 並按 Enter 繼續，其他輸入取消：");
+}
+
+static void command_runaway(struct os_shell *s, unsigned lang) {
+    if (!can_clear_root()) {
+        egg_note(s, lang, "Close editors and return both TTYs to / first. Nothing was deleted.\n",
+                         "请退出编辑，并在两个终端返回 /。没有删除任何文件。\n",
+                         "請退出編輯，並在兩個終端返回 /。沒有刪除任何檔案。\n");
+        return;
+    }
+    struct root_scan scan;
+    if (!read_root(s, &scan)) {
+        egg_note(s, lang, "Could not safely read /. Nothing was deleted.\n",
+                         "无法安全读取 /。没有删除任何文件。\n",
+                         "無法安全讀取 /。沒有刪除任何檔案。\n");
+        return;
+    }
+    if (!os_tty_confirm_y_v1(&s->device)) {
+        msg(s, "TTY busy: settings unchanged.\n");
+        return;
+    }
+    struct os_shell_remove_v1 *r = &s->remove;
+    r->runaway = true;
+    r->typed_y = false;
+    r->persistent = os_shell_files_persistent_v1();
+    r->phase = 1;
+    runaway_prompt(s, lang);
+}
+
+static void runaway_event(struct os_shell *s, int event, unsigned lang, output_fn emit, void *ctx) {
+    struct os_shell_remove_v1 *r = &s->remove;
+    if (event == OS_TTY_CONFIRM_Y && !r->typed_y) {
+        r->typed_y = true;
+        put(s, "y");
+        return;
+    }
+    const bool accepted = event == OS_TTY_MENU_ENTER && r->typed_y;
+    put(s, "\n");
+    if (accepted && r->phase < 3 && os_tty_confirm_y_v1(&s->device)) {
+        r->typed_y = false;
+        ++r->phase;
+        runaway_prompt(s, lang);
+        return;
+    }
+    const bool confirmed = accepted && r->phase == 3;
+    r->phase = 0;
+    r->runaway = r->typed_y = false;
+    const bool closed = os_tty_menu_v1(&s->device, false);
+    if (!confirmed || !closed || os_shell_files_persistent_v1() != r->persistent || !can_clear_root()) {
+        egg_note(s, lang, "Runaway canceled. Nothing was deleted.\n",
+                         "清空取消。没有删除任何文件。\n",
+                         "清空取消。沒有刪除任何檔案。\n");
+    } else if (!clear_root(s, lang, emit, ctx)) {
+        egg_note(s, lang, "Deletion stopped. Some files may already be gone. Check the volume.\n",
+                         "删除已停止。部分文件可能已删除，请检查当前文件系统。\n",
+                         "刪除已停止。部分檔案可能已刪除，請檢查目前的檔案系統。\n");
+    } else {
+        egg_note(s, lang, "Runaway complete. The files are gone; the OS stayed behind.\n",
+                         "清空完成。文件已删除，系统还在。\n",
+                         "清空完成。檔案已刪除，系統還在。\n");
+    }
+}
 void os_shell_remove_event_v1(struct os_shell *s, int event, unsigned lang,
                              output_fn emit, void *ctx) {
     struct os_shell_remove_v1 *r = &s->remove;
+    if (r->runaway) { runaway_event(s, event, lang, emit, ctx); return; }
     if (event == OS_TTY_MENU_UP || event == OS_TTY_MENU_DOWN) {
         r->selected = event == OS_TTY_MENU_DOWN;
         remove_menu(s);
@@ -239,6 +380,7 @@ static void command_rm(struct os_shell *s, const char *args, unsigned lang, outp
             return;
         }
         r->phase = 1;
+        r->runaway = false;
         r->selected = 0;
         remove_menu(s);
     } else apply_remove(s, lang, emit, ctx);
@@ -253,6 +395,11 @@ bool os_shell_file_commands_v1(struct os_shell *s, const char *line, unsigned la
     if (!os_shell_files_ready_v1()) return false;
     const char *tail = line;
     const struct span command = word(&tail);
+    if (same(command, "runaway")) {
+        if (word(&tail).n) put(s, "Usage: runaway\n");
+        else command_runaway(s, lang);
+        return true;
+    }
     if (same(command, "rm")) { command_rm(s, tail, lang, emit, ctx); return true; }
     const bool multiple = same(command, "ls") || same(command, "cat");
     const bool pair = same(command, "cp") || same(command, "mv");

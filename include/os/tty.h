@@ -24,6 +24,7 @@ enum {
     OS_TTY_MENU_UP = -5, OS_TTY_MENU_DOWN = -6,
     OS_TTY_MENU_ENTER = -7, OS_TTY_MENU_BACK = -8,
     OS_TTY_MENU_RESUME = -9, /* redraw and disarm dangerous choices */
+    OS_TTY_CONFIRM_Y = -10,
 };
 /* Byte count, zero if empty/zero length, or a negative error/event. */
 int os_chardev_read(const struct os_chardev *dev, void *dst, size_t capacity);
@@ -78,14 +79,14 @@ struct os_tty {
     void *client;
     struct os_tty_line_v1 line;
     uint32_t escape;
-    bool overflow, bad_key, menu;
+    bool overflow, bad_key, menu, confirm_y, confirm_cr;
     int16_t ready[OS_TTY_QUEUE_MAX]; /* octets or ordered negative events */
     unsigned head, count;
 };
 
 /* A pending command must never cross a shared filesystem root change. */
 static inline bool os_tty_input_pending_v1(const struct os_tty *tty) {
-    return !tty || tty->line.length || tty->count || tty->overflow || tty->bad_key || tty->escape;
+    return !tty || tty->confirm_y || tty->line.length || tty->count || tty->overflow || tty->bad_key || tty->escape;
 }
 
 bool os_tty_init(struct os_tty *tty, os_tty_emit emit, void *context);
@@ -96,6 +97,8 @@ bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
  * OS_TTY_BAD_KEY so clients can disarm destructive choices. Leaving discards
  * any remaining menu events and escape prefix; termios is not changed. */
 bool os_tty_menu_v1(const struct os_chardev *dev, bool enabled);
+/* Prepare a fresh single-y confirmation; discard queued typeahead on rearm. */
+bool os_tty_confirm_y_v1(const struct os_chardev *dev);
 /* Discard stale menu keys across a VT switch; never flush ordinary input. */
 void os_tty_menu_focus_v1(struct os_tty *tty, bool focused);
 /* After a serial idle gap: true only when a pending event was delivered. */
