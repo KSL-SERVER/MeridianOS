@@ -70,27 +70,39 @@ static bool run_file(struct os_shell *s, const struct buffer *line, unsigned lan
     return os_shell_files_command_v1(s->index, line->text, line->used, lang, emit, ctx);
 }
 
-static void remove_line(struct buffer *b, const struct os_shell_remove_v1 *r, const char *p) {
-    literal(b, "rm");
-    if (r->recursive || r->force) {
-        literal(b, " -");
-        if (r->recursive) literal(b, "r");
-        if (r->force) literal(b, "f");
-    }
-    literal(b, " -- ");
-    literal(b, p);
+/*
+ * Stage 2 GNU-style rm. The single selected RAMFS/FAT32 volume is the
+ * complete namespace at this stage. Multi-mount device boundaries, POSIX
+ * status codes, symlinks and user permissions are reserved for S3-VFS/USER.
+ * Recursive -i and -v are walked here, not reported as a successful
+ * top-level unlink. Never call another FS operation from a directory
+ * enumeration callback.
+ */
+enum { RM_PROMPT_ONCE = 1, RM_PROMPT_DELETE = 2, RM_PROMPT_DESCEND = 3 };
+
+static bool last_dot_component(const char *path) {
+    size_t end = length(path);
+    while (end && path[end - 1] == '/') --end;
+    size_t start = end;
+    while (start && path[start - 1] != '/') --start;
+    size_t n = end - start;
+    return (n == 1 && path[start] == '.') ||
+           (n == 2 && path[start] == '.' && path[start + 1] == '.');
 }
 
-static const char *egg_text(unsigned lang, const char *en, const char *cn, const char *tw) {
-    return lang == OS_LANG_ZH_CN ? cn : lang == OS_LANG_ZH_TW ? tw : en;
+/* Only an actual slash-only pathname is the root operand. Resolving
+ * "missing/.." lexically would be unsafe: the filesystem must validate
+ * every intermediate component, not the Shell's string arithmetic. */
+static bool root_operand(const char *path) {
+    if (*path != '/') return false;
+    while (*path == '/') ++path;
+    return *path == 0;
 }
 
-static void egg_note(struct os_shell *s, unsigned lang,
-                     const char *en, const char *cn, const char *tw) {
-    put(s, egg_text(lang, en, cn, tw));
-}
-
-static bool can_clear_root(void) {
+/* Retained filesystem-integrity constraint, not a confirmation UI.
+ * An active editor or terminal CWD within a removed tree cannot be
+ * invalidated by a root-wide deletion. */
+static bool root_available(void) {
     for (unsigned tty = 0; tty < OS_CONSOLE_COUNT; ++tty) {
         struct buffer cwd = {0};
         if (os_shell_files_editing_v1(tty) ||
@@ -100,237 +112,238 @@ static bool can_clear_root(void) {
     return true;
 }
 
-struct root_scan { char first[OS_TTY_LINE_MAX]; unsigned count; bool invalid; };
+struct rm_child {
+    unsigned cursor, seen;
+    size_t len;
+    bool found, invalid;
+    char name[OS_TTY_LINE_MAX];
+};
 
-static void root_entry(void *ctx, const char *name, size_t len, bool directory, bool folded_name) {
-    (void)directory; (void)folded_name;
-    struct root_scan *scan = ctx;
-    if (scan->invalid) return;
-    if (!name || !len || len >= sizeof scan->first ||
-        same((struct span){name, len}, ".") || same((struct span){name, len}, "..") ||
-        scan->count == 32) { scan->invalid = true; return; }
+static void rm_collect(void *context, const char *name, size_t len,
+                       bool directory, bool folded_name) {
+    (void)directory;
+    (void)folded_name;
+    struct rm_child *c = context;
+    if (c->invalid) return;
+    if (!name || !len || len >= sizeof c->name) { c->invalid = true; return; }
+    if ((len == 1 && name[0] == '.') ||
+        (len == 2 && name[0] == '.' && name[1] == '.')) return;
     for (size_t i = 0; i < len; ++i) {
         if (name[i] <= ' ' || name[i] > '~' || name[i] == '/') {
-            scan->invalid = true; return;
+            c->invalid = true; return;
         }
-        if (!scan->count) scan->first[i] = name[i];
     }
-    ++scan->count;
+    if (c->seen++ != c->cursor || c->found) return;
+    for (size_t i = 0; i < len; ++i) c->name[i] = name[i];
+    c->name[len] = 0;
+    c->len = len;
+    c->found = true;
 }
 
-static bool read_root(struct os_shell *s, struct root_scan *scan) {
-    *scan = (struct root_scan){0};
-    return os_shell_files_read_dir_v1(s->index, "/", 1, root_entry, scan) && !scan->invalid;
+static void rm_pop(struct os_shell_remove_v1 *r, bool removed) {
+    if (!r->depth) return;
+    --r->depth;
+    if (!r->depth) {
+        ++r->next;
+        r->root_current = false;
+        r->path[0] = 0;
+    } else {
+        struct os_shell_rm_frame_v1 *parent = &r->frames[r->depth - 1];
+        r->path[parent->length] = 0;
+        /* A declined/failed child remains in the directory. Skip that
+         * unchanged slot; a removed child shifts the next live entry
+         * into the same enumeration position. */
+        if (!removed) ++parent->cursor;
+    }
 }
 
-static bool clear_root(struct os_shell *s, unsigned lang, output_fn emit, void *ctx) {
-    struct root_scan scan;
-    if (!read_root(s, &scan)) return false;
+static void rm_abort(struct os_shell_remove_v1 *r) {
+    r->failed = true;
+    r->depth = 0;
+    r->next = r->targets.count;
+    r->phase = 0;
+}
+
+static bool rm_prompt(struct os_shell *s, unsigned phase, const char *verb) {
     struct os_shell_remove_v1 *r = &s->remove;
-    r->recursive = true;
-    while (scan.count) {
-        const unsigned previous = scan.count;
-        struct buffer line = {0};
-        literal(&line, "rm -r -- /");
-        literal(&line, scan.first);
-        /* The old command ABI reports dispatch, not operation success.
-         * Verify the directory changed before starting another deletion. */
-        if (!run_file(s, &line, lang, emit, ctx) || !read_root(s, &scan) ||
-            scan.count != previous - 1) return false;
+    if (!os_tty_confirm_y_v1(&s->device)) {
+        msg(s, "rm: unable to request TTY confirmation; operation stopped\n");
+        rm_abort(r);
+        return false;
     }
+    r->phase = phase;
+    r->typed_y = false;
+    put(s, "rm: "); put(s, verb); put(s, " '");
+    put(s, r->path); put(s, "'? y + Enter: ");
     return true;
 }
 
-static void runaway_prompt(struct os_shell *s, unsigned lang) {
-    const struct os_shell_remove_v1 *r = &s->remove;
-    put(s, "["); decimal(s, r->phase); put(s, "/3] ");
-    if (r->persistent) {
-        egg_note(s, lang, "Permanently delete every file on the mounted FAT32 DATA volume (/). ",
-                         "永久删除当前 FAT32 DATA 分区（/）的全部文件。",
-                         "永久刪除目前 FAT32 DATA 分割區（/）的全部檔案。");
-    } else {
-        egg_note(s, lang, "Delete every file in RAMFS (/). No disk will be touched. ",
-                         "清空 RAMFS（/），不写入硬盘。",
-                         "清空 RAMFS（/），不寫入硬碟。");
-    }
-    egg_note(s, lang, "\nType y then Enter to continue; any other input cancels: ",
-                     "\n输入 y 再按 Enter 继续，其他输入取消：",
-                     "\n輸入 y 並按 Enter 繼續，其他輸入取消：");
-}
-
-static void command_runaway(struct os_shell *s, unsigned lang) {
-    if (!can_clear_root()) {
-        egg_note(s, lang, "Close editors and return both TTYs to / first. Nothing was deleted.\n",
-                         "请退出编辑，并在两个终端返回 /。没有删除任何文件。\n",
-                         "請退出編輯，並在兩個終端返回 /。沒有刪除任何檔案。\n");
-        return;
-    }
-    struct root_scan scan;
-    if (!read_root(s, &scan)) {
-        egg_note(s, lang, "Could not safely read /. Nothing was deleted.\n",
-                         "无法安全读取 /。没有删除任何文件。\n",
-                         "無法安全讀取 /。沒有刪除任何檔案。\n");
-        return;
-    }
-    if (!os_tty_confirm_y_v1(&s->device)) {
-        msg(s, "TTY busy: settings unchanged.\n");
-        return;
-    }
+/* Returns whether the existing entry was removed or already absent under
+ * -f. A zero provider result is an error, not a successful verbose event. */
+static bool rm_delete(struct os_shell *s, unsigned lang, output_fn emit,
+                      void *ctx, bool recursive, bool directory) {
     struct os_shell_remove_v1 *r = &s->remove;
-    r->runaway = true;
-    r->typed_y = false;
-    r->persistent = os_shell_files_persistent_v1();
-    r->phase = 1;
-    runaway_prompt(s, lang);
-}
-
-static void runaway_event(struct os_shell *s, int event, unsigned lang, output_fn emit, void *ctx) {
-    struct os_shell_remove_v1 *r = &s->remove;
-    if (event == OS_TTY_CONFIRM_Y && !r->typed_y) {
-        r->typed_y = true;
-        put(s, "y");
-        return;
-    }
-    const bool accepted = event == OS_TTY_MENU_ENTER && r->typed_y;
-    put(s, "\n");
-    if (accepted && r->phase < 3 && os_tty_confirm_y_v1(&s->device)) {
-        r->typed_y = false;
-        ++r->phase;
-        runaway_prompt(s, lang);
-        return;
-    }
-    const bool confirmed = accepted && r->phase == 3;
-    r->phase = 0;
-    r->runaway = r->typed_y = false;
-    const bool closed = os_tty_menu_v1(&s->device, false);
-    if (!confirmed || !closed || os_shell_files_persistent_v1() != r->persistent || !can_clear_root()) {
-        egg_note(s, lang, "Runaway canceled. Nothing was deleted.\n",
-                         "清空取消。没有删除任何文件。\n",
-                         "清空取消。沒有刪除任何檔案。\n");
-    } else if (!clear_root(s, lang, emit, ctx)) {
-        egg_note(s, lang, "Deletion stopped. Some files may already be gone. Check the volume.\n",
-                         "删除已停止。部分文件可能已删除，请检查当前文件系统。\n",
-                         "刪除已停止。部分檔案可能已刪除，請檢查目前的檔案系統。\n");
-    } else {
-        egg_note(s, lang, "Runaway complete. The files are gone; the OS stayed behind.\n",
-                         "清空完成。文件已删除，系统还在。\n",
-                         "清空完成。檔案已刪除，系統還在。\n");
-    }
-}
-
-/* GNU-compatible option policy is implemented in the Shell. Globs are
- * expanded once, before deletion, and expanded names are never reparsed
- * as options. The provider owns all filesystem mutations. */
-
-static bool path_structural(const char *path) {
-    const char *last = path;
-    for (const char *p = path; *p; ++p) if (*p == '/') last = p + 1;
-    size_t n = length(last);
-    return (n == 1 && last[0] == '.') ||
-           (n == 2 && last[0] == '.' && last[1] == '.');
-}
-
-/* Identity of / in the current single-root Stage 2 namespace. This does
- * not rewrite a target supplied to the filesystem. */
-static bool root_target(struct os_shell *s, const char *path) {
-    unsigned depth = 0;
-    if (*path != '/') {
-        struct buffer cwd = {0};
-        if (!os_shell_files_write_cwd_v1(s->index, append, &cwd) || cwd.overflow)
-            return false;
-        for (size_t i = 0; i < cwd.used; ++i)
-            if (cwd.text[i] == '/' && cwd.text[i + 1] && cwd.text[i + 1] != '/')
-                ++depth;
-    }
-    for (const char *p = path; *p;) {
-        while (*p == '/') ++p;
-        if (!*p) break;
-        const char *part = p;
-        while (*p && *p != '/') ++p;
-        size_t n = (size_t)(p - part);
-        if (n == 1 && part[0] == '.') continue;
-        if (n == 2 && part[0] == '.' && part[1] == '.') {
-            if (depth) --depth;
-        } else {
-            ++depth;
-        }
-    }
-    return depth == 0;
-}
-
-static bool remove_target(struct os_shell *s, const char *path, unsigned lang,
-                          output_fn emit, void *ctx) {
-    struct os_shell_remove_v1 *r = &s->remove;
-    if (path_structural(path)) {
-        msg(s, "rm: refusing to remove '.' or '..' directory\n");
-        return false;
-    }
-    if (root_target(s, path)) {
-        if (r->preserve_root) {
-            msg(s, "rm: it is dangerous to operate recursively on '/'\n");
-            msg(s, "rm: use --no-preserve-root to override this failsafe\n");
-            return false;
-        }
-        if (!r->recursive) {
-            msg(s, "rm: cannot remove '/': Is a directory\n");
-            return false;
-        }
-        if (!can_clear_root()) {
-            msg(s, "rm: cannot remove '/': another terminal uses the volume\n");
-            return false;
-        }
-        if (!clear_root(s, lang, emit, ctx)) {
-            msg(s, "rm: failed to remove all root entries; partial deletion is possible\n");
-            return false;
-        }
-        if (r->verbose) msg(s, "removed contents of directory '/'\n");
-        return true;
-    }
     unsigned result = os_shell_files_remove_path_v1(
-        s->index, path, length(path), r->recursive, r->force, r->directory,
-        lang, emit, ctx);
+        s->index, r->path, length(r->path), recursive, r->force,
+        directory, lang, emit, ctx);
     if (result == 1 && r->verbose) {
-        put(s, "removed '"); put(s, path); put(s, "'\n");
+        put(s, "removed '"); put(s, r->path); put(s, "'\n");
     }
     if (!result) {
-        msg(s, "rm: failed to remove '"); put(s, path); put(s, "'\n");
+        msg(s, "rm: failed to remove '"); put(s, r->path); put(s, "'\n");
+        r->failed = true;
     }
     return result != 0;
 }
 
+/* For -r -i/-v, descend one entry at a time so each removal can be
+ * prompted/reported. The provider is only asked to remove single entries
+ * at the leaves, and must refuse nonempty directories or busy entries.
+ * Its own recursive operation is used only for the silent fast path. */
 static void rm_continue(struct os_shell *s, unsigned lang, output_fn emit, void *ctx) {
     struct os_shell_remove_v1 *r = &s->remove;
-    while (r->next < r->targets.count) {
-        if (r->interactive == 1 || r->interactive == 2) {
+    while (r->next < r->targets.count || r->depth) {
+        if (r->interactive == 1) {
             if (!os_tty_confirm_y_v1(&s->device)) {
-                msg(s, "rm: unable to request confirmation\n");
-                r->failed = true;
+                msg(s, "rm: unable to request TTY confirmation; operation stopped\n");
+                rm_abort(r);
                 break;
             }
-            r->phase = r->interactive == 1 ? 1 : 2;
+            r->phase = RM_PROMPT_ONCE;
             r->typed_y = false;
-            if (r->phase == 1) msg(s, "rm: remove all selected files? y + Enter: ");
-            else {
-                msg(s, "rm: remove '");
-                put(s, r->targets.paths[r->next]);
-                put(s, "'? y + Enter: ");
-            }
+            msg(s, "rm: remove selected operands recursively or in bulk? y + Enter: ");
             return;
         }
-        if (!remove_target(s, r->targets.paths[r->next], lang, emit, ctx))
+        if (!r->depth) {
+            const char *operand = r->targets.paths[r->next];
+            if (last_dot_component(operand)) {
+                msg(s, "rm: refusing to remove '.' or '..' directory\n");
+                r->failed = true;
+                ++r->next;
+                continue;
+            }
+            bool is_root = root_operand(operand);
+            if (is_root) {
+                if (!r->recursive) {
+                    msg(s, "rm: cannot remove '/': Is a directory\n");
+                    r->failed = true;
+                    ++r->next;
+                    continue;
+                }
+                if (r->preserve_root) {
+                    msg(s, "rm: it is dangerous to operate recursively on '/'\n");
+                    msg(s, "rm: use --no-preserve-root to override this failsafe\n");
+                    r->failed = true;
+                    ++r->next;
+                    continue;
+                }
+                if (!root_available()) {
+                    msg(s, "rm: cannot clear '/': an editor or terminal uses the volume\n");
+                    r->failed = true;
+                    ++r->next;
+                    continue;
+                }
+            }
+            size_t n = length(operand);
+            if (!n || n >= sizeof r->path) {
+                msg(s, "rm: pathname too long\n");
+                r->failed = true;
+                ++r->next;
+                continue;
+            }
+            for (size_t i = 0; i <= n; ++i) r->path[i] = operand[i];
+            r->frames[0] = (struct os_shell_rm_frame_v1){ .length = (unsigned)n };
+            r->root_current = is_root;
+            r->depth = 1;
+        }
+        /* Recursive traversal is needed for per-entry -i/-v or root clear.
+         * On the plain path the provider can validate/delete atomically. */
+        bool walk = r->recursive &&
+                    (r->interactive == 2 || r->verbose || r->root_current);
+        if (!walk) {
+            if (r->interactive == 2) {
+                (void)rm_prompt(s, RM_PROMPT_DELETE, "remove");
+                return;
+            }
+            bool done = rm_delete(s, lang, emit, ctx, r->recursive, r->directory);
+            rm_pop(r, done);
+            continue;
+        }
+        struct os_shell_rm_frame_v1 *frame = &r->frames[r->depth - 1];
+        struct rm_child child = { .cursor = frame->cursor };
+        bool is_directory = os_shell_files_read_dir_v1(
+            s->index, r->path, length(r->path), rm_collect, &child);
+        if (child.invalid) {
+            msg(s, "rm: invalid directory entry; traversal stopped for '");
+            put(s, r->path); put(s, "'\n");
             r->failed = true;
-        ++r->next;
+            rm_pop(r, false);
+            continue;
+        }
+        if (is_directory && !frame->entered) {
+            frame->entered = true;
+            if (child.found && r->interactive == 2) {
+                (void)rm_prompt(s, RM_PROMPT_DESCEND, "descend into directory");
+                return;
+            }
+        }
+        if (is_directory && child.found) {
+            unsigned parent_length = frame->length;
+            unsigned slash = parent_length && r->path[parent_length - 1] != '/' ? 1 : 0;
+            if (r->depth == OS_RM_DEPTH_MAX ||
+                parent_length + slash + child.len >= sizeof r->path) {
+                msg(s, "rm: directory depth or pathname limit reached for '");
+                put(s, r->path); put(s, "'\n");
+                r->failed = true;
+                rm_pop(r, false);
+                continue;
+            }
+            if (slash) r->path[parent_length] = '/';
+            for (size_t i = 0; i < child.len; ++i)
+                r->path[parent_length + slash + i] = child.name[i];
+            unsigned len = parent_length + slash + (unsigned)child.len;
+            r->path[len] = 0;
+            r->frames[r->depth] = (struct os_shell_rm_frame_v1){ .length = len };
+            ++r->depth;
+            continue;
+        }
+        if (r->root_current && r->depth == 1 && is_directory) {
+            /* The Stage 2 mounted volume root is an internal sentinel and
+             * cannot be unlinked. --no-preserve-root allows clearing its
+             * contents without pretending to remove the mount itself. */
+            rm_pop(r, true);
+            continue;
+        }
+        if (r->interactive == 2) {
+            (void)rm_prompt(s, RM_PROMPT_DELETE, is_directory ?
+                           "remove directory" : "remove");
+            return;
+        }
+        /* A failed directory enumeration is treated as a non-directory
+         * single-file attempt, never a recursive provider unlink. This
+         * avoids bypassing -i/-v on unreadable subtrees. */
+        bool done = rm_delete(s, lang, emit, ctx, false, is_directory);
+        rm_pop(r, done);
     }
     r->phase = 0;
+    r->depth = 0;
     r->targets.count = 0;
     (void)os_tty_menu_v1(&s->device, false);
 }
 
 void os_shell_remove_event_v1(struct os_shell *s, int event, unsigned lang,
-                             output_fn emit, void *ctx) {
+                              output_fn emit, void *ctx) {
     struct os_shell_remove_v1 *r = &s->remove;
-    if (r->runaway) {
-        runaway_event(s, event, lang, emit, ctx);
+    /* A real interrupt or lost TTY focus cancels the entire transaction,
+     * not merely the current operand. */
+    if (event == OS_TTY_INTR || event == OS_TTY_MENU_BACK ||
+        event == OS_TTY_MENU_RESUME) {
+        put(s, "\nrm: interrupted; remaining operands were not processed\n");
+        r->depth = 0;
+        r->next = r->targets.count;
+        r->phase = 0;
+        r->typed_y = false;
+        rm_continue(s, lang, emit, ctx);
         return;
     }
     if (event == OS_TTY_CONFIRM_Y && !r->typed_y) {
@@ -339,17 +352,33 @@ void os_shell_remove_event_v1(struct os_shell *s, int event, unsigned lang,
         return;
     }
     const bool accepted = event == OS_TTY_MENU_ENTER && r->typed_y;
-    const unsigned phase = r->phase;
+    unsigned phase = r->phase;
     r->phase = 0;
     r->typed_y = false;
     put(s, "\n");
-    if (phase == 1) {
+    if (phase == RM_PROMPT_ONCE) {
         if (accepted) r->interactive = 0;
-        else r->next = r->targets.count;
-    } else if (phase == 2) {
-        if (accepted && !remove_target(s, r->targets.paths[r->next], lang, emit, ctx))
-            r->failed = true;
-        ++r->next;
+        else { r->depth = 0; r->next = r->targets.count; }
+    } else if (phase == RM_PROMPT_DESCEND) {
+        if (!accepted) rm_pop(r, false);
+    } else if (phase == RM_PROMPT_DELETE) {
+        if (accepted) {
+            /* For -i -r all descendants were individually processed.
+             * Never bypass a declined entry by recursively removing its
+             * parent in the provider. */
+            bool walk = r->recursive &&
+                        (r->interactive == 2 || r->verbose || r->root_current);
+            bool dir = walk && os_shell_files_read_dir_v1(
+                s->index, r->path, length(r->path), rm_collect,
+                &(struct rm_child){0});
+            bool done = rm_delete(s, lang, emit, ctx,
+                                  walk ? false : r->recursive,
+                                  dir || r->directory);
+            rm_pop(r, done);
+        } else rm_pop(r, false);
+    } else {
+        msg(s, "rm: invalid confirmation state; operation stopped\n");
+        rm_abort(r);
     }
     rm_continue(s, lang, emit, ctx);
 }
@@ -357,29 +386,38 @@ void os_shell_remove_event_v1(struct os_shell *s, int event, unsigned lang,
 static void command_rm(struct os_shell *s, const char *args, unsigned lang,
                        output_fn emit, void *ctx) {
     struct os_shell_remove_v1 *r = &s->remove;
-    r->targets.count = r->next = r->interactive = 0;
-    r->recursive = r->force = r->directory = r->verbose = r->failed = false;
-    r->one_file_system = false;
+    /* Reset scalar state only. Clearing the complete 32-path transaction
+     * would allocate/copy several KiB on the bounded kernel stack. */
+    r->phase = r->next = r->interactive = r->depth = 0;
+    r->recursive = r->force = r->directory = r->verbose = false;
     r->preserve_root = true;
-    r->typed_y = r->runaway = false;
+    r->one_file_system = r->preserve_all_root = false;
+    r->failed = r->typed_y = r->root_current = false;
+    r->targets.count = 0;
+    r->path[0] = 0;
     bool options = true, operand = false;
-    static struct os_glob_v1 expanded;
+    static struct os_glob_v1 expanded; /* Console dispatch has no reentry. */
     for (struct span a = word(&args); a.n; a = word(&args)) {
         if (options && same(a, "--")) { options = false; continue; }
         if (options && a.n > 1 && a.p[0] == '-') {
             if (same(a, "--help")) {
                 put(s, "Usage: rm [OPTION]... [FILE]...\n");
                 put(s, "-f -i -I -r -R -d -v --interactive=WHEN\n");
-                put(s, "--preserve-root --no-preserve-root --one-file-system --\n");
+                put(s, "--preserve-root[=all] --no-preserve-root --one-file-system --\n");
                 return;
             }
             if (same(a, "--version")) {
-                put(s, "MeridianOS rm (GNU-compatible Stage 2 subset)\n");
+                put(s, "MeridianOS rm (GNU-style single-volume Stage 2 subset)\n");
                 return;
             }
-            if (same(a, "--no-preserve-root")) { r->preserve_root = false; continue; }
-            if (same(a, "--preserve-root") || same(a, "--preserve-root=all")) {
-                r->preserve_root = true; continue;
+            if (same(a, "--no-preserve-root")) {
+                r->preserve_root = r->preserve_all_root = false; continue;
+            }
+            if (same(a, "--preserve-root")) {
+                r->preserve_root = true; r->preserve_all_root = false; continue;
+            }
+            if (same(a, "--preserve-root=all")) {
+                r->preserve_root = r->preserve_all_root = true; continue;
             }
             if (same(a, "--one-file-system")) { r->one_file_system = true; continue; }
             if (same(a, "--interactive") || same(a, "--interactive=always")) {
@@ -388,9 +426,13 @@ static void command_rm(struct os_shell *s, const char *args, unsigned lang,
             if (same(a, "--interactive=once")) {
                 r->interactive = 1; r->force = false; continue;
             }
-            if (same(a, "--interactive=never")) {
-                r->interactive = 0; continue;
+            if (same(a, "--interactive=never")) { r->interactive = 0; continue; }
+            if (same(a, "--force")) {
+                r->force = true; r->interactive = 0; continue;
             }
+            if (same(a, "--recursive")) { r->recursive = true; continue; }
+            if (same(a, "--dir")) { r->directory = true; continue; }
+            if (same(a, "--verbose")) { r->verbose = true; continue; }
             if (a.n >= 2 && a.p[1] == '-') goto usage;
             for (size_t i = 1; i < a.n; ++i) {
                 switch (a.p[i]) {
@@ -422,11 +464,11 @@ static void command_rm(struct os_shell *s, const char *args, unsigned lang,
             }
             const char *p = expanded.paths[i];
             size_t n = length(p);
-            if (path_structural(p)) {
+            if (last_dot_component(p)) {
                 msg(s, "rm: refusing to remove '.' or '..' directory\n");
                 return;
             }
-            if (n >= OS_TTY_LINE_MAX) {
+            if (!n || n >= OS_TTY_LINE_MAX) {
                 msg(s, "rm: pathname too long; nothing removed\n");
                 return;
             }
@@ -438,21 +480,22 @@ static void command_rm(struct os_shell *s, const char *args, unsigned lang,
     if (!operand && !r->force) goto usage;
     if (r->interactive == 1 && r->targets.count <= 3 && !r->recursive)
         r->interactive = 0;
+    /* Single mounted filesystem only: both cross-device options are
+     * vacuous in Stage 2. S3-VFS must replace this scope with real device
+     * identity checks; never advertise full multi-mount compliance. */
+    (void)r->one_file_system;
+    (void)r->preserve_all_root;
     rm_continue(s, lang, emit, ctx);
     return;
 usage:
     msg(s, "Usage: rm [-fIirdRv] [--no-preserve-root] [--] FILE...\n");
 }
+
 bool os_shell_file_commands_v1(struct os_shell *s, const char *line, unsigned lang,
                                output_fn emit, void *ctx) {
     if (!os_shell_files_ready_v1()) return false;
     const char *tail = line;
     const struct span command = word(&tail);
-    if (same(command, "runaway")) {
-        if (word(&tail).n) put(s, "Usage: runaway\n");
-        else command_runaway(s, lang);
-        return true;
-    }
     if (same(command, "rm")) { command_rm(s, tail, lang, emit, ctx); return true; }
     const bool multiple = same(command, "ls") || same(command, "cat");
     const bool pair = same(command, "cp") || same(command, "mv");
