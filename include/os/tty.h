@@ -73,6 +73,7 @@ typedef void (*os_tty_emit)(void *context, char ch);
 struct os_tty {
     os_tty_emit emit;
     void (*clear)(void *context);
+    void (*frame)(void *context, bool begin);
     void *context;
     struct os_termios attrs;
     os_tty_editor_v1 editor;
@@ -91,6 +92,10 @@ static inline bool os_tty_input_pending_v1(const struct os_tty *tty) {
 
 bool os_tty_init(struct os_tty *tty, os_tty_emit emit, void *context);
 bool os_tty_clear(const struct os_chardev *dev);
+/* Optional, non-nesting hint: treat a clear and all subsequent writes in
+ * one event as a replacement screen. End before blocking work. Byte sinks
+ * stay synchronous; ending a frame twice is harmless. */
+void os_tty_frame_v1(const struct os_chardev *dev, bool begin);
 bool os_tty_open(struct os_tty *tty, struct os_chardev *out);
 /* Enter only at an idle canonical record boundary. Read returns one negative
  * event per key, without echo, history or completion. Unknown keys report

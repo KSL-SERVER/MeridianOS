@@ -7,7 +7,11 @@ static struct vt {
     struct os_tty tty;
     struct os_chardev handle;
     struct os_text screen;
+    bool composing;
 } vt[OS_CONSOLE_COUNT];
+/* The BSP input pump and its consumers serialize access to a single
+ * scanout. Only a full replacement snapshots it, not ordinary output. */
+static struct os_text_frame scanout;
 static unsigned active;
 static bool serial_first, serial_cr, serial_prefix;
 static int pending = -1;
@@ -26,8 +30,16 @@ static void emit(void *context, char ch) {
     }
 }
 
+static void frame(void *context, bool begin) {
+    struct vt *plane = context;
+    plane->composing = begin;
+    if (!begin && plane == &vt[active]) os_text_present(&scanout, &plane->screen);
+}
+
 static void clear(void *context) {
     struct vt *plane = context;
+    if (plane->composing && plane == &vt[active])
+        os_text_begin_frame(&scanout, &plane->screen);
     os_text_clear(&plane->screen);
     if (plane == &vt[active]) {
         const char *seq = "\033[2J\033[H";
@@ -40,9 +52,11 @@ static void select_vt(unsigned index) {
     serial_prefix = false;
     if (vt[active].tty.menu) os_tty_menu_focus_v1(&vt[active].tty, false);
     else os_tty_cancel_escape_v1(&vt[active].tty);
-    os_text_hide(&vt[active].screen);
+    os_text_begin_frame(&scanout, &vt[active].screen);
     active = index;
-    os_text_show(&vt[index].screen);
+    /* A menu's resume event disarms its last dangerous choice. Commit
+     * that result directly, never an intermediate stale selection. */
+    if (!vt[index].tty.menu) os_text_present(&scanout, &vt[index].screen);
     /* Serial is a transcript: mark the switch and resume the input line.
      * The framebuffer, not COM1, replays the full display. */
     const char *mark = index == 0 ? "\r\n[VT1]\r\n" : "\r\n[VT2]\r\n";
@@ -57,6 +71,7 @@ static void select_vt(unsigned index) {
 }
 
 void os_console_reset_v1(void) {
+    scanout.pending = false;
     for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
         os_text_hide(&vt[i].screen);
         vt[i].handle = (struct os_chardev){0};
@@ -72,11 +87,14 @@ bool os_console_init(const struct os_framebuffer *fb) {
 }
 
 bool os_console_init_timed_v1(const struct os_framebuffer *fb, uint64_t (*ticks)(void)) {
+    scanout.pending = false;
     for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {
         if (!os_text_init(&vt[i].screen, fb, true) ||
             !os_tty_init(&vt[i].tty, emit, &vt[i]) ||
             !os_tty_open(&vt[i].tty, &vt[i].handle)) return false;
         vt[i].tty.clear = clear;
+        vt[i].tty.frame = frame;
+        vt[i].composing = false;
     }
     serial_first = serial_cr = serial_prefix = false;
     clock_ticks = ticks;

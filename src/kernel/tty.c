@@ -84,6 +84,12 @@ bool os_tty_clear(const struct os_chardev *dev) {
     return true;
 }
 
+void os_tty_frame_v1(const struct os_chardev *dev, bool begin) {
+    if (!dev || dev->ops != &tty_ops || !dev->device) return;
+    struct os_tty *tty = dev->device;
+    if (tty->frame) tty->frame(tty->context, begin);
+}
+
 bool os_tty_getattr(const struct os_chardev *dev, struct os_termios *out) {
     if (!out || !dev || dev->ops != &tty_ops || !dev->device) return false;
     const struct os_tty *tty = dev->device;

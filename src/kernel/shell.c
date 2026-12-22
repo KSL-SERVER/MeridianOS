@@ -702,6 +702,9 @@ static void install_finish(struct os_shell *s, bool confirmed) {
     s->install_mode = 0;
     install_summary(s);
     install_msg(s, "Checking the target disk.\n");
+    /* Present the completed summary before synchronous disk I/O; its
+     * progress callback must remain visible while the input pump waits. */
+    os_tty_frame_v1(&s->device, false);
     (void)installer_result(s, installer_confirmed(s));
 }
 
@@ -1016,12 +1019,13 @@ static void command_input_error(struct os_shell *s, const char *key) {
     msg(s, key);
 }
 
-bool os_shell_poll(struct os_shell *s) {
+static bool consume_event(struct os_shell *s) {
     struct os_termios attrs;
     if (!s || !os_tty_getattr(&s->device, &attrs)) return false;
     char input[OS_TTY_LINE_MAX];
     const int n = os_chardev_read(&s->device, input, s->raw ? 1 : sizeof input);
     if (!n || n == OS_CHARDEV_INVALID) return false;
+    os_tty_frame_v1(&s->device, true);
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     if (s->remove.phase) {
         os_shell_remove_event_v1(s, n, language_id(), write_span, s);
@@ -1091,5 +1095,12 @@ bool os_shell_poll(struct os_shell *s) {
     if (s->remove.phase) return true;
 #endif
     if (!s->raw) prompt(s);
+    return true;
+}
+
+bool os_shell_poll(struct os_shell *s) {
+    if (!consume_event(s)) return false;
+    /* Include the new prompt on every exit path, including cancellation. */
+    os_tty_frame_v1(&s->device, false);
     return true;
 }
