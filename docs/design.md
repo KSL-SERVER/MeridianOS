@@ -143,3 +143,9 @@
 - `os_tty_classify_v1`：Rust 对每个输入字节按 termios v1 规则归类，并归一化 CR/LF。C 保持队列、回显、事件顺序与背压，Rust 不接收指针，也不分配或操作设备。
 - `os_pixel_encode_v1`：C++ 将逻辑 RGB 色彩打包为 RGBX/BGRX scanout 字节。C 保持表面验证、裁剪和 volatile 帧缓冲写入，填充时每个矩形只打包一次颜色。
 - 两个接口只跨边界传递固定宽度标量，符号后缀 `_v1` 锁定契约；不跨边界传递语言私有结构、异常、堆分配所有权。改变 ABI 时另建版本。Rust 使用锁定的 `x86_64-unknown-uefi` COFF 目标；最终仍用同一 PE/COFF 内核供 UEFI 和 Legacy BIOS 加载。无 Cargo 第三方依赖、CRT 或 C++ 运行时；宿主单测分别链接同源的本机对象。
+
+### Stage 2 GNU 风格 rm 重构（待验证）
+
+Shell 负责 GNU 风格的参数顺序、通配符展开、TTY 确认与输出；扩展的 `os_files_module_v1.remove_path` 经 ABI size 校验后调用 RAMFS/FAT32 自身的删除逻辑，返回 0=失败、1=已删除、2=强制模式忽略不存在。此状态是**删除操作结果**，不等价于未来用户态进程的 POSIX 退出码。现有 RAMFS 的有界节点闭包与 FAT32 完整可达簇验证、持久化写入顺序保持不变。
+
+默认保护 `/`，`/*` 按 Shell 展开后的操作数逐个执行；`--no-preserve-root` 仅解除命令层根保护。当前系统尚无符号链接、挂载命名空间、权限隔离与 POSIX 用户态；`--one-file-system` 在单根卷下无跨卷对象，`--preserve-root=all` 的多挂载行为留待 S3-VFS。阶段 2 提供最多 32 个展开目标及 128 字节输入上限，超过容量应显式失败而非静默截断。清空根卷受现有 TTY 活跃工作目录与编辑器安全约束；不能宣称完全等同 GNU/Linux。此节不代表新实现已验收。
