@@ -334,6 +334,18 @@ static void rm_continue(struct os_shell *s, unsigned lang, output_fn emit, void 
 void os_shell_remove_event_v1(struct os_shell *s, int event, unsigned lang,
                               output_fn emit, void *ctx) {
     struct os_shell_remove_v1 *r = &s->remove;
+    /* A real interrupt or lost TTY focus cancels the entire transaction,
+     * not merely the current operand. */
+    if (event == OS_TTY_INTR || event == OS_TTY_MENU_BACK ||
+        event == OS_TTY_MENU_RESUME) {
+        put(s, "\nrm: interrupted; remaining operands were not processed\n");
+        r->depth = 0;
+        r->next = r->targets.count;
+        r->phase = 0;
+        r->typed_y = false;
+        rm_continue(s, lang, emit, ctx);
+        return;
+    }
     if (event == OS_TTY_CONFIRM_Y && !r->typed_y) {
         r->typed_y = true;
         put(s, "y");
@@ -391,7 +403,9 @@ static void command_rm(struct os_shell *s, const char *args, unsigned lang,
                 put(s, "MeridianOS rm (GNU-style single-volume Stage 2 subset)\n");
                 return;
             }
-            if (same(a, "--no-preserve-root")) { r->preserve_root = false; continue; }
+            if (same(a, "--no-preserve-root")) {
+                r->preserve_root = r->preserve_all_root = false; continue;
+            }
             if (same(a, "--preserve-root")) {
                 r->preserve_root = true; r->preserve_all_root = false; continue;
             }
