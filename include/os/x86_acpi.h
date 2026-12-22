@@ -1,0 +1,16 @@
+#ifndef OS_X86_ACPI_H
+#define OS_X86_ACPI_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Loader only. The view checks a complete, contiguous object against the
+ * current firmware map. Never retain the pointers after the handoff. */
+typedef const uint8_t *(*os_acpi_view_v1)(const void *map, uint64_t address, size_t length);
+
+/* Capture scalar APIC topology before switching CR3. True identifies the
+ * first valid ACPI root, not the availability of a usable APIC route. */
+bool os_x86_capture_madt_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp);
+
+#endif

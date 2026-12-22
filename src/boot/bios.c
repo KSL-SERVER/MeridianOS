@@ -3,7 +3,6 @@
 #include <os/surface.h>
 #include <os/x86_power.h>
 
-#if OS_SHELL_TOOLS
 struct bios_tables {
     const struct bios_e820_entry *map;
     uint32_t count;
@@ -28,24 +27,27 @@ static const uint8_t *bios_view(const void *ctx, uint64_t address, size_t n) {
     return NULL;
 }
 
-static void bios_power(const struct bios_e820_entry *map, uint32_t count) {
+static void bios_acpi(const struct bios_e820_entry *map, uint32_t count) {
     uint32_t ebda = (uint32_t)*(const volatile uint16_t *)(uintptr_t)0x40e << 4;
     if (ebda < 0x80000 || ebda > 0xa0000 - 1024) ebda = 0;
     const struct bios_tables tables = {map, count, ebda};
+    bool have_root = false;
     // ACPI 6.5 §5.2.5.1: 16-byte boundaries in EBDA, then high BIOS ROM.
     for (unsigned i = 0; i < 2; ++i) {
         uint32_t start = i ? 0xe0000 : ebda;
         uint32_t end = i ? 0x100000 : ebda + 1024;
         for (uint32_t a = start; a && a + 20 <= end; a += 16) {
+            if (!have_root) have_root = os_x86_capture_madt_v1(bios_view, &tables, a);
+            if (!have_root) continue;
+#if OS_SHELL_TOOLS
             struct os_acpi_power_v1 power;
-            if (os_x86_acpi_power_v1(&power, bios_view, &tables, a)) {
-                os_x86_power_init_v1(&power);
-                return;
-            }
+            if (!os_x86_acpi_power_v1(&power, bios_view, &tables, a)) continue;
+            os_x86_power_init_v1(&power);
+#endif
+            return;
         }
     }
 }
-#endif
 
 // Microsoft x64 ABI: RCX = E820, EDX = count, R8 = VBE scanout, R9 = SizeOfImage.
 // The BIOS loader maps the PE at its preferred base and identity-maps [0, 4 GiB).
@@ -74,8 +76,6 @@ _Noreturn void os_bios_entry(const struct bios_e820_entry *map, uint32_t count,
     boot.framebuffer = *fb;
     if (!os_e820_map(&boot, map, count))
         os_panic("BIOS E820 map invalid");
-#if OS_SHELL_TOOLS
-    bios_power(map, count);
-#endif
+    bios_acpi(map, count);
     os_boot_enter(&boot);
 }

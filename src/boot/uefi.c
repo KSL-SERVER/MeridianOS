@@ -13,11 +13,12 @@ static const struct efi_guid graphics_output_id = {
 
 _Alignas(16) static uint8_t map_buffer[UEFI_MAP_BYTES];
 
-#if OS_SHELL_TOOLS
 enum { RUNTIME_CODE = 5, RUNTIME_DATA = 6, ACPI_RECLAIM = 9, ACPI_NVS = 10, MMIO = 11 };
 static size_t map_size_bytes, descriptor_stride;
+#if OS_SHELL_TOOLS
 static uintptr_t runtime_address;
 static efi_reset_system reset;
+#endif
 
 /* Only read complete objects inside a validated descriptor. No firmware
  * protocols survive ExitBootServices. The map itself lives in the image. */
@@ -52,8 +53,7 @@ static const uint8_t *uefi_view(const void *unused, uint64_t address, size_t n) 
     return NULL;
 }
 
-/* Locate ACPI as a fallback if a runtime descriptor is unsupported, or
- * firmware unexpectedly returns from ResetSystem. Prefer ACPI 2.0+. */
+/* Prefer ACPI 2.0+. Interrupt discovery is independent of Shell tools. */
 static void find_acpi(const struct efi_system_table *table) {
     static const struct efi_guid ids[] = {
         {0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0,0x80,0xc7,0x3c,0x88,0x81}},
@@ -63,21 +63,27 @@ static void find_acpi(const struct efi_system_table *table) {
     const struct efi_config_table *cfg = table->configuration;
     if (!count || count > 256 || (uintptr_t)cfg % _Alignof(struct efi_config_table) ||
         !uefi_view(NULL, (uintptr_t)cfg, count * sizeof *cfg)) return;
+    bool have_root = false;
     for (unsigned j = 0; j < 2; ++j) {
         for (size_t i = 0; i < count; ++i) {
             const uint8_t *p = (const uint8_t *)&cfg[i].guid, *id = (const uint8_t *)&ids[j];
             size_t k = 0;
             while (k < sizeof ids[j] && p[k] == id[k]) ++k;
+            if (k != sizeof ids[j]) continue;
+            uintptr_t rsdp = (uintptr_t)cfg[i].table;
+            if (!have_root) have_root = os_x86_capture_madt_v1(uefi_view, NULL, rsdp);
+            if (!have_root) continue;
+#if OS_SHELL_TOOLS
             struct os_acpi_power_v1 power;
-            if (k == sizeof ids[j] &&
-                os_x86_acpi_power_v1(&power, uefi_view, NULL, (uintptr_t)cfg[i].table)) {
-                os_x86_power_init_v1(&power);
-                return;
-            }
+            if (!os_x86_acpi_power_v1(&power, uefi_view, NULL, rsdp)) continue;
+            os_x86_power_init_v1(&power);
+#endif
+            return;
         }
     }
 }
 
+#if OS_SHELL_TOOLS
 /* UEFI §4.2: the table CRC covers HeaderSize bytes, treating CRC32 as zero.
  * Never modify the live firmware table or call boot services to compute it. */
 static bool runtime_crc(const struct efi_runtime_services *rt) {
@@ -208,12 +214,12 @@ static efi_status exit_firmware(struct efi_system_table *table, void *image,
         }
         status = services->exit_boot_services(image, key);
         if (status == 0) {
-#if OS_SHELL_TOOLS
             map_size_bytes = map_size;
             descriptor_stride = stride;
+#if OS_SHELL_TOOLS
             runtime_address = (uintptr_t)table->runtime_services;
-            find_acpi(table);
 #endif
+            find_acpi(table);
             os_boot_enter(boot);
         }
         if (status != EFI_INVALID_PARAMETER) os_panic("UEFI ExitBootServices failed");

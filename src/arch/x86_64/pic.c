@@ -38,7 +38,7 @@ uint32_t os_arch_irq_vector_v1(uint32_t line) {
     return PIC_VECTOR_BASE + line;
 }
 
-void os_arch_irq_set_enabled_v1(uint32_t line, bool enabled) {
+void os_pic_set_enabled_v1(uint32_t line, bool enabled) {
     if (os_arch_irq_vector_v1(line) == UINT32_MAX) return;
     uint16_t bit = (uint16_t)(1u << line);
     uint16_t next = enabled ? masked & ~bit : masked | bit;

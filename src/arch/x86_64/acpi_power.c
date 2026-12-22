@@ -1,38 +1,7 @@
 #include <os/x86_power.h>
 
 #if OS_SHELL_TOOLS
-/* ACPI 6.5 §§5.2, 7.4, 20. Read only checksummed tables via firmware-
- * specific bounds. No AML execution, port I/O or allocation in the loader. */
-enum { HEADER = 36, TABLE_LIMIT = 1024 * 1024, ROOT_ENTRIES = 256 };
-
-static uint64_t le(const uint8_t *p, size_t n) {
-    uint64_t v = 0;
-    for (size_t i = 0; i < n; ++i) v |= (uint64_t)p[i] << (8 * i);
-    return v;
-}
-
-static bool signature(const uint8_t *p, const char *s) {
-    while (*s) if (*p++ != (uint8_t)*s++) return false;
-    return true;
-}
-
-static bool checksum(const uint8_t *p, size_t n) {
-    uint8_t sum = 0;
-    for (size_t i = 0; i < n; ++i) sum += p[i];
-    return sum == 0;
-}
-
-static const uint8_t *table(os_acpi_view_v1 view, const void *map, uint64_t address,
-                            const char *id, size_t limit, size_t *len) {
-    const uint8_t *p = address ? view(map, address, HEADER) : NULL;
-    if (!p || !signature(p, id)) return NULL;
-    size_t n = le(p + 4, 4);
-    if (n < HEADER || n > limit) return NULL;
-    p = view(map, address, n);
-    if (!p || !checksum(p, n)) return NULL;
-    *len = n;
-    return p;
-}
+#include "acpi_tables.h"
 
 /* Only the static Name (\_S5_, Package {...}) form used by PC firmware.
  * PkgLength includes its own encoding, not the PackageOp. Reject dynamic
@@ -114,28 +83,12 @@ static bool fadt(struct os_acpi_power_v1 *out, os_acpi_view_v1 view, const void 
 
 bool os_x86_acpi_power_v1(struct os_acpi_power_v1 *out, os_acpi_view_v1 view,
                           const void *map, uint64_t rsdp) {
-    if (!out || !view || !rsdp) return false;
-    const uint8_t *r = view(map, rsdp, 20);
-    if (!r || !signature(r, "RSD PTR ") || !checksum(r, 20)) return false;
-    uint64_t root = le(r + 16, 4);
-    unsigned stride = 4;
-    if (r[15] >= 2) {
-        r = view(map, rsdp, 36);
-        if (!r) return false;
-        size_t n = le(r + 20, 4);
-        if (n < 36 || n > 4096 || !(r = view(map, rsdp, n)) || !checksum(r, n)) return false;
-        if (le(r + 24, 8)) {
-            root = le(r + 24, 8);
-            stride = 8;
-        }
-    }
-    size_t len;
-    const uint8_t *entries = table(view, map, root, stride == 8 ? "XSDT" : "RSDT",
-                                   HEADER + stride * ROOT_ENTRIES, &len);
-    if (!entries || (len - HEADER) % stride) return false;
-    for (size_t i = HEADER; i < len; i += stride) {
+    struct acpi_root root;
+    if (!out || !acpi_root_read(&root, view, map, rsdp)) return false;
+    for (size_t i = HEADER; i < root.length; i += root.stride) {
         size_t size;
-        const uint8_t *f = table(view, map, le(entries + i, stride), "FACP", 4096, &size);
+        const uint8_t *f = table(view, map, le(root.entries + i, root.stride),
+                                 "FACP", 4096, &size);
         if (f) return fadt(out, view, map, f, size);
     }
     return false;

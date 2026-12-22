@@ -24,10 +24,11 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 - 物理页：单 CPU，管理从 1 MiB 起、物理地址低于 16 GiB 的固件可用完整页，页表帧限于 4 GiB 以下，
   跳过映像、扫描输出与保留范围。独立四级页表映射可分配 RAM、映像和扫描输出；
   空页不映射，扫描输出按设备内存访问。小堆单对象最多 4064 字节；高半区为通用块与线程栈保留独立虚拟区。
-- 中断：自有 GDT/IDT，含 double fault 专用栈；传统 8259 PIC、约 100 Hz PIT、
-  PS/2 第一套扫描码与有限 US ASCII。串口为 COM1 / 115200 8N1。
-  启动日志 `IRQ v1: PIC PIT=32 PS/2=33` 显示已登记线路的向量号。
-  缺少键盘时仅登记 PIT，继续使用串口。IRQ2 保留给级联，不接受设备登记。
+- 中断：自有 GDT/IDT，含 double fault 专用栈；约 100 Hz PIT、PS/2 第一套扫描码与有限 US ASCII。
+  单核 PC 满足[路由条件](design.md#内存中断与设备)时，日志显示 `IRQ v1: APIC PIT=32 PS/2=33`。
+  在 QEMU q35 上可用监视器 `info pic` 核对两个 PIC 均为 `imr=ff`，I/O APIC 的 pin 2 和 pin 1
+  分别投递向量 32 和 33。缺少兼容 MADT 或无法验证路由时，传统 PC 回退到 `IRQ v1: PIC`。
+  缺少键盘时只登记 PIT，仍可用 COM1 / 115200 8N1。IRQ2 保留给级联，不接受设备登记。
 - 调度：传统服务和 `sched` 演示仍走协作式轮转；显式登记的计算线程由 PIT 按 1/2/3 tick 加权抢占。计算线程仅限线程私有数据、原子操作及调度/同步接口，不直接调用不可重入的内核服务。
   阶段 1 的内核只有受控、短小任务；协作切换让中断路径只处理中断，不在任意临界区切栈，降低早期出错风险。
   空闲线程等待中断。控制台、空闲与工作线程均有双侧栈保护页；另一线程 join 后回收已退出工作线程的栈映射和描述符。没有用户态调度或 SMP。
@@ -38,7 +39,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   启动日志 `DMA v1: vd0 coherent direct queue; no IOMMU isolation` 表示首个 Virtio
   队列已启用，使用一致性内存和直接总线地址，不代表设备被硬件隔离。若出现
   `VIRTIO-BLK: FAIL DMA`，检查 COM1 的绑定、分配或激活错误，不应绕过失败继续写盘。
-- 当前没有用户态、SMP、APIC、USB 输入、运行时固件服务或 Secure Boot。
+- 当前没有用户态、SMP、x2APIC、MSI/MSI-X、USB 输入或 Secure Boot。UEFI 重启和关机可使用固件 ResetSystem；不提供通用 UEFI 运行时服务。
   早期 PE 映像除启动栈和保护页外仍未按代码与数据拆分权限，不能当作生产级内存防护。实机和 ARM64 尚未验证。
 
 ## 从控制台验证

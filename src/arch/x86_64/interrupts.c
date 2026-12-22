@@ -4,6 +4,7 @@
 #include <os/log.h>
 #include <os/scheduler.h>
 #include <os/tty_input.h>
+#include "apic.h"
 #include "clock.h"
 #include "pic.h"
 #include <stdbool.h>
@@ -250,14 +251,17 @@ static uint32_t keyboard_irq(void *owner, uint32_t line) {
 /* Called only by interrupt_entry.S with interrupts disabled. */
 void os_interrupt_dispatch(const struct interrupt_frame *frame) {
     uint64_t v = frame->vector;
-    if (v < PIC_VECTOR_BASE || v >= PIC_VECTOR_BASE + PIC_LINES)
+    bool apic = os_apic_active_v1();
+    if (apic && v == APIC_SPURIOUS) return; // no ISR entry, no EOI
+    if (v < ISA_VECTOR || v >= ISA_VECTOR + ISA_LINES)
         exception(frame);
 
-    uint32_t line = (uint32_t)(v - PIC_VECTOR_BASE);
-    if (!os_pic_begin_v1(line)) return;
+    uint32_t line = (uint32_t)(v - ISA_VECTOR);
+    if (!(apic ? os_apic_begin_v1(line) : os_pic_begin_v1(line))) return;
     bool handled = os_irq_dispatch_v1(line);
-    os_pic_end_v1(line);
-    /* No PIC service is outstanding when the interrupted stack is parked.
+    if (apic) os_apic_end_v1();
+    else os_pic_end_v1(line);
+    /* No controller service is outstanding when the interrupted stack is parked.
      * Only preempt the current kernel CS with an interruptible return frame;
      * user transitions need their own stack/privilege handling later. */
     if (handled && line == IRQ_TIMER && frame->cs == 0x08 && (frame->rflags & (1u << 9)))
@@ -270,9 +274,11 @@ void os_interrupts_disable(void) {
 
 void os_interrupts_init(void) {
     os_interrupts_disable();
+    if (!os_x86_legacy_pic_v1()) os_panic("PC-AT interrupt controller required");
     os_pic_init_v1();
     bool keyboard = keyboard_init();
     os_x86_clock_init_v1();
+    bool apic = os_apic_init_v1();
     /* Built-ins have static owner storage and remain bound for this boot.
      * The PIT is mandatory; the optional keyboard degrades to serial. */
     if (!os_irq_claim_v1(IRQ_TIMER, 0, &ticks, timer_irq, NULL))
@@ -282,7 +288,7 @@ void os_interrupts_init(void) {
     struct os_irq_info_v1 info;
     if (!os_irq_query_v1(IRQ_TIMER, &info) || info.owners != 1)
         os_panic("missing PIT interrupt owner");
-    os_log("IRQ v1: PIC PIT="); os_log_uint(info.vector);
+    os_log(apic ? "IRQ v1: APIC PIT=" : "IRQ v1: PIC PIT="); os_log_uint(info.vector);
     if (keyboard && os_irq_query_v1(IRQ_KEYBOARD, &info)) {
         os_log(" PS/2="); os_log_uint(info.vector);
     }
