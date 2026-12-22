@@ -14,7 +14,9 @@ enum {
     AE = 1u << 31, HBA_RESET = 1, HBA_INT = 2, DMA64 = 1u << 31,
     BIOS_OWNED = 1, OS_OWNED = 2, BIOS_BUSY = 16,
     CLB = 0, CLBU = 1, FB = 2, FBU = 3, IS = 4, IE = 5, CMD = 6,
-    TFD = 8, SIG = 9, SSTS = 10, SERR = 12, SACT = 13, CI = 14,
+    TFD = 8, SIG = 9, SSTS = 10, SCTL = 11, SERR = 12, SACT = 13, CI = 14,
+    ALPE = 1 << 26, ASP = 1 << 27, ICC = 0xfu << 28, ACTIVE = 1 << 28,
+    NO_PARTIAL_SLUMBER = 3 << 8, VMWARE_VENDOR = 0x15ad,
     ST = 1, FRE = 16, FR = 1 << 14, CR = 1 << 15,
     ATA_SIG = 0x101, BUSY = 0x80, DRQ = 8, DEVICE_FAULT = 0x20, ERR = 1,
     /* Task file, host bus, interface, overflow, multiplier, PHY or
@@ -52,7 +54,7 @@ struct port {
     uint32_t abar;
     struct os_ahci_disk_v1 disk;
     uint8_t serial[20], flush;
-    bool online, ext;
+    bool online, ext, dma48, single;
 };
 static struct port ports[OS_INSTALL_DISK_LIMIT];
 static unsigned found;
@@ -91,8 +93,52 @@ static bool fail(struct port *d, const char *reason) {
     return false;
 }
 
+/* Snapshot before stopping the engine changes its registers. Distinguish
+ * command failures from rejected metadata. Never log sector contents. */
+static bool command_error(struct port *d, uint8_t op, uint64_t lba, unsigned count,
+                          const char *reason) {
+    if (!same_controller(d)) return fail(d, "controller changed");
+    volatile uint32_t *p = d->regs;
+    const uint32_t ci = p[CI], tfd = p[TFD], is = p[IS], serr = p[SERR],
+                   ssts = p[SSTS], cmd = p[CMD], sig = p[SIG],
+                   transferred = d->slots[0].transferred;
+    const struct os_pci_function *f = &d->disk.pci;
+    (void)fail(d, reason);
+    os_log("AHCI: PCI "); os_log_uint(f->bus); os_log(":"); os_log_uint(f->device);
+    os_log("."); os_log_uint(f->function); os_log(" port="); os_log_uint(d->disk.port);
+    os_log(" op="); os_log_hex(op); os_log(" lba="); os_log_uint(lba);
+    os_log(" count="); os_log_uint(count);
+    os_log(" PRDBC="); os_log_uint(transferred); os_log("/"); os_log_uint(count * SECTOR);
+    os_log("\nAHCI: CI="); os_log_hex(ci); os_log(" TFD="); os_log_hex(tfd);
+    os_log(" IS="); os_log_hex(is); os_log(" SERR="); os_log_hex(serr);
+    os_log(" SSTS="); os_log_hex(ssts); os_log(" CMD="); os_log_hex(cmd);
+    os_log(" SIG="); os_log_hex(sig); os_log("\n");
+    return false;
+}
+
 static bool linked(volatile uint32_t *p) {
     return (p[SSTS] & 0xf0f) == 0x103 && p[SIG] == ATA_SIG;
+}
+
+/* We poll with no hotplug or power-management worker. Do not inherit
+ * firmware-initiated Partial/Slumber on a quiesced ATA port. Never reset
+ * a link or clear a PHY change to recover an in-flight command. */
+static bool keep_active(volatile uint32_t *p) {
+    if ((p[SSTS] & 15) != 3 || p[SIG] != ATA_SIG || (p[SCTL] & 15) ||
+        (p[CMD] & (ST | FRE | CR | FR)) || p[CI] || p[SACT] ||
+        !wait_clear(p + CMD, ICC, OS_TICKS_PER_SECOND / 2)) return false;
+    p[CMD] &= ~(ALPE | ASP);
+    p[SCTL] |= NO_PARTIAL_SLUMBER;
+    const unsigned state = (p[SSTS] >> 8) & 15;
+    if (state == 2 || state == 6) {
+        p[CMD] = (p[CMD] & ~ICC) | ACTIVE;
+        const uint64_t start = os_ticks();
+        while ((p[CMD] & ICC) || !linked(p)) {
+            if (os_ticks() - start >= OS_TICKS_PER_SECOND / 2) return false;
+            __asm__ volatile("pause");
+        }
+    }
+    return linked(p);
 }
 
 /* Some firmware only starts the boot port. Until a first D2H FIS
@@ -102,8 +148,8 @@ static bool linked(volatile uint32_t *p) {
 static bool discover_ata(volatile uint32_t *p, bool dma64) {
     _Alignas(256) static uint8_t first_fis[256];
     static bool unavailable;
-    if ((p[SSTS] & 0xf0f) != 0x103) return false;
-    if (p[SIG] != UINT32_MAX && p[SIG] != 0) return linked(p);
+    if (p[SIG] == ATA_SIG) return keep_active(p);
+    if ((p[SSTS] & 0xf0f) != 0x103 || (p[SIG] != UINT32_MAX && p[SIG] != 0)) return false;
     if (unavailable || (!dma64 && (uintptr_t)first_fis > UINT32_MAX)) return false;
     p[FB] = (uintptr_t)first_fis;
     if (dma64) p[FBU] = (uintptr_t)first_fis >> 32;
@@ -114,7 +160,7 @@ static bool discover_ata(volatile uint32_t *p, bool dma64) {
         __asm__ volatile("pause");
     /* Never reuse this buffer after a stop timeout. */
     unavailable = !stop(p);
-    return !unavailable && linked(p);
+    return !unavailable && keep_active(p);
 }
 
 /* One command, one contiguous PRD (none for FLUSH). Poll PxCI and
@@ -128,7 +174,7 @@ static bool issue(struct port *d, uint8_t op, uint64_t lba, unsigned count) {
         p[FB] != (uint32_t)(uintptr_t)d->received || p[FBU] != (uintptr_t)d->received >> 32 ||
         p[SACT] || p[CI] || (p[IS] & PORT_ERRORS) ||
         !wait_clear(p + TFD, BUSY | DRQ, OS_TICKS_PER_SECOND))
-        return fail(d, "port unavailable or changed");
+        return command_error(d, op, lba, count, "port unavailable or changed");
 
     struct command_header *slot = &d->slots[0];
     struct command_table *table = &d->table;
@@ -141,12 +187,15 @@ static bool issue(struct port *d, uint8_t op, uint64_t lba, unsigned count) {
     uint8_t *fis = table->fis;
     fis[0] = 0x27; fis[1] = 0x80; fis[2] = op;
     fis[4] = lba; fis[5] = lba >> 8; fis[6] = lba >> 16;
-    fis[7] = op == IDENTIFY ? 0 : (0x40 | (d->ext ? 0 : (lba >> 24) & 15));
-    fis[8] = d->ext ? lba >> 24 : 0;
-    fis[9] = d->ext ? lba >> 32 : 0;
-    fis[10] = d->ext ? lba >> 40 : 0;
+    /* Include the traditional device-0/obsolete bits for emulated ATA
+     * task files. Select address fields by opcode, not drive capability. */
+    const bool ext = op == READ_EXT || op == WRITE_EXT;
+    fis[7] = 0xe0 | (ext ? 0 : (lba >> 24) & 15);
+    fis[8] = ext ? lba >> 24 : 0;
+    fis[9] = ext ? lba >> 32 : 0;
+    fis[10] = ext ? lba >> 40 : 0;
     fis[12] = op == IDENTIFY ? 0 : count;
-    fis[13] = d->ext ? count >> 8 : 0;
+    fis[13] = ext ? count >> 8 : 0;
 
     /* x86 coherent DMA, UC register aperture. Acknowledge only normal
      * completions, not a PHY change racing this request. */
@@ -155,20 +204,35 @@ static bool issue(struct port *d, uint8_t op, uint64_t lba, unsigned count) {
     p[CI] = 1;
     const uint64_t start = os_ticks();
     while (p[CI] & 1) {
-        if (p[IS] & PORT_ERRORS) return fail(d, "command error");
+        if (p[IS] & PORT_ERRORS) return command_error(d, op, lba, count, "command error");
         if (os_ticks() - start >= 5 * OS_TICKS_PER_SECOND)
-            return fail(d, "command timeout");
+            return command_error(d, op, lba, count, "command timeout");
         __asm__ volatile("pause");
     }
+    /* Allow a transient busy task file to settle after CI clears. An
+     * error, short DMA or lost link is never treated as success or retried. */
+    if ((p[IS] & PORT_ERRORS) || !wait_clear(p + TFD, BUSY | DRQ, OS_TICKS_PER_SECOND) ||
+        (p[IS] & PORT_ERRORS) || (p[TFD] & (BUSY | DRQ | DEVICE_FAULT | ERR)) || !linked(p))
+        return command_error(d, op, lba, count, "invalid completion");
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    if ((p[IS] & PORT_ERRORS) || (p[TFD] & (BUSY | DRQ | DEVICE_FAULT | ERR)) ||
-        slot->transferred != bytes || !linked(p))
-        return fail(d, "invalid completion");
+    if (slot->transferred != bytes)
+        return command_error(d, op, lba, count, "invalid byte count");
     return true;
 }
 
 static uint16_t word(const uint8_t *id, unsigned i) {
     return id[2*i] | ((uint16_t)id[2*i + 1] << 8);
+}
+
+/* VMware reports show IDENTIFY worked but the layout probe failed.
+ * Minimize transfer size without assuming a particular failure register;
+ * the profile narrows DMA requests and grants no write capability. */
+static bool single_sector(const struct port *d, const char *model) {
+    static const char vmware[] = "VMware Virtual SATA Hard Drive";
+    if (d->disk.pci.vendor_id == VMWARE_VENDOR) return true;
+    for (unsigned i = 0; i < sizeof vmware; ++i)
+        if (model[i] != vmware[i]) return false;
+    return true;
 }
 
 static bool identify(struct port *d, bool *changed) {
@@ -193,9 +257,15 @@ static bool identify(struct port *d, bool *changed) {
         model[i] = (c >= 32 && c <= 126) ? c : ' ';
     }
     for (unsigned end = 40; end && model[end - 1] == ' '; --end) model[end - 1] = 0;
+    const bool single = single_sector(d, model);
+    const uint32_t legacy = word(id, 60) | ((uint32_t)word(id, 61) << 16);
+    /* Use the simpler 28-bit task file only if IDENTIFY reports exactly
+     * the same complete address range. Never truncate an LBA. */
+    const bool dma48 = ext && !(single && sectors < (UINT64_C(1) << 28) && sectors == legacy);
     if (changed) {
         *changed = true;
-        if (d->disk.sectors != sectors || d->ext != ext || d->flush != flush)
+        if (d->disk.sectors != sectors || d->ext != ext || d->flush != flush ||
+            d->dma48 != dma48 || d->single != single)
             return fail(d, "disk parameters changed");
         for (unsigned i = 0; i < sizeof model; ++i)
             if (model[i] != d->disk.model[i]) return fail(d, "model changed");
@@ -206,6 +276,8 @@ static bool identify(struct port *d, bool *changed) {
         d->disk.sectors = sectors;
         d->disk.supports_flush = flush != 0;
         d->ext = ext;
+        d->dma48 = dma48;
+        d->single = single;
         d->flush = flush;
         for (unsigned i = 0; i < sizeof model; ++i) d->disk.model[i] = model[i];
         for (unsigned i = 0; i < sizeof d->serial; ++i) d->serial[i] = id[20 + i];
@@ -240,6 +312,8 @@ static void probe_port(const struct os_pci_function *f, uint32_t abar,
     if (!identify(d, NULL)) return;
     os_log("AHCI: SATA port="); os_log_uint(number); os_log(" model=");
     os_log(d->disk.model); os_log(" sectors="); os_log_uint(d->disk.sectors);
+    os_log(d->dma48 ? " DMA48" : " DMA28");
+    if (d->single) os_log(" single-sector");
     os_log(d->disk.supports_flush ? " flush\n" : " no flush\n");
 }
 
@@ -321,15 +395,21 @@ bool os_ahci_same_v1(unsigned index) {
 
 static bool read_blocks(struct port *d, uint64_t lba, unsigned count) {
     if (!count || lba >= d->disk.sectors || count > d->disk.sectors - lba ||
-        count > (d->ext ? SCAN_BLOCKS : 256)) return false;
-    return issue(d, d->ext ? READ_EXT : READ_DMA, lba, count);
+        count > (d->single ? 1 : d->dma48 ? SCAN_BLOCKS : 256)) return false;
+    return issue(d, d->dma48 ? READ_EXT : READ_DMA, lba, count);
 }
 
 bool os_ahci_read_v1(unsigned index, uint64_t lba, unsigned blocks, void *data) {
     struct port *d = get(index);
-    if (!d || !data || blocks > 64 || !read_blocks(d, lba, blocks)) return false;
+    if (!d || !data || !blocks || blocks > 64 || lba >= d->disk.sectors ||
+        blocks > d->disk.sectors - lba) return false;
     const uint8_t *src = (const uint8_t *)d->data;
-    for (unsigned i = 0; i < blocks * SECTOR; ++i) ((uint8_t *)data)[i] = src[i];
+    const unsigned batch = d->single ? 1 : blocks;
+    for (unsigned at = 0; at < blocks; at += batch) {
+        if (!read_blocks(d, lba + at, batch)) return false;
+        for (unsigned i = 0; i < batch * SECTOR; ++i)
+            ((uint8_t *)data)[at * SECTOR + i] = src[i];
+    }
     return true;
 }
 
@@ -337,7 +417,7 @@ bool os_ahci_write_v1(unsigned index, uint64_t lba, const void *data) {
     struct port *d = get(index);
     if (!d || !d->flush || !data || lba >= d->disk.sectors) return false;
     for (unsigned i = 0; i < SECTOR; ++i) ((uint8_t *)d->data)[i] = ((const uint8_t *)data)[i];
-    return issue(d, d->ext ? WRITE_EXT : WRITE_DMA, lba, 1);
+    return issue(d, d->dma48 ? WRITE_EXT : WRITE_DMA, lba, 1);
 }
 
 bool os_ahci_flush_v1(unsigned index) {
@@ -348,7 +428,7 @@ bool os_ahci_flush_v1(unsigned index) {
 bool os_ahci_blank_v1(unsigned index) {
     struct port *d = get(index);
     if (!d || !d->flush || !os_ahci_same_v1(index)) return false;
-    const unsigned batch = d->ext ? SCAN_BLOCKS : 256;
+    const unsigned batch = d->single ? 1 : d->dma48 ? SCAN_BLOCKS : 256;
     for (uint64_t at = 0; at < d->disk.sectors; ) {
         const uint64_t left = d->disk.sectors - at;
         const unsigned count = left < batch ? (unsigned)left : batch;
