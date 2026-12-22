@@ -4,11 +4,20 @@
 
 struct os_shell;
 
-/* Per-TTY GNU-style removal transaction. No persistent allocation. */
+/* Iterative, bounded Stage 2 traversal: one pathname, constant-depth
+ * frames, and an explicit TTY prompt state. No recursive C call stack. */
+#define OS_RM_DEPTH_MAX (OS_TTY_LINE_MAX / 2u)
+struct os_shell_rm_frame_v1 {
+    unsigned length, cursor;
+    bool entered;
+};
+
 struct os_shell_remove_v1 {
-    unsigned phase, next, interactive;
+    unsigned phase, next, interactive, depth;
     bool recursive, force, directory, verbose, preserve_root;
-    bool one_file_system, failed, runaway, typed_y, persistent;
+    bool one_file_system, preserve_all_root, failed, typed_y, root_current;
+    char path[OS_TTY_LINE_MAX];
+    struct os_shell_rm_frame_v1 frames[OS_RM_DEPTH_MAX];
     struct os_glob_v1 targets;
 };
 
