@@ -386,8 +386,15 @@ void os_shell_remove_event_v1(struct os_shell *s, int event, unsigned lang,
 static void command_rm(struct os_shell *s, const char *args, unsigned lang,
                        output_fn emit, void *ctx) {
     struct os_shell_remove_v1 *r = &s->remove;
-    *r = (struct os_shell_remove_v1){0};
+    /* Reset scalar state only. Clearing the complete 32-path transaction
+     * would allocate/copy several KiB on the bounded kernel stack. */
+    r->phase = r->next = r->interactive = r->depth = 0;
+    r->recursive = r->force = r->directory = r->verbose = false;
     r->preserve_root = true;
+    r->one_file_system = r->preserve_all_root = false;
+    r->failed = r->typed_y = r->root_current = false;
+    r->targets.count = 0;
+    r->path[0] = 0;
     bool options = true, operand = false;
     static struct os_glob_v1 expanded; /* Console dispatch has no reentry. */
     for (struct span a = word(&args); a.n; a = word(&args)) {
