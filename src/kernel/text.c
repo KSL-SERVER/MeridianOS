@@ -110,34 +110,54 @@ static uint32_t compact_ink(const uint16_t *rows, unsigned x) {
     return color;
 }
 
+/* Compose each scanline before touching scanout. A changed glyph replaces
+ * the preceding one in a single pass, never as a blank cell followed by ink.
+ * Adjacent pixels of one colour share the same clipped surface operation. */
+static void draw_runs(const struct os_surface *s, unsigned x, unsigned y,
+                      const uint32_t *colors, unsigned count, unsigned scale) {
+    for (unsigned i = 0; i < count;) {
+        unsigned end = i + 1;
+        while (end < count && colors[end] == colors[i]) ++end;
+        os_surface_fill(s, x + i * scale, y, (end - i) * scale, scale, colors[i]);
+        i = end;
+    }
+}
+
 static void draw(const struct os_text *text, unsigned x, unsigned y, uint16_t ch) {
     unsigned k = text->scale;
     unsigned sx = PAD + x * CW * k, sy = PAD + y * CH * k;
-    os_surface_fill(&text->surface, sx, sy, CW * k, CH * k, bg);
-    if (ch > 127) {
-        const uint16_t *rows = wide_glyph(ch);
-        if (!rows) return;
-        os_surface_fill(&text->surface, sx + CW * k, sy, CW * k, CH * k, bg);
+    const struct os_surface *s = &text->surface;
+    const uint16_t *rows = ch > 127 ? wide_glyph(ch) : NULL;
+    if (rows) {
         unsigned step = 2 / k;
         unsigned top = sy + ASCENT * k - WIDE_ASCENT / step;
+        unsigned width = 2 * CW * k;
+        uint32_t row[2 * CW * 2]; /* two cells, at most 2x */
+        for (unsigned i = 0; i < width; ++i) row[i] = bg;
+        os_surface_fill(s, sx, sy, width, top - sy, bg);
         for (unsigned j = 0; j < WIDE_SIZE; j += step) {
             for (unsigned i = 0; i < WIDE_SIZE; i += step) {
-                uint32_t color = step == 2 ? compact_ink(rows + j, i)
-                                           : (rows[j] & (0x8000u >> i) ? ink : bg);
-                if (color != bg)
-                    os_surface_fill(&text->surface, sx + 2*k + i/step, top + j/step, 1, 1, color);
+                row[2*k + i/step] = step == 2 ? compact_ink(rows + j, i)
+                                              : (rows[j] & (0x8000u >> i) ? ink : bg);
             }
+            draw_runs(s, sx, top + j/step, row, width, 1);
         }
+        unsigned bottom = top + WIDE_SIZE / step;
+        os_surface_fill(s, sx, bottom, width, sy + CH * k - bottom, bg);
         return;
     }
-    const uint8_t *g = glyph((char)ch);
-    if (!g) return;
-    for (unsigned j = 0; j < INK_ROWS; ++j) {
-        for (unsigned i = 0; i < 5; ++i) {
-            if (g[j] & (16u >> i))
-                os_surface_fill(&text->surface, sx + i * k, sy + j * k, k, k, ink);
-        }
+    const uint8_t *g = ch > ' ' && ch < 128 ? glyph((char)ch) : NULL;
+    if (!g) {
+        os_surface_fill(s, sx, sy, CW * k, CH * k, bg);
+        return;
     }
+    for (unsigned j = 0; j < INK_ROWS; ++j) {
+        uint32_t row[CW];
+        for (unsigned i = 0; i < CW; ++i)
+            row[i] = g[j] & (16u >> i) ? ink : bg;
+        draw_runs(s, sx, sy + j*k, row, CW, k);
+    }
+    os_surface_fill(s, sx, sy + INK_ROWS * k, CW * k, k, bg);
 }
 
 static void cursor(const struct os_text *text, bool on) {
@@ -189,6 +209,21 @@ void os_text_hide(struct os_text *text) {
     text->visible = false;
 }
 
+/* Compare old and incoming cells before rotating the scroll ring: both
+ * frames are already in RAM. No scanout reads, full-screen erase or second
+ * pixel buffer. A wide head paints both halves; an outgoing tail that becomes
+ * a normal cell still has to be replaced. The caller clears the new last row. */
+static void scroll_up(const struct os_text *text) {
+    for (unsigned y = 1; y < text->rows; ++y) {
+        const uint16_t *old = text->lines[slot(text, y - 1)].cells;
+        const uint16_t *next = text->lines[slot(text, y)].cells;
+        for (unsigned x = 0; x < text->cols; ++x) {
+            if (old[x] == next[x] || next[x] == WIDE_TAIL) continue;
+            draw(text, x, y - 1, next[x] == WRAP_PAD ? ' ' : next[x]);
+        }
+    }
+}
+
 static void next_line(struct os_text *text, bool wrapped) {
     text->col = 0;
     bool scroll = text->row + 1 == text->rows;
@@ -199,15 +234,16 @@ static void next_line(struct os_text *text, bool wrapped) {
         ++text->row;
         return;
     }
-    if (scroll) text->origin = (text->origin + 1) % text->rows;
-    else ++text->row;
+    if (scroll) {
+        if (text->visible) scroll_up(text);
+        text->origin = (text->origin + 1) % text->rows;
+    } else ++text->row;
     unsigned i = slot(text, text->row);
     text->lines[i].continued = wrapped;
     for (unsigned x = 0; x < text->cols; ++x) text->lines[i].cells[x] = 0;
-    if (!text->visible) return;
-    if (scroll) os_text_show(text);
-    else os_surface_fill(&text->surface, PAD, PAD + text->row * CH * text->scale,
-                         text->cols * CW * text->scale, CH * text->scale, bg);
+    if (text->visible)
+        os_surface_fill(&text->surface, PAD, PAD + text->row * CH * text->scale,
+                        text->cols * CW * text->scale, CH * text->scale, bg);
 }
 
 static void unlink_cell(struct os_text *text, unsigned x) {
