@@ -127,7 +127,7 @@ static bool clear_root(struct os_shell *s, unsigned lang, output_fn emit, void *
     struct root_scan scan;
     if (!read_root(s, &scan)) return false;
     struct os_shell_remove_v1 *r = &s->remove;
-    r->recursive = true; r->force = false;
+    r->recursive = true;
     while (scan.count) {
         const unsigned previous = scan.count;
         struct buffer line = {0};
