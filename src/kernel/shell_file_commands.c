@@ -81,6 +81,25 @@ static void remove_line(struct buffer *b, const struct os_shell_remove_v1 *r, co
     literal(b, p);
 }
 
+static const char *egg_text(unsigned lang, const char *en, const char *cn, const char *tw) {
+    return lang == OS_LANG_ZH_CN ? cn : lang == OS_LANG_ZH_TW ? tw : en;
+}
+
+static void egg_note(struct os_shell *s, unsigned lang,
+                     const char *en, const char *cn, const char *tw) {
+    put(s, egg_text(lang, en, cn, tw));
+}
+
+static bool can_clear_root(void) {
+    for (unsigned tty = 0; tty < OS_CONSOLE_COUNT; ++tty) {
+        struct buffer cwd = {0};
+        if (os_shell_files_editing_v1(tty) ||
+            !os_shell_files_write_cwd_v1(tty, append, &cwd) ||
+            cwd.overflow || cwd.used != 1 || cwd.text[0] != '/') return false;
+    }
+    return true;
+}
+
 struct root_scan { char first[OS_TTY_LINE_MAX]; unsigned count; bool invalid; };
 
 static void root_entry(void *ctx, const char *name, size_t len, bool directory, bool folded_name) {
