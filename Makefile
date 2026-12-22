@@ -28,8 +28,8 @@ export VERSION
 # Only consume the reviewed GitHub archive snapshot, never the moving main.
 TOOLS_URL := https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive
 # Release label for diagnostics only; raw URLs always pin the full commit.
-TOOLS_REF := archive-snapshot-0d06084
-TOOLS_COMMIT := 0d06084e6aa7020f2326897006c4d8359c4ba1a0
+TOOLS_REF := tools-20261222-gnu-rm
+TOOLS_COMMIT := f3a1cfb25e45ccb2795ba2ca961be5f6f23e22da
 # SHA-256:relative-path is both the download allowlist and the integrity pin.
 TOOLS_SHA256 := \
     99bf82f996c3394a1efa0fef3333a21cb28c0781a139a7201cf55e0c0180976b:scripts/bios_image.py \
@@ -37,7 +37,7 @@ TOOLS_SHA256 := \
     b0726905d936afb736c064ff2f77f11bf67c02f9f76a713e035960ca40a0ba3a:scripts/virtio_test_image.py \
     5049cee5e675a85dfdb22934c83fae003c741576864790e1380e1edfa68f04a2:tests/boot_map.c \
     7a9031213e66704d9c350264919e2f15ebd504fd835b4388de26aada26ff492b:tests/console.c \
-    af9ee0962e400be1024d5abf7045b7c78d69e6ca4d0bc924aa7ddf7941c82da3:tests/shell.c \
+    edc47e0f2d1c0c80f05bd3b6fb41bb3a9728227bdc8e06e5921798c1ab6c7cfb:tests/shell.c \
     ded530ece3e4fb26aef840b4da675da736319410ca980b6b09ec9f3a96827f14:tests/surface.c \
     610d787ef8d7634aef0ef284f9e75b323815b6aab3c0a1a53326e71ee28a4fb8:tests/tty.c \
     6b0f64c5b07a653b592fb3b64e285bb99e07f8f15e7134fe4095bf6cf13bfaf4:tests/test_bios_image.py \
