@@ -36,6 +36,18 @@ graph TD
     P5 --> P6[阶段6 ARM64 / 硬件 / 框架 / 仓库]
     P3A --> VFS[S3-VFS 文件系统]
     P3A --> USER[S3-USER 用户进程]
+    P3A --> S3SCHED[S3-SCHED 抢占与同步]
+    P3A --> S3TIME[S3-TIME 时钟与随机数]
+    P3A --> S3RUNTIME[S3-RUNTIME 原生运行时]
+    P3A --> S3INIT[S3-INIT 用户服务管理]
+    S3SCHED --> USER
+    S3RUNTIME --> S3INIT
+    VFS --> S3INIT
+    S3TIME --> S3NET
+    P3B --> S3INPUT[S3-INPUT HID和USB]
+    P3B --> S3POWER[S3-POWER 电源管理]
+    P3B --> S3OBS[S3-OBS 诊断恢复]
+    P3B --> S3AUDIO[S3-AUDIO 基础音频]
     P6 --> S6DEV[S6-DEVICE 真机设备扩展]
     P6 --> S6SEC[S6-SEC 签名/恢复]
     VFS --> S6PKG[S6-PKG 原生软件仓库]
@@ -149,7 +161,7 @@ graph TD
 
 ## 阶段 3：用户态底座与可交互图形 UI（拆分为 3A / 3B，均未完成）
 
-**拆分与执行原则**：阶段 3 由 **3A（用户态、隔离与存储底座）**和 **3B（CPU/指令集兼容、现代安全、完整网络、图形桌面与安装）**组成；`S3-CPU`、`S3-SEC`、`S3-NET` 都是 **3B 正式里程碑**，与 `S3-GFX`、`S3-GUI`、`S3-INST` 分项验收，3B 整体关闭须覆盖所有项目。`S3-MOD` 仍为阶段 3 独立轨，不改变 GUI 在阶段 3 和 ARM64 在阶段 6 的顺序。3A 最小进程的 CPU/页权限正确性必须保证，但 3B 可选扩展不能成为基础启动或 3A 验收前提。新增项目均未验收。
+**拆分与执行原则**：阶段 3 由 **3A（用户态、隔离、调度、运行时与存储底座）**和 **3B（CPU/安全、网络、输入、电源、诊断、音频、GUI 与安装）**组成。3A 新增 `S3-SCHED`、`S3-INIT`、`S3-RUNTIME`、`S3-TIME`；3B 新增 `S3-INPUT`、`S3-POWER`、`S3-OBS`、`S3-AUDIO`，与已有里程碑共同组成各自的整体验收范围，新增任务全部未完成。`S3-MOD` 保持阶段 3 独立轨，GUI 仍须在阶段 3 交付，ARM64 仍在阶段 6。3A 必须保证最小用户态、上下文及页权限正确；可选高级 SIMD、SMP、安全加固、USB、音频、电源能力不成为基础启动和修复路径的硬要求。
 
 ### 前置基线：最小 KVM CLI 启动（已完成）
 
