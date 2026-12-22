@@ -18,6 +18,16 @@ struct os_text {
     uint8_t remaining;
 };
 
+/* One caller-owned snapshot per scanout, initially zeroed. A repaint
+ * suspends direct drawing on the old plane. Repeated begins coalesce; the
+ * final plane (possibly another VT) is made visible at presentation. */
+struct os_text_frame {
+    struct os_text previous;
+    bool pending;
+};
+void os_text_begin_frame(struct os_text_frame *frame, struct os_text *current);
+void os_text_present(struct os_text_frame *frame, struct os_text *next);
+
 bool os_text_init(struct os_text *text, const struct os_framebuffer *fb, bool cursor);
 void os_text_show(struct os_text *text);
 void os_text_clear(struct os_text *text);

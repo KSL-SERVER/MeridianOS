@@ -123,6 +123,8 @@ static void draw_runs(const struct os_surface *s, unsigned x, unsigned y,
     }
 }
 
+/* Glyphs never touch the cursor scanline. Its old and new positions can
+ * differ even when both logical rows have identical text (including tails). */
 static void draw(const struct os_text *text, unsigned x, unsigned y, uint16_t ch) {
     unsigned k = text->scale;
     unsigned sx = PAD + x * CW * k, sy = PAD + y * CH * k;
@@ -143,12 +145,12 @@ static void draw(const struct os_text *text, unsigned x, unsigned y, uint16_t ch
             draw_runs(s, sx, top + j/step, row, width, 1);
         }
         unsigned bottom = top + WIDE_SIZE / step;
-        os_surface_fill(s, sx, bottom, width, sy + CH * k - bottom, bg);
+        os_surface_fill(s, sx, bottom, width, sy + INK_ROWS * k - bottom, bg);
         return;
     }
     const uint8_t *g = ch > ' ' && ch < 128 ? glyph((char)ch) : NULL;
     if (!g) {
-        os_surface_fill(s, sx, sy, CW * k, CH * k, bg);
+        os_surface_fill(s, sx, sy, CW * k, INK_ROWS * k, bg);
         return;
     }
     for (unsigned j = 0; j < INK_ROWS; ++j) {
@@ -157,15 +159,24 @@ static void draw(const struct os_text *text, unsigned x, unsigned y, uint16_t ch
             row[i] = g[j] & (16u >> i) ? ink : bg;
         draw_runs(s, sx, sy + j*k, row, CW, k);
     }
-    os_surface_fill(s, sx, sy + INK_ROWS * k, CW * k, k, bg);
+}
+
+enum { NO_CURSOR = OS_TEXT_COLS };
+
+static unsigned cursor_x(const struct os_text *text, unsigned y) {
+    if (!text->cursor || text->row != y) return NO_CURSOR;
+    return text->col == text->cols ? text->cols - 1 : text->col;
+}
+
+static void cursor_mark(const struct os_text *text, unsigned x, unsigned y, bool on) {
+    if (x == NO_CURSOR) return;
+    unsigned k = text->scale;
+    os_surface_fill(&text->surface, PAD + x * CW * k, PAD + ((y + 1) * CH - 1) * k,
+                    5 * k, k, on ? accent : bg);
 }
 
 static void cursor(const struct os_text *text, bool on) {
-    if (!text->cursor || !text->visible) return;
-    unsigned x = text->col == text->cols ? text->cols - 1 : text->col;
-    unsigned k = text->scale;
-    os_surface_fill(&text->surface, PAD + x * CW * k, PAD + ((text->row + 1) * CH - 1) * k,
-                    5 * k, k, on ? accent : bg);
+    if (text->visible) cursor_mark(text, cursor_x(text, text->row), text->row, on);
 }
 
 bool os_text_init(struct os_text *text, const struct os_framebuffer *fb, bool show_cursor) {
@@ -183,45 +194,105 @@ bool os_text_init(struct os_text *text, const struct os_framebuffer *fb, bool sh
     return true;
 }
 
-void os_text_show(struct os_text *text) {
-    if (!text->rows) return;
-    text->visible = true;
-    os_surface_fill(&text->surface, 0, 0, text->surface.width, text->surface.height, bg);
-    for (unsigned y = 0; y < text->rows; ++y) {
-        const uint16_t *line = text->lines[slot(text, y)].cells;
-        for (unsigned x = 0; x < text->cols; ++x)
-            if (line[x] > ' ' && line[x] < WRAP_PAD) draw(text, x, y, line[x]);
+/* Space, an unused cell and a soft wrap have the same visible ink.
+ * A new wide head writes both halves. An old tail that becomes a blank
+ * is NOT interchangeable with a space: its former ink must disappear. */
+static uint16_t cell(uint16_t ch) {
+    return ch == WRAP_PAD || ch <= ' ' ? ' ' : ch;
+}
+
+static void paint_row(const struct os_text *text, unsigned y, const uint16_t *old,
+                      const uint16_t *next) {
+    for (unsigned x = 0; x < text->cols; ++x) {
+        uint16_t ch = next ? cell(next[x]) : ' ';
+        if (ch != WIDE_TAIL && (!old || cell(old[x]) != ch)) draw(text, x, y, ch);
     }
-    cursor(text, true);
+}
+
+/* On first ownership (also panic) no other plane is trusted. Paint the
+ * disjoint margins and final cell pixels, never a background underlay.
+ * No heap, framebuffer reads or dependency on a pending console frame. */
+static void margins(const struct os_text *text) {
+    unsigned width = text->cols * CW * text->scale, height = text->rows * CH * text->scale;
+    const struct os_surface *s = &text->surface;
+    os_surface_fill(s, 0, 0, s->width, PAD, bg);
+    os_surface_fill(s, 0, PAD, PAD, height, bg);
+    os_surface_fill(s, PAD + width, PAD, s->width - PAD - width, height, bg);
+    os_surface_fill(s, 0, PAD + height, s->width, s->height - PAD - height, bg);
+}
+
+static void paint(struct os_text *text, const struct os_text *old) {
+    if (!text->rows) return;
+    if (!old) margins(text);
+    for (unsigned y = 0; y < text->rows; ++y) {
+        const uint16_t *before = old ? old->lines[slot(old, y)].cells : NULL;
+        paint_row(text, y, before, text->lines[slot(text, y)].cells);
+        unsigned x = cursor_x(text, y);
+        if (old) {
+            unsigned was = cursor_x(old, y);
+            if (was == x) continue;
+            cursor_mark(text, was, y, false);
+        } else {
+            /* First paint also owns all unused pixels of the cursor row. */
+            unsigned k = text->scale, sy = PAD + ((y + 1) * CH - 1) * k;
+            unsigned left = (x == NO_CURSOR ? text->cols : x) * CW * k;
+            os_surface_fill(&text->surface, PAD, sy, left, k, bg);
+            if (x != NO_CURSOR) {
+                unsigned right = left + 5 * k;
+                os_surface_fill(&text->surface, PAD + right, sy, text->cols * CW * k - right, k, bg);
+            }
+        }
+        cursor_mark(text, x, y, true);
+    }
+    text->visible = true;
+}
+
+void os_text_show(struct os_text *text) {
+    paint(text, NULL);
+}
+
+void os_text_begin_frame(struct os_text_frame *frame, struct os_text *current) {
+    if (frame->pending) return;
+    frame->previous = *current;
+    frame->pending = true;
+    current->visible = false;
+}
+
+void os_text_present(struct os_text_frame *frame, struct os_text *next) {
+    if (!frame->pending) return;
+    const struct os_text *old = &frame->previous;
+    const struct os_surface *a = &old->surface, *b = &next->surface;
+    bool compatible = old->visible && old->cols == next->cols && old->rows == next->rows &&
+                      old->scale == next->scale && a->pixels == b->pixels &&
+                      a->width == b->width && a->height == b->height &&
+                      a->pitch == b->pitch && a->format == b->format;
+    paint(next, compatible ? old : NULL);
+    frame->pending = false;
 }
 
 void os_text_clear(struct os_text *text) {
+    bool move = text->visible && text->cursor && (text->row || cursor_x(text, 0) != 0);
+    if (move) cursor(text, false);
+    for (unsigned y = 0; y < text->rows; ++y) {
+        unsigned i = slot(text, y);
+        if (text->visible) paint_row(text, y, text->lines[i].cells, NULL);
+        text->lines[i].continued = false;
+        for (unsigned x = 0; x < text->cols; ++x) text->lines[i].cells[x] = 0;
+    }
     text->row = text->col = text->origin = 0;
     text->utf8 = text->remaining = 0;
-    for (unsigned y = 0; y < text->rows; ++y) {
-        text->lines[y].continued = false;
-        for (unsigned x = 0; x < text->cols; ++x) text->lines[y].cells[x] = 0;
-    }
-    if (text->visible) os_text_show(text);
+    if (move) cursor(text, true);
 }
 
 void os_text_hide(struct os_text *text) {
     text->visible = false;
 }
 
-/* Compare old and incoming cells before rotating the scroll ring: both
- * frames are already in RAM. No scanout reads, full-screen erase or second
- * pixel buffer. A wide head paints both halves; an outgoing tail that becomes
- * a normal cell still has to be replaced. The caller clears the new last row. */
+/* Old and incoming rows are still in RAM before rotating the ring. */
 static void scroll_up(const struct os_text *text) {
-    for (unsigned y = 1; y < text->rows; ++y) {
-        const uint16_t *old = text->lines[slot(text, y - 1)].cells;
-        const uint16_t *next = text->lines[slot(text, y)].cells;
-        for (unsigned x = 0; x < text->cols; ++x) {
-            if (old[x] == next[x] || next[x] == WIDE_TAIL) continue;
-            draw(text, x, y - 1, next[x] == WRAP_PAD ? ' ' : next[x]);
-        }
-    }
+    for (unsigned y = 1; y < text->rows; ++y)
+        paint_row(text, y - 1, text->lines[slot(text, y - 1)].cells,
+                  text->lines[slot(text, y)].cells);
 }
 
 static void next_line(struct os_text *text, bool wrapped) {
