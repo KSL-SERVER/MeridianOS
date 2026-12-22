@@ -54,6 +54,15 @@ struct os_boot_info {
     uint64_t descriptor_count;
 };
 
+// Derived at validation, not a change to the firmware handoff record.
+// The two page-aligned, half-open intervals are ordered; the remainder
+// of the resident image is read-only. Stack guards are still excluded.
+struct os_boot_sections_v1 {
+    uint64_t code_start, code_end;
+    uint64_t data_start, data_end;
+};
+const struct os_boot_sections_v1 *os_boot_get_sections_v1(const struct os_boot_info *info);
+
 // NULL on success. Validate before using even the serial or scanout fields.
 const char *os_boot_validate_v1(const struct os_boot_info *info);
 _Noreturn void os_kernel_main(const struct os_boot_info *info);

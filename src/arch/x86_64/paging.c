@@ -9,6 +9,10 @@
 #define WRITABLE UINT64_C(2)
 #define UNCACHED UINT64_C(0x18) // PCD | PWT: PAT entry 3, checked before use
 #define ADDRESS  UINT64_C(0x000ffffffffff000)
+#define NO_EXEC  (UINT64_C(1) << 63)
+#define WP       (UINT64_C(1) << 16)
+#define EFER     UINT32_C(0xc0000080)
+#define NXE      (1u << 11)
 #define PGE      (UINT64_C(1) << 7)
 #define LA57     (UINT64_C(1) << 12)
 #define PCIDE    (UINT64_C(1) << 17)
@@ -76,8 +80,8 @@ void os_kvmem_unmap_page_v1(uintptr_t address) {
     if (!os_kvmem_frame_free_v1(physical)) os_panic("invalid kernel virtual page owner");
 }
 
-// No implicit mapping of holes or other MMIO. The only potentially
-// unaligned interval is a scanout aperture, rounded out to whole pages.
+// Leaf writes are opt-in. Non-leaf entries allow writes; each leaf
+// independently limits access. Round scanout and EFI tail out to pages.
 static bool identity_map(uint64_t *root, uint64_t start, uint64_t end, uint64_t flags) {
     if (start < OS_PAGE_SIZE || start >= end || end > (UINT64_C(1) << 47))
         return false;
@@ -101,7 +105,33 @@ static bool identity_map(uint64_t *root, uint64_t start, uint64_t end, uint64_t 
         uint64_t *leaf = &table[(pa >> 12) & 511];
         if (*leaf) // A RAM/device conflict must not silently change cache type.
             return false;
-        *leaf = pa | PRESENT | WRITABLE | flags;
+        *leaf = pa | PRESENT | flags;
+    }
+    return true;
+}
+
+static bool map_image(uint64_t *root, const struct os_boot_info *boot, uint64_t nx) {
+    const struct os_boot_sections_v1 *s = os_boot_get_sections_v1(boot);
+    if (!s || boot->stack_base % OS_PAGE_SIZE || !boot->stack_size ||
+        boot->stack_size % OS_PAGE_SIZE || boot->stack_base < s->data_start + OS_PAGE_SIZE ||
+        boot->stack_base >= s->data_end || s->data_end - boot->stack_base < OS_PAGE_SIZE ||
+        boot->stack_size > s->data_end - boot->stack_base - OS_PAGE_SIZE)
+        return false;
+    boot_guard_low = boot->stack_base - OS_PAGE_SIZE;
+    boot_guard_high = boot->stack_base + boot->stack_size;
+    const struct { uint64_t start, end, flags; } ranges[] = {
+        {boot->image_base, s->code_start, nx},
+        {s->code_start, s->code_end, 0},
+        {s->code_end, s->data_start, nx},
+        {s->data_start, boot_guard_low, WRITABLE | nx},
+        {boot->stack_base, boot_guard_high, WRITABLE | nx},
+        {boot_guard_high + OS_PAGE_SIZE, s->data_end, WRITABLE | nx},
+        {s->data_end, boot->image_base + boot->image_size, nx}
+    };
+    for (size_t i = 0; i < sizeof ranges / sizeof *ranges; ++i) {
+        if (ranges[i].start == ranges[i].end) continue;
+        if (!identity_map(root, ranges[i].start, ranges[i].end, ranges[i].flags))
+            return false;
     }
     return true;
 }
@@ -118,19 +148,37 @@ static uint64_t read_msr(uint32_t id) {
     return low | ((uint64_t)high << 32);
 }
 
+// The legacy loader sets only LME. Do not emit reserved NX bits on
+// processors without execute-disable support, even in the new page tables.
+static uint64_t enable_nx(void) {
+    uint32_t leaf = 0x80000000u, features;
+    __asm__ volatile("cpuid" : "+a"(leaf) :: "rbx", "rcx", "rdx");
+    if (leaf < 0x80000001u) return 0;
+    leaf = 0x80000001u;
+    __asm__ volatile("cpuid" : "+a"(leaf), "=d"(features) :: "rbx", "rcx");
+    if (!(features & (1u << 20))) return 0;
+    const uint64_t efer = read_msr(EFER);
+    if (!(efer & NXE))
+        __asm__ volatile("wrmsr" :: "c"(EFER), "a"((uint32_t)efer | NXE),
+                         "d"((uint32_t)(efer >> 32)) : "memory");
+    return (read_msr(EFER) & NXE) ? NO_EXEC : 0;
+}
+
 #if OS_SHELL_TOOLS
 static bool map_runtime(uint64_t *root, uint64_t start, uint64_t end,
                         bool code, bool uncached) {
-    const uint64_t nx = (read_msr(0xc0000080) & (1u << 11)) ? UINT64_C(1) << 63 : 0;
-    return identity_map(root, start, end, (code ? 0 : nx) | (uncached ? UNCACHED : 0));
+    // EFI descriptors need not split firmware code and mutable data by
+    // page. Preserve ResetSystem compatibility outside the kernel PE.
+    const uint64_t flags = WRITABLE | (code ? 0 : (vm_flags & NO_EXEC));
+    return identity_map(root, start, end, flags | (uncached ? UNCACHED : 0));
 }
 #endif
 
 bool os_x86_map_mmio_page_v1(uint32_t physical) {
     if (physical < 0x100000 || physical % OS_PAGE_SIZE) return false;
     uint64_t *root = (uint64_t *)(uintptr_t)os_page_root();
-    const uint64_t nx = (read_msr(0xc0000080) & (1u << 11)) ? UINT64_C(1) << 63 : 0;
-    if (!identity_map(root, physical, (uint64_t)physical + OS_PAGE_SIZE, UNCACHED | nx))
+    const uint64_t flags = WRITABLE | UNCACHED | (vm_flags & NO_EXEC);
+    if (!identity_map(root, physical, (uint64_t)physical + OS_PAGE_SIZE, flags))
         return false;
     __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)physical) : "memory");
     return true;
@@ -151,32 +199,16 @@ bool os_paging_init(const struct os_boot_info *boot) {
     if ((pat & 255) != 6 || ((pat >> 24) & 255) != 0) // RAM WB, scanout UC
         return false;
 
-    // Use NX on data and devices when firmware already enabled EFER.NXE.
-    // The unsplit PE image still needs execution and write access in phase 1.
-    const uint64_t data = (read_msr(0xc0000080) & (1u << 11)) ? UINT64_C(1) << 63 : 0;
+    const uint64_t nx = enable_nx();
     const struct os_framebuffer *fb = &boot->framebuffer;
-    // The trusted handoff validates the stack and both in-image pads.
-    const uint64_t end_image = boot->image_base + boot->image_size;
-    if (boot->stack_base % OS_PAGE_SIZE || boot->stack_size % OS_PAGE_SIZE ||
-        boot->stack_base < boot->image_base + OS_PAGE_SIZE ||
-        boot->stack_base >= end_image || end_image - boot->stack_base < OS_PAGE_SIZE ||
-        boot->stack_size > end_image - boot->stack_base - OS_PAGE_SIZE)
-        return false;
-    boot_guard_low = boot->stack_base - OS_PAGE_SIZE;
-    boot_guard_high = boot->stack_base + boot->stack_size;
     uint64_t *root = new_table();
-    if (!root || !prepare_window(root, data) ||
-        (boot->image_base < boot_guard_low &&
-         !identity_map(root, boot->image_base, boot_guard_low, 0)) ||
-        !identity_map(root, boot->stack_base, boot_guard_high, data) ||
-        (boot_guard_high + OS_PAGE_SIZE < end_image &&
-         !identity_map(root, boot_guard_high + OS_PAGE_SIZE, end_image, 0)) ||
-        !identity_map(root, fb->base, fb->base + fb->size, data | UNCACHED))
+    if (!root || !prepare_window(root, nx) || !map_image(root, boot, nx) ||
+        !identity_map(root, fb->base, fb->base + fb->size, WRITABLE | nx | UNCACHED))
         return false;
 
     uint64_t start = 0, end;
     while (os_next_ram_range(&start, &end)) {
-        if (!identity_map(root, start, end, data))
+        if (!identity_map(root, start, end, WRITABLE | nx))
             return false;
         start = end;
     }
@@ -191,8 +223,16 @@ bool os_paging_init(const struct os_boot_info *boot) {
     __asm__ volatile("mov %0, %%cr3" :: "r"((uintptr_t)root) : "memory");
     if (cr4 & PGE)
         __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
-    if (os_page_root() != (uintptr_t)root)
+    // Enforce leaf write restrictions for supervisor accesses too. Only
+    // change WP after the firmware's translations have been discarded.
+    uint64_t cr0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0 | WP) : "memory");
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    if (os_page_root() != (uintptr_t)root || !(cr0 & WP))
         return false;
+    os_log(nx ? "MM: kernel PE split WP=1 NX=1\n" :
+                "MM: kernel PE split WP=1 NX=0 (degraded: no hardware DEP)\n");
     os_memory_identity_ready_v1();
     return os_kvmem_init_v1(VM_BASE, OS_PAGE_SIZE, STACK_PAGES, VM_PAGES);
 }

@@ -22,6 +22,9 @@ bool os_e820_map(struct os_boot_info *boot, const struct bios_e820_entry *raw,
                  uint32_t count);
 // Check the final decoder snapshot, not arbitrary memory from a boot record.
 bool os_boot_map_valid_v1(const struct os_boot_info *boot);
+// header must point to the trusted, readable first page of our image.
+bool os_boot_pe_sections_v1(const uint8_t *header, const struct os_boot_info *info,
+                            struct os_boot_sections_v1 *out);
 _Noreturn void os_boot_enter(const struct os_boot_info *info);
 
 #endif
