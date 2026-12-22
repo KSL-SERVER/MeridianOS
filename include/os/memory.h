@@ -9,6 +9,7 @@ struct os_boot_info;
 
 #define OS_PAGE_SIZE 4096u
 #define OS_ALLOC_MAX 4064u
+#define OS_MEMORY_PHYSICAL_LIMIT_V1 (UINT64_C(16) << 30)
 
 /* Early single-CPU interface. Not callable from interrupt handlers.
  * Initialize once, after boot handoff, before enabling interrupts. */
@@ -19,6 +20,8 @@ bool os_memory_test(void);
 
 uint64_t os_pages_total(void);
 uint64_t os_pages_free(void);
+/* Admitted RAM pages at or above 4 GiB (includes allocated pages). */
+uint64_t os_memory_high_pages_v1(void);
 uint64_t os_page_alloc(void); /* Identity-mapped physical address, or 0. */
 bool os_page_free(uint64_t address);
 
@@ -26,9 +29,11 @@ bool os_page_free(uint64_t address);
 void *os_alloc(size_t size);
 bool os_free(void *ptr);
 
-/* HAL only: the page table allocator pins frames for the kernel's lifetime.
+/* HAL only: the page table allocator pins low frames for the kernel's lifetime.
+ * Notify the physical allocator only after the full RAM identity map is active.
  * To walk managed RAM, start at zero and continue from each exclusive end. */
 uint64_t os_page_table_alloc(void);
+void os_memory_identity_ready_v1(void);
 bool os_next_ram_range(uint64_t *start, uint64_t *end);
 
 #endif

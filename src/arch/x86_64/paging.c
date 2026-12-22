@@ -117,5 +117,8 @@ bool os_paging_init(const struct os_boot_info *boot) {
     __asm__ volatile("mov %0, %%cr3" :: "r"((uintptr_t)root) : "memory");
     if (cr4 & PGE)
         __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
-    return os_page_root() == (uintptr_t)root;
+    if (os_page_root() != (uintptr_t)root)
+        return false;
+    os_memory_identity_ready_v1();
+    return true;
 }

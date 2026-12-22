@@ -55,6 +55,12 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     if (!os_memory_test()) os_panic("memory self-test failed");
     os_log("MM: self-test passed\n");
     print_memory();
+    const uint64_t high_pages = os_memory_high_pages_v1();
+    if (high_pages) {
+        os_log("MM: high pages self-test passed; pages=");
+        os_log_uint(high_pages);
+        os_log("\n");
+    }
     os_interrupts_init();
     const size_t count = os_pci_walk(0, 0);
     os_log("PCI functions="); os_log_uint(count); os_log("\n");

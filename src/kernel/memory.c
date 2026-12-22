@@ -1,15 +1,30 @@
 #include <os/boot.h>
 #include <os/memory.h>
 
-/* Bounded bootstrap arena: one byte per frame in the first 4 GiB.
- * Exclude the low 1 MiB, even if firmware reports it as conventional. */
-#define FRAME_COUNT ((UINT64_C(1) << 32) / OS_PAGE_SIZE)
+/* Bootstrap page tables must be reachable through both loader mappings.
+ * The temporary identity map ends at 4 GiB on Legacy BIOS. The kernel's
+ * replacement map also covers admitted high RAM. Two frame states share
+ * each byte to keep the early allocator metadata at 2 MiB. */
+#define BOOT_TABLE_LIMIT ((UINT64_C(1) << 32) / OS_PAGE_SIZE)
+#define FRAME_COUNT (OS_MEMORY_PHYSICAL_LIMIT_V1 / OS_PAGE_SIZE)
 #define FIRST_FRAME (0x100000u / OS_PAGE_SIZE)
 
 enum frame_use { RESERVED, FREE, PAGE, TABLE, HEAP };
-static uint8_t frames[FRAME_COUNT];
-static size_t cursor, limit;
-static uint64_t total, available;
+_Static_assert(HEAP < 16, "frame state must fit in a nibble");
+static uint8_t frames[FRAME_COUNT / 2];
+static size_t low_cursor, high_cursor, limit;
+static bool high_memory_online;
+
+static enum frame_use state(size_t i) {
+    return (enum frame_use)((frames[i / 2] >> (4 * (i & 1))) & 15u);
+}
+
+static void set_state(size_t i, enum frame_use use) {
+    unsigned shift = 4 * (i & 1);
+    uint8_t *byte = &frames[i / 2];
+    *byte = (uint8_t)((*byte & ~(15u << shift)) | ((unsigned)use << shift));
+}
+static uint64_t total, available, high_total;
 
 static void set_range(uint64_t base, uint64_t length, enum frame_use use) {
     uint64_t first = base / OS_PAGE_SIZE;
@@ -20,7 +35,7 @@ static void set_range(uint64_t base, uint64_t length, enum frame_use use) {
         last = FRAME_COUNT - 1;
 
     for (uint64_t i = first; i <= last; ++i)
-        frames[i] = (uint8_t)use;
+        set_state(i, use);
     if (use == FREE && first <= last && last + 1 > limit)
         limit = last + 1;
 }
@@ -53,21 +68,27 @@ bool os_memory_init(const struct os_boot_info *boot) {
     /* Includes the handoff stack, descriptor copy and allocator metadata. */
     set_range(boot->image_base, boot->image_size, RESERVED);
     set_range(boot->framebuffer.base, boot->framebuffer.size, RESERVED);
-    for (size_t i = FIRST_FRAME; i < limit; ++i)
-        total += frames[i] == FREE;
+    for (size_t i = FIRST_FRAME; i < limit; ++i) {
+        if (state(i) != FREE)
+            continue;
+        ++total;
+        if (i >= BOOT_TABLE_LIMIT)
+            ++high_total;
+    }
     available = total;
-    cursor = FIRST_FRAME;
+    low_cursor = FIRST_FRAME;
+    high_cursor = BOOT_TABLE_LIMIT;
     return total != 0;
 }
 
 bool os_next_ram_range(uint64_t *start, uint64_t *end) {
     size_t i = *start / OS_PAGE_SIZE;
-    while (i < limit && frames[i] == RESERVED)
+    while (i < limit && state(i) == RESERVED)
         ++i;
     if (i >= limit)
         return false;
     *start = i * OS_PAGE_SIZE;
-    while (i < limit && frames[i] != RESERVED)
+    while (i < limit && state(i) != RESERVED)
         ++i;
     *end = i * OS_PAGE_SIZE;
     return true;
@@ -75,27 +96,42 @@ bool os_next_ram_range(uint64_t *start, uint64_t *end) {
 
 uint64_t os_pages_total(void) { return total; }
 uint64_t os_pages_free(void) { return available; }
+uint64_t os_memory_high_pages_v1(void) { return high_total; }
+
+static uint64_t take_from(enum frame_use use, size_t *next, size_t end) {
+    while (*next < end && state(*next) != FREE)
+        ++*next;
+    if (*next >= end)
+        return 0;
+    const size_t frame = (*next)++;
+    set_state(frame, use);
+    --available;
+    return (uint64_t)frame * OS_PAGE_SIZE;
+}
 
 static uint64_t take(enum frame_use use) {
     if (!available)
         return 0;
-    while (frames[cursor] != FREE)
-        ++cursor;
-    frames[cursor] = (uint8_t)use;
-    --available;
-    return cursor++ * OS_PAGE_SIZE;
+    const size_t low_end = limit < BOOT_TABLE_LIMIT ? limit : BOOT_TABLE_LIMIT;
+    uint64_t address = take_from(use, &low_cursor, low_end);
+    if (!address && high_memory_online && use != TABLE)
+        address = take_from(use, &high_cursor, limit);
+    return address;
 }
 
 static bool release(uint64_t address, enum frame_use use) {
-    size_t i = address / OS_PAGE_SIZE;
-    if (address % OS_PAGE_SIZE || i >= limit || frames[i] != use)
+    const size_t i = address / OS_PAGE_SIZE;
+    if (address % OS_PAGE_SIZE || i >= limit || state(i) != use)
         return false;
-    frames[i] = FREE;
-    if (i < cursor)
-        cursor = i;
+    set_state(i, FREE);
+    size_t *next = i < BOOT_TABLE_LIMIT ? &low_cursor : &high_cursor;
+    if (i < *next)
+        *next = i;
     ++available;
     return true;
 }
+
+void os_memory_identity_ready_v1(void) { high_memory_online = true; }
 
 uint64_t os_page_alloc(void) { return take(PAGE); }
 uint64_t os_page_table_alloc(void) { return take(TABLE); }
@@ -195,6 +231,16 @@ bool os_memory_test(void) {
     if (*x != 0x1357 || *y != 0x2468 || !os_page_free(a) || os_page_free(a) ||
         !os_page_free(b) || available != before)
         return false;
+
+    if (high_memory_online && high_total) {
+        const uint64_t high = take_from(PAGE, &high_cursor, limit);
+        if (!high)
+            return false;
+        volatile uint64_t *word = (volatile uint64_t *)(uintptr_t)high;
+        *word = UINT64_C(0x61fa);
+        if (*word != UINT64_C(0x61fa) || !os_page_free(high) || available != before)
+            return false;
+    }
 
     void *p = os_alloc(1), *q = os_alloc(48), *r = os_alloc(32);
     if (!p || !q || !r || p == q || ((uintptr_t)p & 15) || os_alloc(OS_ALLOC_MAX + 1) ||
