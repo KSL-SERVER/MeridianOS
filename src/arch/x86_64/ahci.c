@@ -319,8 +319,7 @@ static void probe_port(const struct os_pci_function *f, uint32_t abar,
 
 static void controller(const struct os_pci_function *f, void *unused) {
     (void)unused;
-    if (f->class_code != 1 || f->subclass != 6 || f->prog_if != 1 ||
-        (os_pci_read32(f, 0x0c) & 0x007f0000u)) return;
+    if (os_pci_read32(f, 0x0c) & 0x007f0000u) return;
     const uint32_t abar = os_pci_read32(f, 0x24);
     /* AHCI BAR5: 32-bit, non-prefetchable, >=1 KiB aligned. Firmware
      * assigns the aperture; never relocate or probe by writing the BAR. */
@@ -363,7 +362,11 @@ unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit) {
     static bool probed;
     if (!probed) {
         probed = true;
-        os_pci_walk(controller, NULL);
+        const struct os_pci_match_v1 ahci = {
+            .fields = OS_PCI_MATCH_CLASS | OS_PCI_MATCH_SUBCLASS | OS_PCI_MATCH_PROG_IF,
+            .value = {.class_code = 1, .subclass = 6, .prog_if = 1}
+        };
+        os_pci_probe_v1(&ahci, controller, NULL);
     }
     if (out)
         for (unsigned i = 0; i < found && i < OS_INSTALL_DISK_LIMIT && i < limit; ++i)

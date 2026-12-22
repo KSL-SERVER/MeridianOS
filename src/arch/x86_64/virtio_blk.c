@@ -177,8 +177,7 @@ static bool fail(const char *why) {
 
 static void identify(const struct os_pci_function *f, void *unused) {
     (void)unused;
-    if (f->vendor_id != 0x1af4 || f->class_code != 1 ||
-        (f->device_id != 0x1001 && f->device_id != 0x1042)) return;
+    if (f->device_id != 0x1001 && f->device_id != 0x1042) return;
     if (found < OS_INSTALL_DISK_LIMIT) {
         drives[found].pci = *f;
         drives[found].type = f->device_id == 0x1001 ?
@@ -406,7 +405,11 @@ bool os_disk_init_v1(void) {
     static bool probed;
     if (probed) return found != 0;
     probed = true;
-    os_pci_walk(identify, NULL);
+    const struct os_pci_match_v1 virtio = {
+        .fields = OS_PCI_MATCH_VENDOR | OS_PCI_MATCH_CLASS,
+        .value = {.vendor_id = 0x1af4, .class_code = 1}
+    };
+    os_pci_probe_v1(&virtio, identify, NULL);
 #if OS_AHCI
     /* Append deterministic port order after Virtio to preserve existing vdN
      * ordinals. Disable all writes on inventory overflow, never truncate the
