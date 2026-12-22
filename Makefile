@@ -96,7 +96,7 @@ RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C p
     -C opt-level=2 -C no-vectorize-loops -C no-vectorize-slp
 RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
-OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj
+OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.rs.obj
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif
@@ -104,6 +104,7 @@ ifeq ($(SHELL_FAT32),1)
 OBJECTS += $(BUILD)/obj/src/kernel/fat32.rs.obj
 endif
 HOST_RAMFS := $(BUILD)/host/ramfs.o
+HOST_CLOCK := $(BUILD)/host/clock.o
 HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
@@ -190,6 +191,10 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/k
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
+
+$(HOST_CLOCK): src/kernel/clock.rs include/os/clock.h rust-toolchain.toml Makefile
+	@mkdir -p $(@D)
+	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
 $(HOST_TTY): $(RUST_TTY) include/os/tty_input.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
@@ -349,9 +354,9 @@ $(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/shell_glob.c src/kernel/shell_file_commands.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
+$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/shell_glob.c src/kernel/shell_file_commands.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c src/arch/x86_64/clock.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) Makefile
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -I$(BUILD)/generated -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) -o $@
+	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -I$(BUILD)/generated -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) -o $@
 
 ifeq ($(SHELL_TOOLS)$(SHELL_RAMFS)$(SHELL_LOCALE)$(INSTALLER),1111)
 HOST_SHELL_TEST := $(BUILD)/test-shell

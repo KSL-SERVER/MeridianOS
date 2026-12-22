@@ -2,6 +2,7 @@
 #include <os/interrupts.h>
 #include <os/log.h>
 #include <os/tty_input.h>
+#include "clock.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -66,7 +67,6 @@ void os_interrupts_prepare(void) {
 enum {
     PIC_MASTER = 0x20, PIC_SLAVE = 0xa0, PIC_EOI = 0x20,
     IRQ_BASE = 32, IRQ_TIMER = IRQ_BASE, IRQ_KEYBOARD = IRQ_BASE + 1,
-    PIT_CHANNEL0 = 0x40, PIT_COMMAND = 0x43,
     KBD_DATA = 0x60, KBD_CONTROL = 0x64
 };
 
@@ -88,13 +88,6 @@ static uint64_t ticks;
 
 uint64_t os_ticks(void) {
     return __atomic_load_n(&ticks, __ATOMIC_RELAXED);
-}
-
-static void pit_init(void) {
-    const uint16_t divisor = (1193182 + OS_TICKS_PER_SECOND / 2) / OS_TICKS_PER_SECOND;
-    os_out8(PIT_COMMAND, 0x34); /* channel 0, low/high, rate generator */
-    os_out8(PIT_CHANNEL0, (uint8_t)divisor);
-    os_out8(PIT_CHANNEL0, (uint8_t)(divisor >> 8));
 }
 
 /* The 8042 is optional. Never hang the serial console if it is absent. */
@@ -256,7 +249,9 @@ void os_interrupt_dispatch(const struct interrupt_frame *frame) {
         exception(frame);
 
     if (v == IRQ_TIMER) {
-        __atomic_fetch_add(&ticks, 1, __ATOMIC_RELAXED);
+        /* IRQ0 on this CPU is the sole writer. Do not roll time backwards. */
+        uint64_t now = os_ticks();
+        if (now != UINT64_MAX) __atomic_store_n(&ticks, now + 1, __ATOMIC_RELAXED);
     } else if (v == IRQ_KEYBOARD) {
         uint8_t status = os_in8(KBD_CONTROL);
         if (status & 1) {
@@ -285,8 +280,8 @@ void os_interrupts_disable(void) {
 void os_interrupts_init(void) {
     os_interrupts_disable();
     pic_init();
-    pit_init();
     bool keyboard = keyboard_init();
+    os_x86_clock_init_v1();
     os_out8(PIC_MASTER + 1, keyboard ? 0xfc : 0xfe);
     os_log(keyboard ? "PS/2 keyboard ready\n" : "PS/2 unavailable; use serial\n");
     __asm__ volatile("sti" ::: "memory");
