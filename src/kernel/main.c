@@ -62,8 +62,10 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
         os_log("\n");
     }
     os_interrupts_init();
-    const size_t count = os_pci_walk(0, 0);
-    os_log("PCI functions="); os_log_uint(count); os_log("\n");
+    const struct os_pci_inventory_v1 *pci = os_pci_inventory_init_v1();
+    os_log("PCI functions="); os_log_uint(pci->count); os_log("\n");
+    if (!pci->cached)
+        os_log("PCI: inventory limit exceeded; using full hardware scans\n");
     os_scheduler_init();
     // The test device is optional. Boot never writes to disk.
     const bool storage = os_disk_init_v1();

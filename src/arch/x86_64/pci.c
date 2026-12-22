@@ -28,7 +28,7 @@ void os_pci_set_command(const struct os_pci_function *f, uint16_t command) {
     os_out32(0xcf8, previous);
 }
 
-size_t os_pci_walk(os_pci_visit visit, void *context) {
+static size_t scan(os_pci_visit visit, void *context) {
     size_t count = 0;
     const uint32_t previous = os_in32(0xcf8);
     for (unsigned bus = 0; bus < 256; ++bus) {
@@ -52,4 +52,78 @@ size_t os_pci_walk(os_pci_visit visit, void *context) {
     }
     os_out32(0xcf8, previous);
     return count;
+}
+
+static struct os_pci_function functions[OS_PCI_SNAPSHOT_LIMIT_V1];
+static struct os_pci_inventory_v1 inventory;
+static bool initialized;
+
+static void remember(const struct os_pci_function *f, void *context) {
+    size_t *next = context;
+    if (*next < OS_PCI_SNAPSHOT_LIMIT_V1)
+        functions[(*next)++] = *f;
+}
+
+const struct os_pci_inventory_v1 *os_pci_inventory_init_v1(void) {
+    if (!initialized) {
+        size_t saved = 0;
+        inventory.count = scan(remember, &saved);
+        inventory.cached = saved == inventory.count;
+        initialized = true; // A complete, empty inventory is valid too.
+    }
+    return &inventory;
+}
+
+size_t os_pci_walk(os_pci_visit visit, void *context) {
+    if (!inventory.cached)
+        return scan(visit, context);
+    if (visit) {
+        for (size_t i = 0; i < inventory.count; ++i)
+            visit(&functions[i], context);
+    }
+    return inventory.count;
+}
+
+struct probe {
+    const struct os_pci_match_v1 *match;
+    os_pci_visit visit;
+    void *context;
+    size_t found;
+};
+
+static void candidate(const struct os_pci_function *f, void *context) {
+    struct probe *probe = context;
+    const struct os_pci_function *v = &probe->match->value;
+    const uint32_t fields = probe->match->fields;
+    if (((fields & OS_PCI_MATCH_BDF) &&
+         (f->bus != v->bus || f->device != v->device || f->function != v->function)) ||
+        ((fields & OS_PCI_MATCH_VENDOR) && f->vendor_id != v->vendor_id) ||
+        ((fields & OS_PCI_MATCH_DEVICE) && f->device_id != v->device_id) ||
+        ((fields & OS_PCI_MATCH_CLASS) && f->class_code != v->class_code) ||
+        ((fields & OS_PCI_MATCH_SUBCLASS) && f->subclass != v->subclass) ||
+        ((fields & OS_PCI_MATCH_PROG_IF) && f->prog_if != v->prog_if))
+        return;
+
+    // A BDF from the boot inventory is not authority to program a device.
+    // Streaming scans have just read these registers directly.
+    if (inventory.cached) {
+        const uint32_t id = (uint32_t)f->device_id << 16 | f->vendor_id;
+        const uint32_t cls = (uint32_t)f->class_code << 16 |
+                             (uint32_t)f->subclass << 8 | f->prog_if;
+        if (os_pci_read32(f, 0) != id || os_pci_read32(f, 8) >> 8 != cls)
+            return;
+    }
+    ++probe->found;
+    if (probe->visit)
+        probe->visit(f, probe->context);
+}
+
+size_t os_pci_probe_v1(const struct os_pci_match_v1 *match, os_pci_visit visit, void *context) {
+    const uint32_t known = OS_PCI_MATCH_BDF | OS_PCI_MATCH_VENDOR | OS_PCI_MATCH_DEVICE |
+                           OS_PCI_MATCH_CLASS | OS_PCI_MATCH_SUBCLASS | OS_PCI_MATCH_PROG_IF;
+    if (!match || !match->fields || (match->fields & ~known))
+        return 0;
+    struct probe probe = {match, visit, context, 0};
+    os_pci_walk(candidate, &probe);
+    return probe.found;
 }
