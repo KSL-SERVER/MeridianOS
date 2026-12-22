@@ -1,7 +1,9 @@
     .text
-    # A voluntary switch at an ordinary MS x64 call boundary. The kernel
-    # uses no FP/SIMD or red zone. IRQs never switch threads or inspect the
-    # run queue, so they may interrupt this sequence on either valid stack.
+    # Ordinary MS x64 call boundary: RSP=8 mod 16 after RET address
+    # and eight saved GPRs. Pad by 8 for the aligned 512-byte FP image.
+    # No global scratch buffer: the frame belongs to this kernel stack.
+    .set fx_space, 512 + 8
+    .set frame_size, fx_space + 8 * 8 + 8
     .globl os_arch_context_switch
 os_arch_context_switch:
     pushq %rbx
@@ -12,8 +14,15 @@ os_arch_context_switch:
     pushq %r13
     pushq %r14
     pushq %r15
+    subq $fx_space, %rsp
+    fxsave64 (%rsp)
     movq %rsp, (%rcx)
     movq %rdx, %rsp
+    # Some CPUs restore x87 last-op pointers only on pending exceptions;
+    # clear them first rather than expose the previous thread's pointers.
+    fninit
+    fxrstor64 (%rsp)
+    addq $fx_space, %rsp
     popq %r15
     popq %r14
     popq %r13
@@ -30,12 +39,19 @@ os_arch_context_init:
     andq $-16, %rcx
     leaq .Lstart(%rip), %rax
     movq %rax, -8(%rcx)
-    leaq -72(%rcx), %rax
-    movl $8, %edx
-.Lclear:
-    movq $0, -8(%rax,%rdx,8)
-    decl %edx
-    jne .Lclear
+    leaq -frame_size(%rcx), %r8
+    pushq %rsi
+    pushq %rdi
+    movq %r8, %rdi
+    leaq os_x86_clean_fx_v1(%rip), %rsi
+    movl $64, %ecx
+    rep movsq
+    xorl %eax, %eax
+    movl $9, %ecx   # alignment pad + eight GPRs, excluding RET
+    rep stosq
+    popq %rdi
+    popq %rsi
+    movq %r8, %rax
     retq
 
 .Lstart:

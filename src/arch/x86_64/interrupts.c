@@ -33,11 +33,13 @@ static struct task_state tss;
 static _Alignas(16) uint8_t fault_stack[16384];
 static _Alignas(16) struct gate idt[256];
 
+extern void os_x86_fp_init_v1(void);
 extern void os_load_gdt(const struct table_ptr *table);
 extern const uint8_t os_interrupt_vectors[256][16];
 
 void os_interrupts_prepare(void) {
     __asm__ volatile("cli" ::: "memory");
+    os_x86_fp_init_v1();
     /* IST1 lets #DF report a fault even if the normal stack failed. */
     tss.ist[0] = (uintptr_t)(fault_stack + sizeof fault_stack);
     tss.io_map = sizeof tss; /* no I/O bitmap */

@@ -37,7 +37,7 @@ os_interrupt_vectors:
 
 .Ldispatch:
     # Interrupted code may be in the middle of any instruction sequence.
-    # The kernel is compiled without SIMD, x87 or a red zone.
+    # Save even volatile FP state: interruption is not an ABI call boundary.
     cld
     pushq %rax
     pushq %rcx
@@ -53,8 +53,16 @@ os_interrupt_vectors:
     movq %rsp, %rbx
     leaq 64(%rsp), %rcx
     andq $-16, %rsp
-    subq $32, %rsp
+    # Shadow space is separate from the interrupted owner's aligned
+    # image. Nested exceptions and switches from a timer frame each get
+    # their own save area; the handler starts with a clean environment.
+    subq $(32 + 512), %rsp
+    fxsave64 32(%rsp)
+    fninit
+    fxrstor64 os_x86_clean_fx_v1(%rip)
     callq os_interrupt_dispatch
+    fninit
+    fxrstor64 32(%rsp)
     movq %rbx, %rsp
 
     popq %rbx
