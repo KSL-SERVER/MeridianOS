@@ -448,19 +448,19 @@ impl State {
         self.detach(slot)?;
         self.free_chain(chain)
     }
-    fn remove(&mut self, cwd: u32, args: &[u8]) -> Result<()> {
-        let options = remove_args::parse(args).ok_or(Input)?;
+    fn remove(&mut self, cwd: u32, options: remove_args::Remove<'_>) -> Result<bool> {
         let place = match self.place(cwd, options.path, false) {
-            Err(NoEntry) if options.force => return Ok(()),
+            Err(NoEntry) if options.force => return Ok(false),
             result => result?,
         };
         let name = place.name.ok_or(Input)?;
         if self.busy(place.parent, &name) { return Err(Busy); }
         let slot = match place.slot {
             Some(slot) => slot,
-            None if options.force => return Ok(()),
+            None if options.force => return Ok(false),
             None => return Err(NoEntry),
         };
+        if slot.entry.is_dir && !options.recursive && !options.directory { return Err(IsDir); }
         // Resolve and validate the *entire* reachable ownership graph, so
         // an outside link into this tree cannot be silently invalidated.
         self.validate(Some(slot), options.recursive)?;
@@ -475,7 +475,8 @@ impl State {
                 self.used -= 1;
             }
         }
-        self.disk()?.flush()
+        self.disk()?.flush()?;
+        Ok(true)
     }
     fn place(&self, cwd: u32, path: &[u8], dir_ok: bool) -> Result<Place> {
         if path.is_empty() { return Err(Input); }
@@ -613,7 +614,7 @@ impl State {
         let (cmd,args)=word(line);
         if cmd == b"rm" {
             self.disk()?;
-            self.remove(cwd, args)?;
+            self.remove(cwd, remove_args::parse(args).ok_or(Input)?)?;
             return Ok(true);
         }
         let (path,tail)=word(args);
@@ -890,6 +891,36 @@ pub unsafe extern "C" fn os_fat32_command_v1(tty:u32,line:*const u8,len:usize,la
             out.error(e);true
         }
     })
+}
+
+/// # Safety
+/// path is a valid ASCII pathname of len bytes. The callback must not
+/// reenter the provider. Returns 0 error, 1 deleted, 2 ignored missing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_fat32_remove_path_v1(
+    tty: u32, path: *const u8, len: usize, recursive: bool, force: bool,
+    directory: bool, lang: u32, emit: Option<Emit>, ctx: *mut c_void,
+) -> u32 {
+    let Some(emit) = emit else { return 0; };
+    if path.is_null() || len == 0 || len >= 128 || tty as usize >= TTYS { return 0; }
+    let path = unsafe { core::slice::from_raw_parts(path, len) };
+    if !path.iter().all(|&b| (b'!'..=b'~').contains(&b)) { return 0; }
+    let out = Output {lang,emit,ctx};
+    let mut result = 0;
+    if !access(|s| {
+        let work = (|| -> Result<bool> {
+            s.disk()?;
+            let cwd = s.sessions.get(tty as usize).ok_or(Input)?.cwd.cluster();
+            s.remove(cwd, remove_args::Remove { path, recursive, force, directory })
+        })();
+        match work {
+            Ok(true) => result = 1,
+            Ok(false) => result = 2,
+            Err(e) => { s.on_error(e); out.error(e); }
+        }
+        true
+    }) { return 0; }
+    result
 }
 
 /// # Safety

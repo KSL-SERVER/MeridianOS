@@ -253,20 +253,22 @@ impl Fs {
         self.get_mut(dest)?.rename(parent, name);
         Ok(())
     }
-    fn remove(&mut self, cwd: usize, args: &[u8]) -> Result<()> {
-        let options = remove_args::parse(args).ok_or(Invalid)?;
+    fn remove(&mut self, cwd: usize, options: remove_args::Remove<'_>) -> Result<bool> {
         let place = match self.locate(cwd, options.path, false) {
-            Err(Missing) if options.force => return Ok(()),
+            Err(Missing) if options.force => return Ok(false),
             result => result?,
         };
         self.writable(place.parent, place.name)?;
         let index = match place.id {
             Some(ROOT) => return Err(Invalid),
             Some(id) => id,
-            None if options.force => return Ok(()),
+            None if options.force => return Ok(false),
             None => return Err(Missing),
         };
 
+        if self.get(index)?.kind == DIR && !options.recursive && !options.directory {
+            return Err(IsDir);
+        }
         // Iterative transitive closure: nodes need not be in creation or
         // parent order after mv. No recursion or unbounded kernel stack use.
         let mut selected = [false; SLOTS + 1];
@@ -294,7 +296,7 @@ impl Fs {
         for (n, remove) in self.nodes.iter_mut().zip(selected).skip(1) {
             if remove { *n = Node::EMPTY; }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn edit(&mut self, tty: usize, line: &[u8], out: &Output) -> Result<()> {
@@ -344,7 +346,7 @@ impl Fs {
         let cwd = session.cwd;
         let (cmd, args) = word(line);
         if cmd == b"rm" {
-            self.remove(cwd, args)?;
+            self.remove(cwd, remove_args::parse(args).ok_or(Invalid)?)?;
             return Ok(true);
         }
         let (path, tail) = word(args);
@@ -495,6 +497,34 @@ pub unsafe extern "C" fn os_ramfs_command_v1(
         Ok(handled) => handled,
         Err(msg) => { out.message(msg); true }
     })
+}
+
+/// # Safety
+/// path is a valid ASCII pathname of len bytes; emit is synchronous and
+/// must not reenter the filesystem. Returns 0 on error, 1 on deletion,
+/// 2 when a missing target was ignored by -f.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_remove_path_v1(
+    tty: u32, path: *const u8, len: usize, recursive: bool, force: bool,
+    directory: bool, lang: u32, emit: Option<Emit>, ctx: *mut c_void,
+) -> u32 {
+    let Some(emit) = emit else { return 0; };
+    if path.is_null() || len == 0 || len >= 128 { return 0; }
+    let path = unsafe { core::slice::from_raw_parts(path, len) };
+    if !path.iter().all(|&b| (b'!'..=b'~').contains(&b)) { return 0; }
+    let out = Output { lang, emit, ctx };
+    let mut result = 0;
+    if !access(tty, |fs, i| {
+        let Some(session) = fs.sessions.get(i) else { return false; };
+        let cwd = session.cwd;
+        match fs.remove(cwd, remove_args::Remove { path, recursive, force, directory }) {
+            Ok(true) => result = 1,
+            Ok(false) => result = 2,
+            Err(e) => out.message(e),
+        }
+        true
+    }) { return 0; }
+    result
 }
 
 /// # Safety

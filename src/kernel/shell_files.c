@@ -12,9 +12,11 @@ static const struct {
                     void (*)(void *, const char *, size_t), void *);
     os_read_dir_v1 *read_dir;
     os_write_cwd_v1 *write_cwd;
+    unsigned (*remove_path)(unsigned, const char *, size_t, bool, bool, bool, unsigned,
+                            void (*)(void *, const char *, size_t), void *);
 } host_files = {false, os_ramfs_open_v1, os_ramfs_editing_v1,
                 os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1,
-                os_ramfs_write_cwd_v1};
+                os_ramfs_write_cwd_v1, os_ramfs_remove_path_v1};
 #define files (&host_files)
 #else
 #include <os/module_services.h>
@@ -86,6 +88,17 @@ bool os_shell_files_write_cwd_v1(unsigned tty, void (*emit)(void *, const char *
     if (files->abi.size < sizeof(struct os_files_module_v1)) return false;
 #endif
     return files->write_cwd && files->write_cwd(tty, emit, ctx);
+}
+
+unsigned os_shell_files_remove_path_v1(unsigned tty, const char *path, size_t len,
+                                       bool recursive, bool force, bool directory, unsigned lang,
+                                       void (*emit)(void *, const char *, size_t), void *ctx) {
+    if (!os_shell_files_ready_v1() || !path || !len || !emit) return 0;
+#ifndef OS_SHELL_HOST_TEST
+    if (files->abi.size < sizeof(struct os_files_module_v1)) return 0;
+#endif
+    return files->remove_path ? files->remove_path(tty, path, len, recursive, force,
+                                                   directory, lang, emit, ctx) : 0;
 }
 
 bool os_shell_files_read_dir_v1(unsigned tty, const char *path, size_t len,

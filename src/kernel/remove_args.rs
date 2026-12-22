@@ -1,14 +1,14 @@
-// The Shell confirms protected paths and expands wildcards before sending
-// one exact operand per call. Providers never interpret wildcard characters.
-// In particular, the caller may use "--" for a name starting with '-'.
+// Internal provider parser. The Shell expands globs, handles GNU options
+// and passes one literal operand at a time. This also serves direct callers.
 pub(super) struct Remove<'a> {
     pub(super) path: &'a [u8],
     pub(super) recursive: bool,
     pub(super) force: bool,
+    pub(super) directory: bool,
 }
 
 pub(super) fn parse(mut args: &[u8]) -> Option<Remove<'_>> {
-    let (mut recursive, mut force) = (false, false);
+    let (mut recursive, mut force, mut directory) = (false, false, false);
     let (path, trailing) = loop {
         let (token, rest) = super::word(args);
         match token {
@@ -18,6 +18,7 @@ pub(super) fn parse(mut args: &[u8]) -> Option<Remove<'_>> {
                     match c {
                         b'r' | b'R' => recursive = true,
                         b'f' => force = true,
+                        b'd' => directory = true,
                         _ => return None,
                     }
                 }
@@ -26,9 +27,8 @@ pub(super) fn parse(mut args: &[u8]) -> Option<Remove<'_>> {
             _ => break (token, rest),
         }
     };
-    // Reject structural names even with -f and even if an earlier path
-    // component is missing. Never delete the resolved parent of "foo/..".
+    // Dot and dot-dot must never be removed, even with -f.
     let last = path.rsplit(|&c| c == b'/').find(|s| !s.is_empty())?;
     if !trailing.is_empty() || matches!(last, b"." | b"..") { return None; }
-    Some(Remove { path, recursive, force })
+    Some(Remove { path, recursive, force, directory })
 }

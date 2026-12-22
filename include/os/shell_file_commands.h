@@ -4,10 +4,11 @@
 
 struct os_shell;
 
+/* Per-TTY GNU-style removal transaction. No persistent allocation. */
 struct os_shell_remove_v1 {
-    unsigned phase, selected;
-    bool recursive, force;
-    bool runaway, typed_y, persistent;
+    unsigned phase, next, interactive;
+    bool recursive, force, directory, verbose, preserve_root;
+    bool one_file_system, failed, runaway, typed_y, persistent;
     struct os_glob_v1 targets;
 };
 
