@@ -63,7 +63,10 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 | S2-INST-2 Live 介质 | QEMU 双固件通过 | 光盘 ISO 与独立 raw USB 各自从固件启动到 TTY；不宣称真机 |
 | S2-INST-3 CLI 安装 | QEMU 双固件通过 | ISO/USB 安装后均断开介质，从虚拟盘独立启动 |
 | S3-MEM / S3-USER / S3-IPC | 均待完成 | 内存保护、用户进程与进程通信 |
-| S3-VFS / S3-MOD | 均待完成 | 多文件系统与运行时模块恢复 |
+| S3-SCHED / S3-TIME / S3-RUNTIME / S3-INIT（3A） | 均待完成 | 抢占式调度、时间与安全随机数、原生运行库、服务管理 |
+| S3-VFS / S3-MOD | 均待完成 | 多文件系统与运行时模块恢复；S3-MOD 独立轨 |
+| S3-CPU / S3-SEC / S3-NET（3B） | 均待完成 | CPU 可选功能降级、现代安全与完整网络 |
+| S3-INPUT / S3-POWER / S3-OBS / S3-AUDIO（3B） | 均待完成 | USB/HID、ACPI、电源、故障诊断与基本音频，缺少可选设备可启动 |
 | S3-GFX / S3-GUI | 均待完成 | 图形基础与真实双窗口桌面分别验收 |
 | S3-INST 与平台集成 | 待完成 | 复用安装核心、HAL、真机 GUI 启动 |
 
