@@ -59,6 +59,11 @@ struct os_installer_module_v1 {
                           void (*)(void *, unsigned), void *);
     enum os_install_result_v1 (*run_confirmed)(const struct os_install_disk_v1 *, bool,
                                                unsigned, void (*)(void *, unsigned), void *);
+    /* Optional v1 extension; the prefix still serves older install clients. */
+    enum os_install_result_v1 (*upgrade_probe)(const struct os_install_disk_v1 *,
+                                               struct os_upgrade_plan_v1 *);
+    enum os_install_result_v1 (*upgrade_run)(const struct os_upgrade_plan_v1 *,
+                                             void (*)(void *, unsigned), void *);
 };
 
 int os_builtin_modules_boot_v1(const struct os_framebuffer *fb, bool storage_ready);

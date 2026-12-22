@@ -243,7 +243,7 @@ static void help_group(struct os_shell *s, enum help_group group, const char *ti
     for (size_t i = 0; i < sizeof topics / sizeof topics[0]; ++i) {
         if (topics[i].group != group) continue;
         put(s, " "); put(s, topics[i].name);
-        if (group == H_LANGUAGE || group == H_INSTALL) {
+        if ((group == H_LANGUAGE || group == H_INSTALL) && topics[i].syntax.en[0]) {
             put(s, " "); put(s, topics[i].syntax.en);
         }
     }
@@ -327,7 +327,8 @@ static void install_msg(struct os_shell *s, const char *key) {
 #ifndef OS_SHELL_HOST_TEST
 static void install_progress(void *context, unsigned percent) {
     struct os_shell *s = context;
-    install_msg(s, "Install progress: "); decimal(s, percent); put(s, "%\n");
+    install_msg(s, s->upgrading ? "Upgrade progress: " : "Install progress: ");
+    decimal(s, percent); put(s, "%\n");
 }
 #endif
 
@@ -350,15 +351,38 @@ static bool installer_test(struct os_shell *s, bool execute, bool uefi) {
 #endif
 }
 
+#ifndef OS_SHELL_HOST_TEST
+/* Never send an unterminated or device-controlled escape string to TTY.
+ * The installer validates the full numeric version and ordering. */
+static bool upgrade_label(const char *label, size_t limit) {
+    if (label[0] != 'v') return false;
+    for (size_t i = 1; i < limit; ++i) {
+        if (!label[i]) return i > 1;
+        if (label[i] != '.' && (label[i] < '0' || label[i] > '9')) return false;
+    }
+    return false;
+}
+
+static uint32_t installer_size(const struct os_shell *s) {
+    return s->upgrading ? sizeof(struct os_installer_module_v1) :
+                          offsetof(struct os_installer_module_v1, upgrade_probe);
+}
+#endif
+
 static enum os_install_result_v1 installer_confirmed(struct os_shell *s) {
 #ifndef OS_SHELL_HOST_TEST
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_INSTALLER, OS_MODULE_ABI_V1,
-                             sizeof(struct os_installer_module_v1), &ref) != OS_MODULE_OK)
+                             installer_size(s), &ref) != OS_MODULE_OK)
         return OS_INSTALL_FAILED;
     const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
     enum os_install_result_v1 result = OS_INSTALL_FAILED;
-    if (api->run_confirmed)
+    /* Never fall through to a destructive installation if the upgrade
+     * implementation is missing. Run must revalidate the exact snapshot. */
+    if (s->upgrading) {
+        if (api->upgrade_run)
+            result = api->upgrade_run(&s->upgrades[s->install_index], install_progress, s);
+    } else if (api->run_confirmed)
         result = api->run_confirmed(&s->install_disks[s->install_index], s->install_uefi,
                                     s->install_target_language, install_progress, s);
     (void)os_module_release_v1(ref.token);
@@ -369,21 +393,39 @@ static enum os_install_result_v1 installer_confirmed(struct os_shell *s) {
 #endif
 }
 
-static uint32_t installer_disks(struct os_install_disk_v1 *disks, bool *live) {
+static uint32_t installer_disks(struct os_shell *s, bool *live) {
     if (live) *live = false;
 #ifndef OS_SHELL_HOST_TEST
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_INSTALLER, OS_MODULE_ABI_V1,
-                             sizeof(struct os_installer_module_v1), &ref) != OS_MODULE_OK)
+                             installer_size(s), &ref) != OS_MODULE_OK)
         return 0;
     const struct os_installer_module_v1 *api = (const struct os_installer_module_v1 *)ref.iface;
-    const bool ready = api->list && api->run_confirmed;
+    const bool ready = api->list && (s->upgrading ? api->upgrade_probe && api->upgrade_run :
+                                     api->run_confirmed != NULL);
     if (live) *live = ready;
-    const uint32_t found = ready ? api->list(disks, OS_INSTALL_DISK_LIMIT) : 0;
+    const uint32_t found = ready ? api->list(s->install_disks, OS_INSTALL_DISK_LIMIT) : 0;
+    if (s->upgrading && found <= OS_INSTALL_DISK_LIMIT) {
+        for (unsigned i = 0; i < found; ++i) {
+            const struct os_install_disk_v1 *disk = &s->install_disks[i];
+            s->upgrade_status[i] = OS_INSTALL_PROTECTED;
+            if (disk->state == OS_INSTALL_DISK_PROTECTED && disk->ordinal == i + 1) {
+                struct os_upgrade_plan_v1 *plan = &s->upgrades[i];
+                *plan = (struct os_upgrade_plan_v1){0};
+                enum os_install_result_v1 status = api->upgrade_probe(disk, plan);
+                if ((status == OS_INSTALL_OK || status == OS_INSTALL_NOT_NEWER) &&
+                    (plan->disk.ordinal != disk->ordinal || plan->disk.identity != disk->identity ||
+                     !upgrade_label(plan->current, sizeof plan->current) ||
+                     !upgrade_label(plan->target, sizeof plan->target)))
+                    status = OS_INSTALL_UNKNOWN_VERSION;
+                s->upgrade_status[i] = status;
+            }
+        }
+    }
     (void)os_module_release_v1(ref.token);
     return found;
 #else
-    (void)disks;
+    (void)s;
     return 0;
 #endif
 }
@@ -444,6 +486,13 @@ void os_shell_disk_row_v1(struct os_shell *s, const struct os_install_disk_v1 *d
     case OS_INSTALL_DISK_READONLY: state = "Read-only"; break;
     case OS_INSTALL_DISK_ERROR: state = "I/O unavailable"; break;
     }
+#if OS_SHELL_INSTALLER
+    /* Upgrade has its own eligibility. A protected system disk may be
+     * upgraded, while a blank install candidate may not. */
+    if (wizard && s->upgrading &&
+        (disk->state == OS_INSTALL_DISK_PROTECTED || disk->state == OS_INSTALL_DISK_CANDIDATE))
+        state = 0;
+#endif
     if (state) { put(s, " - "); translate(s, state); }
     put(s, "\n");
 }
@@ -452,11 +501,45 @@ void os_shell_disk_row_v1(struct os_shell *s, const struct os_install_disk_v1 *d
 #if OS_SHELL_INSTALLER
 static bool installer_cancel(struct os_shell *s) {
     s->install_mode = 0;
-    install_msg(s, "Installation cancelled.\n");
+    install_msg(s, s->upgrading ? "Upgrade cancelled.\n" : "Installation cancelled.\n");
     return true;
 }
 
+static void upgrade_error(struct os_shell *s, enum os_install_result_v1 result) {
+    switch (result) {
+    case OS_INSTALL_CHANGED:
+        install_msg(s, "Target disk changed. Select the disk again.\n");
+        break;
+    case OS_INSTALL_IO_ERROR:
+        install_msg(s, "Disk I/O error. Check the disk and its connection.\n");
+        break;
+    case OS_INSTALL_NOT_NEWER:
+        install_msg(s, "The live version is not newer.\n");
+        break;
+    case OS_INSTALL_UNKNOWN_VERSION:
+        install_msg(s, "Cannot verify the installed or live version.\n");
+        break;
+    case OS_INSTALL_COMMIT_UNCERTAIN:
+        install_msg(s, "Cannot verify the boot switch. Check the disk before retrying.\n");
+        break;
+    case OS_INSTALL_PROTECTED:
+        install_msg(s, "No supported Meridian OS installation found.\n");
+        break;
+    default:
+        install_msg(s, "System or media verification failed.\n");
+    }
+}
+
 static bool installer_result(struct os_shell *s, enum os_install_result_v1 result) {
+    if (s->upgrading) {
+        if (result == OS_INSTALL_OK)
+            install_msg(s, "Upgrade complete. Remove the live media before booting the target.\n");
+        else {
+            install_msg(s, "Upgrade stopped: ");
+            upgrade_error(s, result);
+        }
+        return true;
+    }
     switch (result) {
     case OS_INSTALL_OK:
         install_msg(s, "Installation complete. Remove the live media before booting the target.\n");
@@ -487,7 +570,8 @@ static const char *const install_languages[] = {
 
 static bool eligible(const struct os_shell *s, unsigned i) {
     return i < s->install_count && s->install_disks[i].ordinal == i + 1 &&
-           s->install_disks[i].state == OS_INSTALL_DISK_CANDIDATE;
+           (s->upgrading ? s->upgrade_status[i] == OS_INSTALL_OK :
+                           s->install_disks[i].state == OS_INSTALL_DISK_CANDIDATE);
 }
 
 /* Both destructive choices require a fresh Down + Enter. Back comes first
@@ -505,9 +589,29 @@ static void marker(struct os_shell *s, unsigned i) {
     put(s, i == s->install_cursor ? "> " : "  ");
 }
 
+static void installer_row(struct os_shell *s, unsigned i) {
+    os_shell_disk_row_v1(s, &s->install_disks[i], true);
+    if (!s->upgrading) return;
+    const enum os_install_result_v1 status = s->upgrade_status[i];
+    const struct os_upgrade_plan_v1 *plan = &s->upgrades[i];
+    if (status == OS_INSTALL_OK || status == OS_INSTALL_NOT_NEWER) {
+        put(s, plan->uefi ? "     UEFI: " : "     Legacy BIOS: ");
+        put(s, plan->current); put(s, " -> "); put(s, plan->target); put(s, "\n");
+    }
+    if (status != OS_INSTALL_OK && (s->install_disks[i].state == OS_INSTALL_DISK_PROTECTED ||
+                                    s->install_disks[i].state == OS_INSTALL_DISK_CANDIDATE)) {
+        put(s, "     ");
+        upgrade_error(s, status);
+    }
+}
+
 static void install_summary(struct os_shell *s) {
     const struct os_install_disk_v1 *disk = &s->install_disks[s->install_index];
-    os_shell_disk_row_v1(s, disk, true);
+    installer_row(s, s->install_index);
+    if (s->upgrading) {
+        install_msg(s, "Only system and boot files change. DATA and language settings are kept.\n\n");
+        return;
+    }
     if (disk->type == OS_INSTALL_DISK_AHCI)
         install_msg(s, "Boot: 62 MiB, DATA: 62 MiB. Remaining space will be unused.\n");
     char name[4];
@@ -522,15 +626,21 @@ static void install_summary(struct os_shell *s) {
 
 static void install_draw(struct os_shell *s) {
     (void)os_tty_clear(&s->device);
-    put(s, "Meridian OS | install ["); decimal(s, s->install_mode - INSTALL_DISK + 1);
-    put(s, "/5]\n\n");
+    if (s->upgrading) {
+        put(s, "Meridian OS | upgrade [");
+        decimal(s, s->install_mode == INSTALL_DISK ? 1 : s->install_mode - INSTALL_REVIEW + 2);
+        put(s, "/3]\n\n");
+    } else {
+        put(s, "Meridian OS | install ["); decimal(s, s->install_mode - INSTALL_DISK + 1);
+        put(s, "/5]\n\n");
+    }
     const unsigned last = last_row(s);
     switch (s->install_mode) {
     case INSTALL_DISK:
-        install_msg(s, "Select a target disk\n\n");
+        install_msg(s, s->upgrading ? "Select an installed system\n\n" : "Select a target disk\n\n");
         for (unsigned i = 0; i < last; ++i) {
             marker(s, i);
-            os_shell_disk_row_v1(s, &s->install_disks[i], true);
+            installer_row(s, i);
         }
         break;
     case INSTALL_MODE:
@@ -549,11 +659,17 @@ static void install_draw(struct os_shell *s) {
         char name[4];
         os_shell_disk_name_v1(&s->install_disks[s->install_index], name);
         const bool review = s->install_mode == INSTALL_REVIEW;
-        install_msg(s, review ? "Confirm disk replacement\n\n" : "Confirm installation\n\n");
+        if (s->upgrading)
+            install_msg(s, review ? "Review system upgrade\n\n" : "Confirm system upgrade\n\n");
+        else
+            install_msg(s, review ? "Confirm disk replacement\n\n" : "Confirm installation\n\n");
         install_summary(s);
         marker(s, 0); install_msg(s, "Back\n");
         marker(s, 1);
-        install_msg(s, review ? "Confirm data loss on " : "Repartition and install on ");
+        if (s->upgrading)
+            install_msg(s, review ? "Confirm upgrade on " : "Upgrade now on ");
+        else
+            install_msg(s, review ? "Confirm data loss on " : "Repartition and install on ");
         put(s, name); put(s, "\n");
         break;
     }
@@ -611,12 +727,14 @@ static void install_event(struct os_shell *s, int event) {
     } else if (event == OS_TTY_MENU_BACK ||
                (event == OS_TTY_MENU_ENTER && i == (s->install_mode >= INSTALL_REVIEW ? 0 : last))) {
         if (s->install_mode == INSTALL_DISK) install_finish(s, false);
+        else if (s->upgrading && s->install_mode == INSTALL_REVIEW) install_step(s, INSTALL_DISK);
         else install_step(s, s->install_mode - 1);
     } else if (event == OS_TTY_MENU_ENTER) {
         switch (s->install_mode) {
         case INSTALL_DISK:
             if (!eligible(s, i)) { install_finish(s, false); return; }
             s->install_index = i;
+            if (s->upgrading) { install_step(s, INSTALL_REVIEW); return; }
             break;
         case INSTALL_MODE: s->install_uefi = i == 1; break;
         case INSTALL_LANGUAGE: s->install_target_language = i + 1; break;
@@ -642,31 +760,43 @@ static bool install_command(struct os_shell *s, const char *line) {
         return installer_result(s, installer_test(s, true, uefi) ? OS_INSTALL_OK : OS_INSTALL_FAILED);
     }
     const char *arg = argument(line, "install");
+    const bool upgrade = !arg;
+    if (upgrade) arg = argument(line, "upgrade");
     if (!arg) return false;
+    s->upgrading = upgrade;
     const unsigned language = language_id();
     s->install_language = os_language_valid_v1(language) ? language : OS_LANG_EN;
     s->install_target_language = s->install_language;
+    if (s->upgrading && *arg) {
+        install_msg(s, "Usage: upgrade\n");
+        return true;
+    }
     if (!*arg) {
         bool live;
-        const uint32_t found = installer_disks(s->install_disks, &live);
+        const uint32_t found = installer_disks(s, &live);
         if (!live) {
-            install_msg(s, "Boot from installation media to start the installer.\n");
+            install_msg(s, s->upgrading ? "Boot from newer Live media to upgrade.\n" :
+                                          "Boot from installation media to start the installer.\n");
             return true;
         }
         if (!found) {
             install_msg(s, "No disk detected. Connect a supported disk and reboot.\n");
             return true;
         }
-        s->install_count = found < OS_INSTALL_DISK_LIMIT ? found : OS_INSTALL_DISK_LIMIT;
+        if (found > OS_INSTALL_DISK_LIMIT) {
+            for (unsigned i = 0; i < OS_INSTALL_DISK_LIMIT; ++i)
+                os_shell_disk_row_v1(s, &s->install_disks[i], true);
+            install_msg(s, "Too many disks. Disconnect extra disks and reboot.\n");
+            return true;
+        }
+        s->install_count = found;
         s->install_index = 0;
         while (s->install_index < s->install_count && !eligible(s, s->install_index))
             ++s->install_index;
-        if (found > OS_INSTALL_DISK_LIMIT || s->install_index == found) {
-            for (unsigned i = 0; i < s->install_count; ++i)
-                os_shell_disk_row_v1(s, &s->install_disks[i], true);
-            install_msg(s, found > OS_INSTALL_DISK_LIMIT ?
-                "Too many disks. Disconnect extra disks and reboot.\n" :
-                "No eligible install target. Attach a writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");
+        if (s->install_index == found) {
+            for (unsigned i = 0; i < s->install_count; ++i) installer_row(s, i);
+            if (!s->upgrading)
+                install_msg(s, "No eligible install target. Attach a writable disk: Virtio 64/128 MiB or SATA 128 MiB to 64 GiB.\n");
         } else if (!os_tty_menu_v1(&s->device, true)) {
             install_msg(s, "TTY busy: settings unchanged.\n");
         } else {
@@ -857,6 +987,9 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
     s->history_head = s->history_count = s->history_depth = 0;
 #endif
     s->install_mode = 0;
+#if OS_SHELL_INSTALLER
+    s->upgrading = false;
+#endif
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     s->remove.phase = 0;
     os_shell_files_open_v1(index);

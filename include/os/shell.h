@@ -40,7 +40,10 @@ struct os_shell {
     unsigned install_count, install_index, install_cursor;
     unsigned install_language; /* Wizard UI: captured once on entry. */
     unsigned install_target_language; /* Saved only on the selected disk. */
-    bool install_uefi;
+    bool install_uefi, upgrading;
+    /* A fresh plan and validation result for each inventory entry. */
+    struct os_upgrade_plan_v1 upgrades[OS_INSTALL_DISK_LIMIT];
+    enum os_install_result_v1 upgrade_status[OS_INSTALL_DISK_LIMIT];
 #endif
 };
 

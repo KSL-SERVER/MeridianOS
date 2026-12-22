@@ -3,7 +3,7 @@
 
 /* Private Shell resource table. Keep the command spelling in one place for
  * both the grouped index and help <command>. No dispatch callbacks here:
- * help must never invoke an operation, even for install, disk or fault. */
+ * help must never invoke an operation, even for install, upgrade, disk or fault. */
 enum help_group { H_OVERVIEW, H_SYSTEM, H_RESOURCES, H_POWER, H_FILES,
                   H_LANGUAGE, H_INSTALL, H_TERMINAL };
 
@@ -172,6 +172,13 @@ static const struct help_topic topics[] = {
         "選取 SATA 或 Virtio 磁碟、啟動模式與語言。\n"
         "兩次確認後重新分割，所有資料將遺失！\n"
         "Up/Down: 選取   Enter: 確認   Esc: 返回   Ctrl+C: 取消")},
+    {"upgrade", H_INSTALL, NO_ARGS,
+     TR("Boot newer Live media, select an installed system and confirm twice.\n"
+        "Only system and boot files change. DATA and language settings are kept.",
+        "从新版 Live 介质启动，选择已安装的系统并确认两次。\n"
+        "只更新系统和启动文件，保留 DATA 分区和语言设置。",
+        "從新版 Live 媒體啟動，選取已安裝的系統並確認兩次。\n"
+        "只更新系統和啟動檔案，保留 DATA 分割區和語言設定。")},
 #endif
     {"tty", H_TERMINAL, NO_ARGS,
      TR("Show terminal number, input mode, echo and interrupt settings.",
