@@ -13,7 +13,9 @@ const DEFER: u32 = 2;
 
 extern "C" {
     fn os_arch_irq_vector_v1(line: u32) -> u32;
-    fn os_arch_irq_set_enabled_v1(line: u32, enabled: bool);
+    fn os_arch_irq_pool_v1(line: u32, base: *mut u32) -> u32;
+    fn os_arch_irq_bind_v1(line: u32, vector: u32) -> bool;
+    fn os_arch_irq_unbind_v1(line: u32, vector: u32) -> bool;
     fn os_arch_irq_lock_v1() -> bool;
     fn os_arch_interrupts_enable_v1();
 }
@@ -45,6 +47,7 @@ const EMPTY: Slot = Slot { owner: ptr::null_mut(), token: 0, handler: None, work
 #[derive(Clone, Copy)]
 struct Line {
     slots: [Slot; OWNERS],
+    vector: u32, // One live vector per line, not one per shared owner.
     flags: u32,
     delivered: u64,
     unclaimed: u64,
@@ -64,7 +67,8 @@ struct Bsp(UnsafeCell<Registry>);
 // No callback or scheduler switch is allowed across a registry borrow.
 unsafe impl Sync for Bsp {}
 static BSP: Bsp = Bsp(UnsafeCell::new(Registry {
-    lines: [Line { slots: [EMPTY; OWNERS], flags: 0, delivered: 0, unclaimed: 0 }; LINES],
+    lines: [Line { slots: [EMPTY; OWNERS], vector: u32::MAX, flags: 0,
+                   delivered: 0, unclaimed: 0 }; LINES],
     issued: 0, pending: 0, running: 0, cursor: 0, dispatching: false,
 }));
 
@@ -84,6 +88,34 @@ fn bit(line: u32, slot: usize) -> u64 {
     1 << (line as usize * OWNERS + slot)
 }
 
+// Pool size and exclusions belong to the HAL. Allocation and reverse
+// lookup use the same bounded list, so no second owner map can go stale.
+unsafe fn candidate(lines: &[Line], line: u32) -> Option<u32> {
+    let mut base = 0;
+    let mut free = os_arch_irq_pool_v1(line, &mut base);
+    if free == 0 { return None; }
+    for row in lines {
+        if let Some(bit) = row.vector.checked_sub(base) {
+            if bit < u32::BITS {
+                free &= !(1 << bit);
+            }
+        }
+    }
+    if free == 0 { return None; }
+    base.checked_add(free.trailing_zeros()).filter(|&v| v != u32::MAX)
+}
+
+#[no_mangle]
+pub extern "C" fn os_irq_resolve_v1(vector: u32) -> u32 {
+    locked(|r, enabled| {
+        if enabled || vector == u32::MAX {
+            return u32::MAX;
+        }
+        r.lines.iter().position(|row| row.vector == vector)
+            .map_or(u32::MAX, |line| line as u32)
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn os_irq_claim_v1(line: u32, flags: u32, owner: *mut c_void,
                                         handler: Option<Handler>, work: Option<Work>) -> u64 {
@@ -91,24 +123,34 @@ pub unsafe extern "C" fn os_irq_claim_v1(line: u32, flags: u32, owner: *mut c_vo
         return 0;
     }
     locked(|r, _| {
-        let row = r.lines.get_mut(line as usize)?;
-        if r.dispatching || os_arch_irq_vector_v1(line) == u32::MAX {
+        let row = r.lines.get(line as usize)?;
+        let fixed = os_arch_irq_vector_v1(line);
+        if r.dispatching || fixed == u32::MAX {
             return None;
         }
-        let first = row.slots.iter().all(|s| s.token == 0);
+        let first = row.vector == u32::MAX;
         if !first && (flags != SHARED || row.flags != SHARED
                       || row.slots.iter().any(|s| s.owner == owner)) {
             return None;
         }
-        let slot = row.slots.iter_mut().find(|s| s.token == 0)?;
         // Never wrap into a stale or zero token, even after slot reuse.
-        r.issued = r.issued.checked_add(1)?;
-        *slot = Slot { owner, token: r.issued, handler, work };
-        row.flags = flags;
+        let token = r.issued.checked_add(1)?;
+        let next = if first { candidate(&r.lines, line) } else { None };
+        let row = r.lines.get_mut(line as usize)?;
+        let slot = row.slots.iter_mut().find(|s| s.token == 0)?;
         if first {
-            os_arch_irq_set_enabled_v1(line, true);
+            // If a remap is declined the HAL preserves the masked fixed
+            // route. IF stays clear until vector and owner are both live.
+            row.vector = match next {
+                Some(v) if os_arch_irq_bind_v1(line, v) => v,
+                _ if os_arch_irq_bind_v1(line, fixed) => fixed,
+                _ => return None,
+            };
         }
-        Some(r.issued)
+        *slot = Slot { owner, token, handler, work };
+        row.flags = flags;
+        r.issued = token;
+        Some(token)
     }).unwrap_or(0)
 }
 
@@ -119,16 +161,21 @@ pub unsafe extern "C" fn os_irq_release_v1(line: u32, owner: *mut c_void, token:
     }
     locked(|r, _| {
         let Some(row) = r.lines.get_mut(line as usize) else { return false };
-        let Some((i, slot)) = row.slots.iter_mut().enumerate()
-            .find(|(_, s)| s.token == token && s.owner == owner) else { return false };
+        let Some(i) = row.slots.iter()
+            .position(|s| s.token == token && s.owner == owner) else { return false };
         if r.dispatching || (r.pending | r.running) & bit(line, i) != 0 {
             return false;
         }
-        *slot = EMPTY;
-        if row.slots.iter().all(|s| s.token == 0) {
-            os_arch_irq_set_enabled_v1(line, false);
+        let last = row.slots.iter().all(|s| s.token == 0 || s.token == token);
+        let Some(slot) = row.slots.get_mut(i) else { return false };
+        if last {
+            if !os_arch_irq_unbind_v1(line, row.vector) {
+                return false;
+            }
+            row.vector = u32::MAX;
             row.flags = 0;
         }
+        *slot = EMPTY;
         true
     })
 }
@@ -140,7 +187,7 @@ pub unsafe extern "C" fn os_irq_query_v1(line: u32, out: *mut Info) -> bool {
     }
     locked(|r, _| {
         let Some(row) = r.lines.get(line as usize) else { return false };
-        let vector = os_arch_irq_vector_v1(line);
+        let vector = if row.vector == u32::MAX { os_arch_irq_vector_v1(line) } else { row.vector };
         if vector == u32::MAX {
             return false;
         }

@@ -253,12 +253,21 @@ void os_interrupt_dispatch(const struct interrupt_frame *frame) {
     uint64_t v = frame->vector;
     bool apic = os_apic_active_v1();
     if (apic && v == APIC_SPURIOUS) return; // no ISR entry, no EOI
-    if (v < ISA_VECTOR || v >= ISA_VECTOR + ISA_LINES)
+    bool isa = v >= ISA_VECTOR && v < ISA_VECTOR + ISA_LINES;
+    if (!isa && !(apic && v >= APIC_POOL && v < APIC_POOL + APIC_COUNT))
         exception(frame);
 
-    uint32_t line = (uint32_t)(v - ISA_VECTOR);
-    if (!(apic ? os_apic_begin_v1(line) : os_pic_begin_v1(line))) return;
-    bool handled = os_irq_dispatch_v1(line);
+    uint32_t line;
+    if (apic) {
+        if (!os_apic_in_service_v1((uint32_t)v)) return;
+        // Never infer a device from the old masked ISA vector. A real
+        // unowned interrupt still needs EOI, but cannot run an owner.
+        line = os_irq_resolve_v1((uint32_t)v);
+    } else {
+        line = (uint32_t)(v - ISA_VECTOR);
+        if (!os_pic_begin_v1(line)) return;
+    }
+    bool handled = line != UINT32_MAX && os_irq_dispatch_v1(line);
     if (apic) os_apic_end_v1();
     else os_pic_end_v1(line);
     /* No controller service is outstanding when the interrupted stack is parked.

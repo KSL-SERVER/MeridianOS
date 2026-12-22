@@ -31,14 +31,18 @@ os_irq_token_v1 os_irq_claim_v1(uint32_t line, uint32_t flags, void *owner,
 /* Boot or thread context. Stop the device's IRQ source first. Keep owner,
  * handlers and code alive until release succeeds. A mismatched or stale
  * token, queued work, or a running callback prevents release. The last
- * successful release masks the line without disabling other sources. */
+ * successful release masks the line and retires its vector. If controller
+ * delivery is still in flight the lease stays valid: allow the interrupt
+ * to drain and retry, without unloading the owner. */
 bool os_irq_release_v1(uint32_t line, void *owner, os_irq_token_v1 token);
 
 struct os_irq_info_v1 {
     uint32_t vector, owners, flags, pending;
     uint64_t delivered, unclaimed; /* saturating totals for the line */
 };
-/* Write an aligned kernel-owned destination on success only. */
+/* Write an aligned kernel-owned destination on success only. With owners,
+ * vector is the live route shared by this line; without owners it describes
+ * the masked fixed route. It is not a token or a stable device identifier. */
 bool os_irq_query_v1(uint32_t line, struct os_irq_info_v1 *out);
 
 /* Cooperative service loop: run at most one pending worker, round-robin. */
@@ -46,11 +50,20 @@ bool os_irq_poll_v1(void);
 
 /* HAL boundary. Dispatch between spurious filtering and EOI, IRQs off.
  * False means no handler recognized the source. Controller hooks do not
- * reenter the registry or enable local interrupts. Unsupported lines map
- * to UINT32_MAX. lock returns the incoming interrupt-enable flag. */
+ * reenter the registry or enable local interrupts. Resolve only live
+ * vectors with IF clear; UINT32_MAX means no current route. */
 bool os_irq_dispatch_v1(uint32_t line);
+uint32_t os_irq_resolve_v1(uint32_t vector);
+
+/* vector returns the line's unique fixed fallback (UINT32_MAX if invalid).
+ * pool returns a candidate bit set relative to *base, disjoint from all
+ * fixed routes. A zero set means fixed only. The registry excludes other
+ * live leases. Bind/unbind with IF clear: false preserves the prior route,
+ * including its mask. lock returns the incoming interrupt-enable flag. */
 uint32_t os_arch_irq_vector_v1(uint32_t line);
-void os_arch_irq_set_enabled_v1(uint32_t line, bool enabled);
+uint32_t os_arch_irq_pool_v1(uint32_t line, uint32_t *base);
+bool os_arch_irq_bind_v1(uint32_t line, uint32_t vector);
+bool os_arch_irq_unbind_v1(uint32_t line, uint32_t vector);
 bool os_arch_irq_lock_v1(void);
 void os_arch_interrupts_enable_v1(void);
 #endif

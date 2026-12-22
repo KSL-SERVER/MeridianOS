@@ -14,9 +14,13 @@ enum {
     ISR = 0x100, IRR = 0x200, LVT_TIMER = 0x320, LINT0 = 0x350,
     LINT1 = 0x360, LVT_ERROR = 0x370, MASK = 1u << 16, ENABLE = 1u << 8,
     IO_ID = 0, IO_VERSION = 1, REDIR = 0x10,
+    DELIVERY_BUSY = 1u << 12, REMOTE_IRR = 1u << 14, STATUS = DELIVERY_BUSY | REMOTE_IRR,
 };
 _Static_assert((unsigned)ISA_LINES == PIC_LINES && (unsigned)ISA_VECTOR == PIC_VECTOR_BASE,
-               "both controllers use the same fixed ISA vectors");
+               "both controllers use the same fallback ISA vectors");
+_Static_assert(APIC_POOL % 32 == 0 && APIC_COUNT < 32 &&
+               APIC_POOL >= ISA_VECTOR + ISA_LINES && APIC_POOL + APIC_COUNT <= 0x80,
+               "one IRR/ISR bank, no reserved or fixed vectors");
 
 static const struct os_pc_madt_v1 *route;
 
@@ -42,14 +46,14 @@ static bool controllers_idle(const struct os_pc_madt_v1 *m) {
         (io_version & 0xff) == 0xff || count < ISA_LINES || count > 120) return false;
     for (unsigned pin = 0; pin < count; ++pin) {
         // No preexisting unmasked routes, remote IRR or pending delivery.
-        if ((io_read(REDIR + 2*pin) & (MASK | 0x5000)) != MASK) return false;
+        if ((io_read(REDIR + 2*pin) & (MASK | STATUS)) != MASK) return false;
     }
     return true;
 }
 
-static uint32_t delivery(const struct os_pc_madt_v1 *m, unsigned line) {
+static uint32_t delivery(const struct os_pc_madt_v1 *m, unsigned line, uint32_t vector) {
     uint32_t bit = 1u << line;
-    return (ISA_VECTOR + line) | ((m->active_low & bit) ? 1u << 13 : 0) |
+    return vector | ((m->active_low & bit) ? 1u << 13 : 0) |
            ((m->level & bit) ? 1u << 15 : 0);
 }
 
@@ -101,7 +105,7 @@ bool os_apic_init_v1(void) {
         unsigned reg = REDIR + 2u * m->pin[line];
         old[line][0] = io_read(reg);
         old[line][1] = io_read(reg + 1);
-        uint32_t high = (uint32_t)m->cpu << 24, low = delivery(m, line) | MASK;
+        uint32_t high = (uint32_t)m->cpu << 24, low = delivery(m, line, ISA_VECTOR + line) | MASK;
         io_write(reg + 1, high);
         io_write(reg, low);
         if (io_read(reg + 1) != high || io_read(reg) != low) {
@@ -120,7 +124,7 @@ bool os_apic_init_v1(void) {
     io_write(timer, ISA_VECTOR | MASK);
     // Drain an in-flight send before deciding whether a late edge arrived.
     unsigned budget = 100000;
-    while ((io_read(timer) & (1u << 12)) && --budget) __asm__ volatile("pause");
+    while ((io_read(timer) & DELIVERY_BUSY) && --budget) __asm__ volatile("pause");
     if (!budget || io_read(timer) != (ISA_VECTOR | MASK))
         os_panic("cannot quiesce APIC timer route");
     if (!ok && !pending(ISA_VECTOR, IRR)) goto restore;
@@ -152,20 +156,95 @@ restore:
 
 bool os_apic_active_v1(void) { return route != NULL; }
 
-void os_arch_irq_set_enabled_v1(uint32_t line, bool enabled) {
-    if (!route) {
-        os_pic_set_enabled_v1(line, enabled);
-        return;
-    }
-    if (line >= ISA_LINES || line == ISA_CASCADE) return;
-    uint32_t reg = REDIR + 2u * route->pin[line];
-    uint32_t value = delivery(route, line) | (enabled ? 0 : MASK);
-    io_write(reg, value);
-    if ((io_read(reg) & ~0x5000u) != value) os_panic("IOAPIC route readback failed");
+uint32_t os_arch_irq_pool_v1(uint32_t line, uint32_t *base) {
+    if (!route || !base || !line || line == ISA_CASCADE || line >= ISA_LINES) return 0;
+    *base = APIC_POOL;
+    unsigned bank = 16 * (APIC_POOL / 32);
+    return ((1u << APIC_COUNT) - 1) & ~(read_reg(IRR + bank) | read_reg(ISR + bank));
 }
 
-bool os_apic_begin_v1(uint32_t line) {
-    return route && line < ISA_LINES && line != ISA_CASCADE && pending(ISA_VECTOR + line, ISR);
+bool os_apic_in_service_v1(uint32_t vector) {
+    return route && vector < APIC_SPURIOUS && pending(vector, ISR);
 }
 
 void os_apic_end_v1(void) { write_reg(EOI, 0); }
+
+static bool valid_vector(uint32_t line, uint32_t vector) {
+    if (os_arch_irq_vector_v1(line) == UINT32_MAX) return false;
+    return vector == ISA_VECTOR + line ||
+           (route && line && vector >= APIC_POOL && vector < APIC_POOL + APIC_COUNT);
+}
+
+static bool idle(uint32_t vector) {
+    return !pending(vector, IRR) && !pending(vector, ISR);
+}
+
+// A failed write is recoverable only if the original route is intact.
+// Never change vector and unmask in the same transaction. The high word
+// (physical destination) remains the one verified at APIC takeover.
+static bool change(uint32_t reg, uint32_t from, uint32_t to) {
+    if (from == to) return true;
+    uint32_t prior = io_read(reg);
+    if ((prior & ~STATUS) != from) os_panic("IOAPIC route changed");
+    // A mask change must not clear an outstanding level acknowledgement.
+    io_write(reg, to | (prior & STATUS));
+    uint32_t got = io_read(reg) & ~STATUS;
+    if (io_read(reg + 1) != (uint32_t)route->cpu << 24 || (got != to && got != from))
+        os_panic("IOAPIC route readback failed");
+    return got == to;
+}
+
+static void restore(uint32_t reg, uint32_t from, uint32_t to) {
+    if (!change(reg, from, to)) os_panic("cannot restore IRQ vector");
+}
+
+bool os_arch_irq_bind_v1(uint32_t line, uint32_t vector) {
+    if (!valid_vector(line, vector)) return false;
+    if (!route) {
+        os_pic_set_enabled_v1(line, true);
+        return true;
+    }
+    uint32_t reg = REDIR + 2u * route->pin[line];
+    uint32_t fixed = delivery(route, line, ISA_VECTOR + line) | MASK;
+    uint32_t live = delivery(route, line, vector);
+    // The boot PIT already has a verified tick in IRR. All other lines
+    // must be quiet at both their fixed route and the proposed vector.
+    if (io_read(reg + 1) != (uint32_t)route->cpu << 24 || io_read(reg) != fixed ||
+        (line && (!idle(ISA_VECTOR + line) || !idle(vector)))) return false;
+    if (!change(reg, fixed, live | MASK)) return false;
+    if (change(reg, live | MASK, live)) return true;
+    restore(reg, live | MASK, fixed);
+    return false;
+}
+
+static bool drained(uint32_t reg, uint32_t vector) {
+    // Only the I/O APIC send can progress here. Remote IRR needs EOI,
+    // and a local interrupt cannot run while the registry holds IF=0.
+    for (unsigned i = 0; i < 128; ++i) {
+        uint32_t status = io_read(reg);
+        if (status & REMOTE_IRR) return false;
+        if (!(status & DELIVERY_BUSY)) return idle(vector);
+        __asm__ volatile("pause");
+    }
+    return false;
+}
+
+bool os_arch_irq_unbind_v1(uint32_t line, uint32_t vector) {
+    if (!valid_vector(line, vector)) return false;
+    if (!route) {
+        os_pic_set_enabled_v1(line, false);
+        return true;
+    }
+    uint32_t reg = REDIR + 2u * route->pin[line];
+    uint32_t fixed = delivery(route, line, ISA_VECTOR + line) | MASK;
+    uint32_t live = delivery(route, line, vector);
+    if (io_read(reg + 1) != (uint32_t)route->cpu << 24 || (io_read(reg) & ~STATUS) != live ||
+        !change(reg, live, live | MASK)) return false;
+    if (drained(reg, vector) && change(reg, live | MASK, fixed)) {
+        if (idle(vector)) return true;
+        restore(reg, fixed, live | MASK);
+    }
+    // Keep both token and reverse mapping alive until a later retry.
+    restore(reg, live | MASK, live);
+    return false;
+}
