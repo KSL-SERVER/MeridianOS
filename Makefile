@@ -99,6 +99,7 @@ OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
 OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/sched_policy.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/sync.rs.obj
+OBJECTS += $(BUILD)/obj/src/kernel/timer.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/irq.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/kvmem.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj

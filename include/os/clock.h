@@ -13,6 +13,13 @@ uint64_t os_clock_monotonic_ns_v1(void);
 uint64_t os_clock_resolution_ns_v1(void); /* ceiling of the counter period */
 uint64_t os_clock_realtime_ns_v1(void);   /* nominal Unix epoch, not trusted */
 
+/* Form a finite absolute monotonic deadline, or OS_CLOCK_UNAVAILABLE on
+ * failure/overflow. Convert ns to the first counter tick at or after
+ * the deadline for park/sync. Never emit their UINT64_MAX (infinite wait)
+ * sentinel. On failure leave the aligned kernel destination unchanged. */
+uint64_t os_clock_deadline_after_ns_v1(uint64_t delay_ns);
+bool os_clock_deadline_tick_v1(uint64_t deadline_ns, uint64_t *out);
+
 /* Trusted kernel callers only: set the running wall clock, not the RTC.
  * Timezone, leap seconds, permissions and synchronization belong to services.
  * A failed sample/update never replaces a valid anchor. */

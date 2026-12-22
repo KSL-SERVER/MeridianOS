@@ -10,6 +10,7 @@
 #include <os/pci.h>
 #include <os/scheduler.h>
 #include <os/shell.h>
+#include <os/timer.h>
 #include <os/virtio_blk.h>
 #include "slab.h"
 
@@ -29,6 +30,7 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
 
     for (;;) {
         bool worked = os_irq_poll_v1();
+        if (os_timer_poll_v1()) worked = true;
         if (terminal->poll()) worked = true;
         const unsigned active = terminal->active();
         for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {

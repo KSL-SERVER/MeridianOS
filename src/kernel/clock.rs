@@ -48,6 +48,33 @@ pub extern "C" fn os_clock_monotonic_ns_v1() -> u64 {
 }
 
 #[no_mangle]
+pub extern "C" fn os_clock_deadline_after_ns_v1(delay: u64) -> u64 {
+    // Saturate to the unavailable sentinel, never to an earlier valid ns.
+    os_clock_monotonic_ns_v1().saturating_add(delay)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_deadline_tick_v1(ns: u64, out: *mut u64) -> bool {
+    let Some((hz, divider)) = rate() else { return false };
+    if ns == INVALID || divider == 0 || out.is_null() || !out.is_aligned() {
+        return false;
+    }
+    // ceil(ns * hz / (SECOND * divider)), without a wide runtime divide
+    // or rounding each tick. Group full seconds by divider first. Rounding
+    // fractional cycles up before division by an integer preserves ceil.
+    // The residual is <= divider * hz, which fits for two 32-bit factors.
+    let seconds = ns / SECOND;
+    let Some(base) = (seconds / divider).checked_mul(hz) else { return false };
+    let residual = (seconds % divider) * hz + ((ns % SECOND) * hz).div_ceil(SECOND);
+    let Some(tick) = base.checked_add(residual.div_ceil(divider)) else { return false };
+    if tick == INVALID {
+        return false;
+    }
+    out.write(tick);
+    true
+}
+
+#[no_mangle]
 pub extern "C" fn os_clock_set_wall_v1(epoch_ns: u64) -> bool {
     let mono = os_clock_monotonic_ns_v1();
     if epoch_ns > i64::MAX as u64 || mono > i64::MAX as u64 {

@@ -49,6 +49,10 @@ os_thread_id os_thread_current_v1(void) {
     return current && os_arch_interrupts_enabled() ? current->id : 0;
 }
 
+bool os_scheduler_service_context_v1(void) {
+    return os_thread_current_v1() && current == threads[CONSOLE] && !current->slice.depth;
+}
+
 static void require_thread(void) {
     if (!os_thread_current_v1())
         os_panic("scheduler requires an interruptible thread");

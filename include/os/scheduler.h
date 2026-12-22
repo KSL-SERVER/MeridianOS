@@ -40,7 +40,8 @@ enum { OS_STACK_MIN_PAGES_V1 = 4, OS_STACK_MAX_PAGES_V1 = 16 };
 os_thread_id os_thread_create_sized_v1(const char *name, os_thread_entry entry,
                                        void *argument, uint32_t stack_pages);
 /* Opt in only for CPU work using thread-private data, atomics or the
- * scheduler/synchronization APIs. Do not enter non-reentrant services
+ * scheduler/synchronization APIs (including timer requests, not callback
+ * dispatch). Do not enter non-reentrant services
  * (allocator, devices, module registry, logs, TTY) from these threads.
  * Existing os_thread_create() tasks and the service loop stay cooperative.
  * Relative weights are 1/2/3 timer ticks per round, not strict priorities. */
@@ -53,6 +54,8 @@ struct os_thread_runtime_v1 {
 };
 bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out);
 os_thread_id os_thread_current_v1(void); /* zero before init or in an interrupt */
+/* Cooperative console thread only, IRQs enabled, no outstanding guard. */
+bool os_scheduler_service_context_v1(void);
 
 /* Nestable, BSP-only; IRQs remain enabled while the caller holds a guard.
  * Suppress dispatch for short, bounded sections only. Unbalanced release,
