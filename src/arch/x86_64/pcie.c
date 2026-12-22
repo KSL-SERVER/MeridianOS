@@ -5,13 +5,14 @@
 #include <os/pci.h>
 #include "acpi_tables.h"
 #include "pcie_registers.h"
+#include "pci_config.h"
 
 /* One 256 MiB segment-zero ECAM window on the QEMU Q35 host. Accept
  * neither a bare MCFG address nor a guessed chipset default. */
 enum { WINDOW = 256u << 20, MCFG_LENGTH = HEADER + 8 + 16 };
 _Static_assert(OS_PAGE_SIZE == 4096, "one ECAM function per device page");
 static uint32_t aperture;
-static bool initialized;
+static bool initialized, window_admitted, direct_msi;
 struct endpoint {
     struct os_pci_function function;
     uint8_t pcie;
@@ -20,10 +21,33 @@ struct endpoint {
 static struct endpoint admitted[OS_PCI_SNAPSHOT_LIMIT_V1];
 static size_t count;
 
+#if OS_EDU_MSI
+/* ACPI 6.5 §5.2.9.3: honor the FADT ban. Do not assume direct MSI in
+ * the presence of a remapper. Neither condition disables read-only ECAM. */
+static bool allows_direct_msi(const struct acpi_root *root, os_acpi_view_v1 view,
+                              const void *map) {
+    uint64_t fadt = 0;
+    for (size_t i = HEADER; i < root->length; i += root->stride) {
+        const uint64_t entry = le(root->entries + i, root->stride);
+        if (!entry || entry > UINT64_MAX - HEADER) return false;
+        const uint8_t *head = view(map, entry, HEADER);
+        if (!head || signature(head, "DMAR") || signature(head, "IVRS") ||
+            signature(head, "VIOT")) return false;
+        if (!signature(head, "FACP")) continue;
+        if (fadt) return false;
+        fadt = entry;
+    }
+    size_t size;
+    const uint8_t *p = table(view, map, fadt, "FACP", 4096, &size);
+    return p && p[8] >= 3 && size >= 116 && !(le(p + 109, 2) & (1u << 3));
+}
+#endif
+
 void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp,
                             os_x86_mmio_range_v1 allowed) {
     if (initialized) return;
     aperture = 0;
+    direct_msi = false;
     struct acpi_root root;
     if (!allowed || !acpi_root_read(&root, view, map, rsdp)) return;
     uint64_t address = 0;
@@ -46,6 +70,9 @@ void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp
     if (base < 0x80000000u || base > 0xe0000000u || base % WINDOW ||
         !allowed(map, base, base + WINDOW)) return;
     aperture = (uint32_t)base; // No firmware pointers survive the handoff.
+#if OS_EDU_MSI
+    direct_msi = allows_direct_msi(&root, view, map);
+#endif
 }
 
 static const struct os_pci_function host = {
@@ -88,6 +115,12 @@ static bool safe_window(const struct os_boot_info *boot) {
     return true;
 }
 
+/* Optional built-in device admission: exclude the entire chipset window,
+ * not only the individual ECAM pages currently mapped. */
+bool os_x86_q35_msi_allowed_v1(uint32_t base, uint32_t size) {
+    return direct_msi && window_admitted && window_enabled() && disjoint(base, size);
+}
+
 static uint32_t page_of(const struct os_pci_function *f) {
     return aperture + ((uint32_t)f->bus << 20) + ((uint32_t)f->device << 15) +
            ((uint32_t)f->function << 12);
@@ -125,6 +158,7 @@ void os_pci_init_extended_v1(const struct os_boot_info *boot) {
     else if (!os_pci_inventory_init_v1()->cached)
         os_log("PCIe: inventory too large; legacy config only\n");
     else {
+        window_admitted = true;
         os_pci_walk(admit, NULL);
         os_log("PCIe: segment=0 ECAM="); os_log_hex(aperture);
         os_log(" admitted="); os_log_uint(count); os_log("\n");

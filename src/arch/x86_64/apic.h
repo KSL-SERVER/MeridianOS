@@ -24,6 +24,7 @@ bool os_x86_legacy_pic_v1(void);
  * Initially masked ISA vectors mirror the PIC; never enable both paths. */
 bool os_apic_init_v1(void);
 bool os_apic_active_v1(void);
+uint32_t os_apic_message_address_v1(void);
 bool os_apic_in_service_v1(uint32_t vector);
 void os_apic_end_v1(void);
 

@@ -42,7 +42,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   启动日志 `DMA v1: vd0 coherent direct queue; no IOMMU isolation` 表示首个 Virtio
   队列已启用，使用一致性内存和直接总线地址，不代表设备被硬件隔离。若出现
   `VIRTIO-BLK: FAIL DMA`，检查 COM1 的绑定、分配或激活错误，不应绕过失败继续写盘。
-- 当前没有用户态、SMP、x2APIC、MSI/MSI-X、USB 输入或 Secure Boot。UEFI 重启和关机可使用固件 ResetSystem；不提供通用 UEFI 运行时服务。
+- 当前没有用户态、SMP、x2APIC、通用 MSI/MSI-X、USB 输入或 Secure Boot。UEFI 重启和关机可使用固件 ResetSystem；不提供通用 UEFI 运行时服务。
   自有页表启用后，`MM: kernel PE split WP=1 NX=1` 表示内核映像按节拆分，代码只读可执行，数据可写不可执行；
   `NX=0 (degraded: no hardware DEP)` 表示仅保留写保护和栈保护页，仍可进入基础 TTY。固件运行时代码不在此保证内，不能当作整机 W^X。实机和 ARM64 尚未验证。
 
@@ -66,6 +66,22 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   只在 LBA 2 写入、读回比对，再恢复并再次比对原内容；不写入启动盘。失败会报告，不宣称完成。
 - 构建生成 `build/virtio-test.img`，QEMU 每次只挂载它的独立临时副本。不要把真实磁盘或宿主块设备传给 QEMU，
   也不要将这里的测试签名当作生产存储安全机制。
+
+### 可选的 QEMU EDU 中断
+
+默认镜像不含 EDU 驱动或命令。只在隔离的 QEMU TCG 单核 Q35 实验机上使用；不要挂载真实设备。
+保留 Shell 工具，构建独立镜像并显式添加 [EDU](https://www.qemu.org/docs/master/specs/edu.html)：
+
+```sh
+make BUILD=build/edu EDU_MSI=1 iso
+qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
+  -device edu,bus=pcie.0,addr=5 -cdrom build/edu/MeridianOS-x86_64.iso -serial stdio
+```
+
+在 Shell 执行 `edu irq`。正常时可见 `MSI vector=65 delivered=1 acknowledged; released`，再次执行时计数增加。
+向量按需选择，未启用 PS/2 时可能为 64。`pci caps` 始终只读。
+PIC 模式、设备不在 00:05.0 或[安全条件](design.md#内存中断与设备)不满足时显示 `unavailable`。
+`retry blocked; vector retained` 表示无法证明通知已排空或配置已恢复；本次启动不再尝试，也不复用该向量。
 
 ## Shell 命令与安装
 

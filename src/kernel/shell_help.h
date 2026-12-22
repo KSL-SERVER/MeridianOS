@@ -75,6 +75,13 @@ static const struct help_topic topics[] = {
         "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。"),
      TR("List PCI functions with device, vendor and class IDs.",
         "列出 PCI 设备的功能、厂商和类别编号。", "列出 PCI 裝置的功能、廠商與類別編號。")},
+#if OS_EDU_MSI && !defined(OS_SHELL_HOST_TEST)
+    {"edu", H_RESOURCES, TR("irq", "irq", "irq"),
+     TR("irq: raise one MSI.", "irq: 触发一次 MSI。", "irq: 觸發一次 MSI。"),
+     TR("Check delivery from QEMU EDU at 00:05.0 and restore its PCI settings.",
+        "测试 00:05.0 上的 QEMU EDU 中断，完成后恢复 PCI 设置。",
+        "測試 00:05.0 上的 QEMU EDU 中斷，完成後復原 PCI 設定。")},
+#endif
     {"ticks", H_RESOURCES, NO_ARGS,
      TR("Show PIT ticks since boot.", "显示开机以来的 PIT 计时次数。", "顯示開機以來的 PIT 計時次數。")},
     {"threads", H_RESOURCES, NO_ARGS,

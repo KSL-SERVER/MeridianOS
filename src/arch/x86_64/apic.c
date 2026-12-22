@@ -156,8 +156,23 @@ restore:
 
 bool os_apic_active_v1(void) { return route != NULL; }
 
+uint32_t os_apic_message_address_v1(void) {
+    // xAPIC physical, no destination shorthand or interrupt remapping.
+    return route ? PC_LAPIC_BASE | ((uint32_t)route->cpu << 12) : 0;
+}
+
+static bool message_line(uint32_t line) {
+#if OS_EDU_MSI
+    return line == OS_IRQ_MESSAGE_V1;
+#else
+    (void)line;
+    return false;
+#endif
+}
+
 uint32_t os_arch_irq_pool_v1(uint32_t line, uint32_t *base) {
-    if (!route || !base || !line || line == ISA_CASCADE || line >= ISA_LINES) return 0;
+    if (!route || !base || !line || line == ISA_CASCADE ||
+        (line >= ISA_LINES && !message_line(line))) return 0;
     *base = APIC_POOL;
     unsigned bank = 16 * (APIC_POOL / 32);
     return ((1u << APIC_COUNT) - 1) & ~(read_reg(IRR + bank) | read_reg(ISR + bank));
@@ -177,6 +192,10 @@ static bool valid_vector(uint32_t line, uint32_t vector) {
 
 static bool idle(uint32_t vector) {
     return !pending(vector, IRR) && !pending(vector, ISR);
+}
+
+static bool message_idle(uint32_t vector) {
+    return route && vector >= APIC_POOL && vector < APIC_POOL + APIC_COUNT && idle(vector);
 }
 
 // A failed write is recoverable only if the original route is intact.
@@ -199,6 +218,7 @@ static void restore(uint32_t reg, uint32_t from, uint32_t to) {
 }
 
 bool os_arch_irq_bind_v1(uint32_t line, uint32_t vector) {
+    if (message_line(line)) return message_idle(vector);
     if (!valid_vector(line, vector)) return false;
     if (!route) {
         os_pic_set_enabled_v1(line, true);
@@ -230,6 +250,9 @@ static bool drained(uint32_t reg, uint32_t vector) {
 }
 
 bool os_arch_irq_unbind_v1(uint32_t line, uint32_t vector) {
+    // The device owner has disabled and drained its source. Never touch
+    // an I/O APIC pin for a message, or retire one still in local IRR/ISR.
+    if (message_line(line)) return message_idle(vector);
     if (!valid_vector(line, vector)) return false;
     if (!route) {
         os_pic_set_enabled_v1(line, false);

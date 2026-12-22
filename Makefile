@@ -14,12 +14,17 @@ SHELL_FAT32 ?= 1
 SHELL_LOCALE ?= 1
 INSTALLER ?= 1
 AHCI ?= 1
-SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_FAT32) $(SHELL_LOCALE) $(INSTALLER) $(AHCI)
-ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),6)
-$(error SHELL_TOOLS, SHELL_RAMFS, SHELL_FAT32, SHELL_LOCALE, INSTALLER and AHCI must each be 0 or 1)
+EDU_MSI ?= 0
+SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_FAT32) $(SHELL_LOCALE) $(INSTALLER) $(AHCI) $(EDU_MSI)
+ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),7)
+$(error SHELL_TOOLS, SHELL_RAMFS, SHELL_FAT32, SHELL_LOCALE, INSTALLER, AHCI and EDU_MSI must each be 0 or 1)
+endif
+ifeq ($(EDU_MSI)$(SHELL_TOOLS),10)
+$(error EDU_MSI=1 requires SHELL_TOOLS=1)
 endif
 SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
-    -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER) -DOS_AHCI=$(AHCI)
+    -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER) \
+    -DOS_AHCI=$(AHCI) -DOS_EDU_MSI=$(EDU_MSI)
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
 # Pass literal input to the recipe as data, never as Make or shell source.
@@ -75,6 +80,9 @@ ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
 ifeq ($(AHCI),0)
 SOURCES := $(filter-out src/arch/x86_64/ahci.c,$(SOURCES))
+endif
+ifneq ($(EDU_MSI),1)
+SOURCES := $(filter-out src/arch/x86_64/edu_msi.c,$(SOURCES))
 endif
 ifeq ($(SHELL_TOOLS),0)
 SOURCES := $(filter-out src/kernel/shell_tools.c src/arch/x86_64/platform.c,$(SOURCES))

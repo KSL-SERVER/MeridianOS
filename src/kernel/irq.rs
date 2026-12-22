@@ -5,6 +5,8 @@
 use core::{cell::UnsafeCell, ffi::c_void, ptr};
 
 const LINES: usize = 16;
+const MESSAGE: u32 = LINES as u32;
+const ROWS: usize = LINES + 1;
 const OWNERS: usize = 4;
 const _: () = assert!(LINES * OWNERS == u64::BITS as usize);
 const SHARED: u32 = 1;
@@ -54,7 +56,7 @@ struct Line {
 }
 
 struct Registry {
-    lines: [Line; LINES],
+    lines: [Line; ROWS],
     issued: u64,
     pending: u64,
     running: u64,
@@ -68,7 +70,7 @@ struct Bsp(UnsafeCell<Registry>);
 unsafe impl Sync for Bsp {}
 static BSP: Bsp = Bsp(UnsafeCell::new(Registry {
     lines: [Line { slots: [EMPTY; OWNERS], vector: u32::MAX, flags: 0,
-                   delivered: 0, unclaimed: 0 }; LINES],
+                   delivered: 0, unclaimed: 0 }; ROWS],
     issued: 0, pending: 0, running: 0, cursor: 0, dispatching: false,
 }));
 
@@ -84,7 +86,8 @@ fn locked<T>(f: impl FnOnce(&mut Registry, bool) -> T) -> T {
 }
 
 fn bit(line: u32, slot: usize) -> u64 {
-    // Both indices came from successful bounded lookups.
+    // The extra exclusive message row has no worker or pending bits.
+    if line == MESSAGE { return 0; }
     1 << (line as usize * OWNERS + slot)
 }
 
@@ -119,13 +122,25 @@ pub extern "C" fn os_irq_resolve_v1(vector: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn os_irq_claim_v1(line: u32, flags: u32, owner: *mut c_void,
                                         handler: Option<Handler>, work: Option<Work>) -> u64 {
+    if line >= MESSAGE { return 0; }
+    claim(line, flags, owner, handler, work)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_irq_claim_message_v1(owner: *mut c_void, handler: Option<Handler>) -> u64 {
+    claim(MESSAGE, 0, owner, handler, None)
+}
+
+unsafe fn claim(line: u32, flags: u32, owner: *mut c_void,
+                handler: Option<Handler>, work: Option<Work>) -> u64 {
     if owner.is_null() || handler.is_none() || flags & !SHARED != 0 {
         return 0;
     }
-    locked(|r, _| {
+    locked(|r, enabled| {
         let row = r.lines.get(line as usize)?;
         let fixed = os_arch_irq_vector_v1(line);
-        if r.dispatching || fixed == u32::MAX {
+        let unavailable = if line == MESSAGE { enabled } else { fixed == u32::MAX };
+        if r.dispatching || unavailable {
             return None;
         }
         let first = row.vector == u32::MAX;
@@ -143,7 +158,7 @@ pub unsafe extern "C" fn os_irq_claim_v1(line: u32, flags: u32, owner: *mut c_vo
             // route. IF stays clear until vector and owner are both live.
             row.vector = match next {
                 Some(v) if os_arch_irq_bind_v1(line, v) => v,
-                _ if os_arch_irq_bind_v1(line, fixed) => fixed,
+                _ if line != MESSAGE && os_arch_irq_bind_v1(line, fixed) => fixed,
                 _ => return None,
             };
         }
@@ -159,7 +174,8 @@ pub unsafe extern "C" fn os_irq_release_v1(line: u32, owner: *mut c_void, token:
     if owner.is_null() || token == 0 {
         return false;
     }
-    locked(|r, _| {
+    locked(|r, enabled| {
+        if line == MESSAGE && enabled { return false; }
         let Some(row) = r.lines.get_mut(line as usize) else { return false };
         let Some(i) = row.slots.iter()
             .position(|s| s.token == token && s.owner == owner) else { return false };
@@ -207,7 +223,12 @@ pub unsafe extern "C" fn os_irq_query_v1(line: u32, out: *mut Info) -> bool {
 pub unsafe extern "C" fn os_irq_dispatch_v1(line: u32) -> bool {
     let Some(slots) = locked(|r, enabled| {
         let row = r.lines.get_mut(line as usize)?;
-        if enabled || r.dispatching || os_arch_irq_vector_v1(line) == u32::MAX {
+        let unbound = if line == MESSAGE {
+            row.vector == u32::MAX
+        } else {
+            os_arch_irq_vector_v1(line) == u32::MAX
+        };
+        if enabled || r.dispatching || unbound {
             return None;
         }
         r.dispatching = true;

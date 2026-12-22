@@ -1,5 +1,7 @@
 #include <os_build_version.h>
 #include <os/clock.h>
+#include <os/edu_msi.h>
+#include <os/module_services.h>
 #include <os/interrupts.h>
 #include <os/locale.h>
 #include <os/memory.h>
@@ -32,6 +34,28 @@ static void print_pci(const struct os_pci_function *f, void *context) {
 }
 
 #ifndef OS_SHELL_HOST_TEST
+#if OS_EDU_MSI
+static void signal_edu(struct os_shell *s) {
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_EDU_MSI, OS_MODULE_ABI_V1,
+                             sizeof(struct os_edu_module_v1), &ref) != OS_MODULE_OK) {
+        put(s, "EDU MSI: unavailable\n");
+        return;
+    }
+    struct os_edu_result_v1 result;
+    unsigned status = ((const struct os_edu_module_v1 *)ref.iface)->signal(&result);
+    (void)os_module_release_v1(ref.token);
+    if (status == OS_EDU_DELIVERED) {
+        put(s, "EDU 00:05.0 MSI vector="); decimal(s, result.vector);
+        put(s, " delivered="); decimal(s, result.delivered);
+        put(s, " acknowledged; released\n");
+    } else {
+        put(s, status == OS_EDU_HELD ? "EDU MSI: retry blocked; vector retained\n" :
+                                      "EDU MSI: unavailable\n");
+    }
+}
+#endif
+
 // The pinned Shell fixture supplies os_pci_walk, not a configuration bus.
 static void print_pci_caps(const struct os_pci_function *f, void *context) {
     struct os_shell *s = context;
@@ -193,6 +217,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         const size_t count = os_pci_walk(print_pci, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
 #ifndef OS_SHELL_HOST_TEST
+#if OS_EDU_MSI
+    } else if (equal(line, "edu irq")) {
+        signal_edu(s);
+#endif
     } else if (equal(line, "pci caps") || equal(line, "pci ext")) {
         const size_t count = os_pci_walk(line[4] == 'e' ? print_pcie_caps : print_pci_caps, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");

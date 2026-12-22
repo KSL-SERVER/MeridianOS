@@ -1,13 +1,5 @@
-#include <os/arch.h>
+#include "pci_config.h"
 #include <os/pci.h>
-
-// Legacy configuration mechanism 1, segment 0 only. The boot CPU is the only
-// caller; interrupt handlers must not access the shared address/data ports.
-static void select_register(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
-    const uint32_t address = 0x80000000u | ((uint32_t)bus << 16) |
-                             ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | (reg & 0xfcu);
-    os_out32(0xcf8, address);
-}
 
 static uint32_t config(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
     select_register(bus, dev, fn, reg);

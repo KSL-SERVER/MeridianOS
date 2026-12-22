@@ -1,5 +1,6 @@
 #include <os/module_services.h>
 #include <os/console.h>
+#include <os/edu_msi.h>
 #include <os/interrupts.h>
 #include <os/log.h>
 #include <os/virtio_blk.h>
@@ -149,11 +150,27 @@ static void installer_fini(void *ctx) {
 }
 #endif
 
+#if OS_EDU_MSI
+static const struct os_edu_module_v1 edu = {
+    ABI(os_edu_module_v1), os_edu_signal_v1
+};
+
+static bool edu_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx; (void)deps; (void)count;
+    return os_edu_init_v1();
+}
+#endif
+
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
     /* The provider publishes a capability over the already-probed device.
      * It owns no DMA buffers; the platform driver handles probe rollback. */
     DESC(OS_MOD_STORAGE, OS_MODULE_PINNED, 0, 0, storage, storage_init, stateless_fini, &boot),
+#if OS_EDU_MSI
+    /* One boot-lifetime MMIO mapping. The owner must survive a late IRQ
+     * even if a device fault prevents proving the message has drained. */
+    DESC(OS_MOD_EDU_MSI, OS_MODULE_PINNED, 0, 0, edu, edu_init, stateless_fini, 0),
+#endif
 #if OS_SHELL_TOOLS
     DESC(OS_MOD_TOOLS, 0, tty_dep, COUNT(tty_dep), tools, 0, 0, 0),
 #endif

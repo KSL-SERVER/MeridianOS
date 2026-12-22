@@ -8,6 +8,8 @@
  * resource ID, not an IDT vector. v1 supports 16 lines with up to 4 owners
  * each; the controller may reserve lines (e.g. the 8259 cascade). */
 enum { OS_IRQ_LINES_V1 = 16, OS_IRQ_OWNERS_V1 = 4 };
+/* Separate from the line namespace. No fixed route or shared owners. */
+enum { OS_IRQ_MESSAGE_V1 = 16 };
 enum { OS_IRQ_SHARED = 1u };
 enum { OS_IRQ_NOT_MINE, OS_IRQ_HANDLED, OS_IRQ_DEFER };
 typedef uint64_t os_irq_token_v1;
@@ -28,6 +30,13 @@ typedef void (*os_irq_work_v1)(void *owner, uint32_t line);
 os_irq_token_v1 os_irq_claim_v1(uint32_t line, uint32_t flags, void *owner,
                                 os_irq_handler_v1 handler, os_irq_work_v1 work);
 
+/* One exclusive, top-half-only message lease. IF must already be clear
+ * for claim, programming, device quiescence checks and final release.
+ * Query OS_IRQ_MESSAGE_V1 for the vector; this reserves the vector only,
+ * never enables a PCI function. The owner must prove its message source
+ * disabled and drained before release. If uncertain, retain the lease. */
+os_irq_token_v1 os_irq_claim_message_v1(void *owner, os_irq_handler_v1 handler);
+
 /* Boot or thread context. Stop the device's IRQ source first. Keep owner,
  * handlers and code alive until release succeeds. A mismatched or stale
  * token, queued work, or a running callback prevents release. The last
@@ -42,7 +51,8 @@ struct os_irq_info_v1 {
 };
 /* Write an aligned kernel-owned destination on success only. With owners,
  * vector is the live route shared by this line; without owners it describes
- * the masked fixed route. It is not a token or a stable device identifier. */
+ * the masked fixed route. Unbound messages have no route and fail query.
+ * It is not a token or a stable device identifier. */
 bool os_irq_query_v1(uint32_t line, struct os_irq_info_v1 *out);
 
 /* Cooperative service loop: run at most one pending worker, round-robin. */
