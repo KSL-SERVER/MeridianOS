@@ -11,6 +11,7 @@
 #include <os/scheduler.h>
 #include <os/shell.h>
 #include <os/virtio_blk.h>
+#include "slab.h"
 
 static void print_memory(void) {
     os_log("MEM total_pages="); os_log_uint(os_pages_total());
@@ -70,6 +71,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
         os_log_uint(high_pages);
         os_log("\n");
     }
+    os_slab_end_boot_v1();
     os_interrupts_init();
     const struct os_pci_inventory_v1 *pci = os_pci_inventory_init_v1();
     os_log("PCI functions="); os_log_uint(pci->count); os_log("\n");

@@ -37,9 +37,21 @@ bool os_page_run_free_v1(uint64_t base, size_t pages);
  * This is an on-demand scan without alignment filtering or allocation. */
 uint64_t os_page_run_largest_v1(uint64_t min, uint64_t max);
 
-/* Small, 16-byte-aligned objects only. Neither allocator clears payloads. */
+/* Single BSP, boot before IRQ startup or interruptible service threads.
+ * 1..OS_ALLOC_MAX bytes, 16-byte aligned, not zeroed. NULL on failure.
+ * Free only a currently live object at its exact base. NULL, interior or
+ * unallocated slots fail; a stale pointer after address reuse is NOT
+ * distinguishable. End all borrows and discard the pointer before reuse. */
 void *os_alloc(size_t size);
 bool os_free(void *ptr);
+
+/* Snapshot for the class serving a given request. Invalid size or context
+ * returns all zeroes. Internal slack = objects * slot_size - requested;
+ * spare slots = pages * slots_per_page - objects. */
+struct os_slab_info_v1 {
+    uint64_t slot_size, slots_per_page, pages, objects, requested;
+};
+struct os_slab_info_v1 os_slab_query_v1(size_t size);
 
 /* HAL only: the page table allocator pins low frames for the kernel's lifetime.
  * Notify the physical allocator only after the full RAM identity map is active.

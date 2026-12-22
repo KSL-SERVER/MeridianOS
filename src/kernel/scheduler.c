@@ -5,6 +5,7 @@
 #include <os/memory.h>
 #include <os/scheduler.h>
 #include "sched_policy.h"
+#include "slab.h"
 
 /* Only the HAL knows the saved register layout and how to wait atomically. */
 extern void *os_arch_context_init(void *stack_end);
@@ -72,13 +73,16 @@ static struct thread *lookup(os_thread_id id) {
 
 static bool prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
                     uint32_t priority, uint32_t stack_pages) {
-    struct thread *t = slot < FIRST_WORKER ? &systems[slot] : os_alloc(sizeof *t);
+    // The scheduler owns the BSP with IRQs masked, including during join.
+    struct thread *t = slot < FIRST_WORKER ? &systems[slot] :
+                       os_slab_alloc_locked_v1(sizeof *t);
     if (!t) return false;
     struct os_kvmem_v1 stack = {0};
     if (slot != CONSOLE) {
         stack = os_kstack_alloc_locked_v1(stack_pages);
         if (!stack.base) {
-            if (slot >= FIRST_WORKER && !os_free(t)) os_panic("invalid thread allocation");
+            if (slot >= FIRST_WORKER && !os_slab_free_locked_v1(t))
+                os_panic("invalid thread allocation");
             return false;
         }
     }
@@ -302,7 +306,7 @@ static bool join_locked(os_thread_id id) {
     /* No thread can still be running on this stack. Invalidate the ID and
      * release the slot for subsequent creation, never from exit itself. */
     threads[target->slot] = NULL;
-    if (!os_kstack_free_locked_v1(target->stack) || !os_free(target))
+    if (!os_kstack_free_locked_v1(target->stack) || !os_slab_free_locked_v1(target))
         os_panic("invalid thread resource ownership");
     ++reclaimed;
     return true;

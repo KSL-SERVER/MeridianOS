@@ -1,5 +1,6 @@
 #include <os/boot.h>
 #include <os/memory.h>
+#include "slab.h"
 
 /* Bootstrap page tables must be reachable through both loader mappings.
  * The temporary identity map ends at 4 GiB on Legacy BIOS. The kernel's
@@ -275,89 +276,19 @@ bool os_dma_pages_free_v1(uint64_t base, size_t pages) {
     return run_free(base, pages, true);
 }
 
-/* A heap page holds a list of adjacent, aligned blocks. Split on allocation,
- * merge both neighbors on free and return empty pages to the frame allocator. */
-struct arena {
-    struct arena *next;
-    size_t live;
-};
+/* Private backing for the small-object caches. The allocator owns every
+ * byte until the entire frame is returned. Check ownership before touching
+ * even the header of a candidate supplied to os_free(). */
+uintptr_t os_slab_frame_alloc_v1(void) { return (uintptr_t)take(HEAP); }
 
-struct block {
-    size_t size;
-    bool used;
-};
-
-_Static_assert(sizeof(struct arena) == 16 && sizeof(struct block) == 16 &&
-               sizeof(struct arena) + sizeof(struct block) + OS_ALLOC_MAX == OS_PAGE_SIZE,
-               "small heap alignment and capacity");
-static struct arena *arenas;
-
-static struct block *next_block(const struct block *b) {
-    uintptr_t next = (uintptr_t)(b + 1) + b->size;
-    return next % OS_PAGE_SIZE ? (struct block *)next : NULL;
+bool os_slab_frame_owned_v1(uintptr_t base) {
+    const size_t frame = base / OS_PAGE_SIZE;
+    return !(base % OS_PAGE_SIZE) && frame < limit && state(frame) == HEAP;
 }
 
-void *os_alloc(size_t size) {
-    if (!size || size > OS_ALLOC_MAX)
-        return NULL;
-    size = (size + 15) & ~(size_t)15;
-    struct arena **link = &arenas;
-    for (;;) {
-        struct arena *a = *link;
-        if (!a) {
-            a = (struct arena *)(uintptr_t)take(HEAP);
-            if (!a)
-                return NULL;
-            *link = a;
-            *a = (struct arena){0};
-            *(struct block *)(a + 1) = (struct block){.size = OS_ALLOC_MAX};
-        }
-        for (struct block *b = (struct block *)(a + 1); b; b = next_block(b)) {
-            if (b->used || b->size < size)
-                continue;
-            if (b->size - size >= sizeof(*b) + 16) {
-                size_t spare = b->size - size - sizeof(*b);
-                b->size = size;
-                *next_block(b) = (struct block){.size = spare};
-            }
-            b->used = true;
-            ++a->live;
-            return b + 1;
-        }
-        link = &a->next;
-    }
-}
+bool os_slab_frame_free_v1(uintptr_t base) { return release(base, HEAP); }
 
-bool os_free(void *ptr) {
-    uintptr_t base = (uintptr_t)ptr & ~(uintptr_t)(OS_PAGE_SIZE - 1);
-    struct arena **link = &arenas;
-    while (*link && (uintptr_t)*link != base)
-        link = &(*link)->next;
-    struct arena *a = *link;
-    if (!a)
-        return false;
-    struct block *prev = NULL;
-    for (struct block *b = (struct block *)(a + 1); b; prev = b, b = next_block(b)) {
-        if (b + 1 != ptr)
-            continue;
-        if (!b->used)
-            return false;
-        if (!--a->live) {
-            *link = a->next;
-            return release(base, HEAP);
-        }
-        b->used = false;
-        struct block *next = next_block(b);
-        if (next && !next->used)
-            b->size += sizeof(*next) + next->size;
-        if (prev && !prev->used)
-            prev->size += sizeof(*b) + b->size;
-        return true;
-    }
-    return false;
-}
-
-bool os_memory_test(void) {
+bool os_frame_test_v1(void) {
     uint64_t before = available;
     uint64_t a = os_page_alloc(), b = os_page_alloc();
     if (!a || !b || a == b || os_page_free(a + 1))
@@ -380,10 +311,5 @@ bool os_memory_test(void) {
             return false;
     }
 
-    void *p = os_alloc(1), *q = os_alloc(48), *r = os_alloc(32);
-    if (!p || !q || !r || p == q || ((uintptr_t)p & 15) || os_alloc(OS_ALLOC_MAX + 1) ||
-        !os_free(q) || os_free(q) || !os_free(p))
-        return false;
-    void *merged = os_alloc(80);
-    return merged == p && os_free(merged) && os_free(r) && available == before;
+    return true;
 }
