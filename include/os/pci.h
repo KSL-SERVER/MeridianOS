@@ -42,6 +42,33 @@ struct os_pci_match_v1 {
  * must still validate their BARs, device ownership and I/O preconditions. */
 size_t os_pci_probe_v1(const struct os_pci_match_v1 *match, os_pci_visit visit, void *context);
 
+/* Read-only driver discovery, segment 0, header types 0 and 1. The
+ * 48 aligned dwords from 0x40 through 0xfc are an absolute bound. */
+#define OS_PCI_CAP_LIMIT_V1 48u
+struct os_pci_cap_v1 {
+    uint8_t id, offset;
+};
+struct os_pci_caps_v1 {
+    uint8_t count, pcie_offset, msi_offset, msix_offset; // Zero offset: absent.
+    uint16_t msi_control, msix_control;
+    uint16_t msi_messages, msix_vectors; // Advertised maxima, not allocations.
+    uint32_t msix_table, msix_pba;       // Raw offset | BIR, NOT addresses.
+    struct os_pci_cap_v1 entries[OS_PCI_CAP_LIMIT_V1]; // Linked-list order.
+};
+enum os_pci_caps_status_v1 {
+    OS_PCI_CAPS_OK, OS_PCI_CAPS_INVALID, OS_PCI_CAPS_UNAVAILABLE,
+    OS_PCI_CAPS_UNSUPPORTED, OS_PCI_CAPS_MALFORMED
+};
+
+/* Serialized BSP service context only, never IRQ. Use distinct kernel
+ * objects for input and output. OK with count=0 means
+ * no list. Failures clear a valid output; no partial list is published.
+ * Rechecks hardware identity, not ownership. Only headers and selected
+ * layouts are checked; never program a device, map BARs or enable MSI
+ * based solely on this snapshot. */
+enum os_pci_caps_status_v1 os_pci_capabilities_v1(const struct os_pci_function *f,
+                                                   struct os_pci_caps_v1 *out);
+
 /* BSP only. Keep enumeration read-only; only a driver claiming a function
  * should change its command word. */
 uint32_t os_pci_read32(const struct os_pci_function *f, uint8_t reg);

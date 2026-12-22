@@ -18,14 +18,43 @@ static bool equal(const char *a, const char *b) {
 
 static void msg(struct os_shell *s, const char *key) { os_shell_message_v1(s, key); }
 
-static void print_pci(const struct os_pci_function *f, void *context) {
-    struct os_shell *s = context;
+static void print_pci_id(const struct os_pci_function *f, struct os_shell *s) {
     number(s, f->bus, 16, 2); put(s, ":"); number(s, f->device, 16, 2);
     put(s, "."); number(s, f->function, 16, 1); put(s, " ");
     number(s, f->vendor_id, 16, 4); put(s, ":"); number(s, f->device_id, 16, 4);
+}
+
+static void print_pci(const struct os_pci_function *f, void *context) {
+    struct os_shell *s = context;
+    print_pci_id(f, s);
     put(s, " class="); number(s, f->class_code, 16, 2); number(s, f->subclass, 16, 2);
     number(s, f->prog_if, 16, 2); put(s, "\n");
 }
+
+#ifndef OS_SHELL_HOST_TEST
+// The pinned Shell fixture supplies os_pci_walk, not a configuration bus.
+static void print_pci_caps(const struct os_pci_function *f, void *context) {
+    struct os_shell *s = context;
+    struct os_pci_caps_v1 caps;
+    print_pci_id(f, s);
+    put(s, " caps=");
+    switch (os_pci_capabilities_v1(f, &caps)) {
+    case OS_PCI_CAPS_OK: break;
+    case OS_PCI_CAPS_MALFORMED: put(s, "malformed\n"); return;
+    case OS_PCI_CAPS_UNSUPPORTED: put(s, "unsupported\n"); return;
+    default: put(s, "unavailable\n"); return;
+    }
+    if (!caps.count) put(s, "-");
+    for (unsigned i = 0; i < caps.count; ++i) {
+        if (i) put(s, ",");
+        number(s, caps.entries[i].id, 16, 2); put(s, "@");
+        number(s, caps.entries[i].offset, 16, 2);
+    }
+    if (caps.msi_messages) { put(s, " MSI-max="); decimal(s, caps.msi_messages); }
+    if (caps.msix_vectors) { put(s, " MSI-X-max="); decimal(s, caps.msix_vectors); }
+    put(s, "\n");
+}
+#endif
 
 static void print_thread(const struct os_thread_info *t, void *context) {
     struct os_shell *s = context;
@@ -138,6 +167,11 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     } else if (equal(line, "pci")) {
         const size_t count = os_pci_walk(print_pci, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
+#ifndef OS_SHELL_HOST_TEST
+    } else if (equal(line, "pci caps")) {
+        const size_t count = os_pci_walk(print_pci_caps, s);
+        put(s, "PCI functions="); decimal(s, count); put(s, "\n");
+#endif
     } else if (equal(line, "ticks")) {
         put(s, "TICKS "); decimal(s, os_ticks()); put(s, "\n");
     } else if (equal(line, "threads") || equal(line, "ps")) {
