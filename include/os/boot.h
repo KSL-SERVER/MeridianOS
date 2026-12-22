@@ -34,19 +34,28 @@ struct os_memory_descriptor {
     enum os_memory_type type;
 };
 
-// Internal boot handoff, not an exported application ABI. Normalized map,
-// boot info and kernel stack all live inside the loaded image. No pointers
-// into firmware protocols or transient real-mode buffers are retained.
+// Internal loader/kernel ABI, not an application ABI. All ranges use physical
+// addresses and byte lengths, except for whole pages in the normalized map.
+// V1 reserves the resident image (including this record, immutable map and
+// private stack) and the scanout aperture, regardless of available RAM rows.
+// No pointers into firmware protocols or transient real-mode buffers survive.
+#define OS_BOOT_INFO_VERSION 1u
 struct os_boot_info {
+    uint32_t version, size;
     enum os_firmware firmware;
+    uint32_t descriptor_size;
     struct os_serial serial;
     struct os_framebuffer framebuffer;
     uint64_t image_base;
-    uint64_t image_size;
+    uint64_t image_size; // Loaded extent, not the PE file length on disk.
+    uint64_t stack_base;
+    uint64_t stack_size;
     const struct os_memory_descriptor *memory_map;
     uint64_t descriptor_count;
 };
 
+// NULL on success. Validate before using even the serial or scanout fields.
+const char *os_boot_validate_v1(const struct os_boot_info *info);
 _Noreturn void os_kernel_main(const struct os_boot_info *info);
 
 #endif

@@ -20,6 +20,8 @@ bool os_uefi_map(struct os_boot_info *boot, const void *raw, size_t size,
                  size_t stride, uint32_t version);
 bool os_e820_map(struct os_boot_info *boot, const struct bios_e820_entry *raw,
                  uint32_t count);
+// Check the final decoder snapshot, not arbitrary memory from a boot record.
+bool os_boot_map_valid_v1(const struct os_boot_info *boot);
 _Noreturn void os_boot_enter(const struct os_boot_info *info);
 
 #endif

@@ -39,6 +39,8 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
 }
 
 _Noreturn void os_kernel_main(const struct os_boot_info *info) {
+    const char *error = os_boot_validate_v1(info);
+    if (error) os_panic(error);
     os_serial_init(&info->serial);
     os_interrupts_prepare();
     os_log_screen_init(&info->framebuffer);
@@ -49,6 +51,10 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_log_uint(info->framebuffer.height); os_log(" pitch=");
     os_log_uint(info->framebuffer.pitch); os_log("\n");
     os_log("Image base="); os_log_hex(info->image_base); os_log("\n");
+    os_log("Boot ABI v"); os_log_uint(info->version);
+    os_log(" image_bytes="); os_log_uint(info->image_size);
+    os_log(" stack_bytes="); os_log_uint(info->stack_size);
+    os_log(" descriptor_bytes="); os_log_uint(info->descriptor_size); os_log("\n");
     os_log(bios ? "BIOS memory map entries=" : "UEFI memory map entries=");
     os_log_uint(info->descriptor_count); os_log("\n");
     if (!os_memory_init(info)) os_panic("physical allocator initialization failed");
