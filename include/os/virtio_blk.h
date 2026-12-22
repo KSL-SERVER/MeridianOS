@@ -9,6 +9,9 @@
  * probe. Queries are available on both Live and installed systems. */
 struct os_install_disk_v1;
 bool os_disk_init_v1(void);
+/* Fixed by the boot image. Live media never select a settings disk or
+ * automatically attach a writable DATA volume, even without an installer. */
+bool os_disk_live_v1(void);
 uint32_t os_disk_list_v1(struct os_install_disk_v1 *disks, uint32_t limit);
 /* Returns a boot-lifetime string, or NULL if the model is unavailable. */
 const char *os_disk_model_v1(const struct os_install_disk_v1 *disk);

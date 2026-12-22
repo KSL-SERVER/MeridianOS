@@ -222,8 +222,17 @@ $(CD_BOOT): src/boot/bios/mbr.asm Makefile
 	@mkdir -p $(@D)
 	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror $< -o $@
 
-# Link the normal system once, then embed it as installation media in a
-# separate Live image. BIOS layout always describes the corresponding PE.
+# Live media never inherit an installed disk's persistence policy. Select
+# this at link time for both optical and USB boot (even INSTALLER=0), not
+# by looking for a disk marker or a currently available installer module.
+$(LIVE)/storage.obj: src/arch/x86_64/virtio_blk.c Makefile $(SHELL_CONFIG)
+	@mkdir -p $(@D)
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+DEPS += $(LIVE)/storage.d
+
+LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/boot/install.c.obj,$(OBJECTS)) $(LIVE)/storage.obj
+
+# Embed the ordinary system, not another copy of the Live policy.
 ifeq ($(INSTALLER),1)
 $(LIVE)/stage2.bin: src/boot/bios/stage2.asm $(BIOS_LAYOUT) Makefile
 	@mkdir -p $(@D)
@@ -237,8 +246,8 @@ $(LIVE)/install.obj: src/boot/install.c include/os/install_io.h include/os/insta
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -DOS_LIVE_INSTALLER -DOS_INSTALL_LBA=$(INSTALL_LBA) -c $< -o $@
 
-LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/boot/install.c.obj,$(OBJECTS)) \
-    $(LIVE)/install.obj $(LIVE)/payload.obj
+LIVE_OBJECTS += $(LIVE)/install.obj $(LIVE)/payload.obj
+endif
 $(LIVE_EFI): $(LIVE_OBJECTS) Makefile $(SHELL_CONFIG)
 	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
 		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(LIVE)/kernel.map \
@@ -250,11 +259,6 @@ $(LIVE)/bios-kernel.inc: $(TOOLS)/scripts/bios_image.py $(LIVE_EFI)
 MEDIA_EFI := $(LIVE_EFI)
 MEDIA_LAYOUT := $(LIVE)/bios-kernel.inc
 MEDIA_INCLUDE := $(LIVE)
-else
-MEDIA_EFI := $(EFI)
-MEDIA_LAYOUT := $(BIOS_LAYOUT)
-MEDIA_INCLUDE := $(BUILD)
-endif
 
 $(CD_STAGE2): src/boot/bios/stage2.asm $(MEDIA_LAYOUT) Makefile $(SHELL_CONFIG)
 	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(MEDIA_INCLUDE)/ $< -o $@

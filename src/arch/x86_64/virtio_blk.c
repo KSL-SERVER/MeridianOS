@@ -85,6 +85,14 @@ static unsigned found;
 static struct os_ahci_disk_v1 sata[OS_INSTALL_DISK_LIMIT];
 #endif
 
+bool os_disk_live_v1(void) {
+#ifdef OS_LIVE_MEDIA
+    return true;
+#else
+    return false;
+#endif
+}
+
 static bool operational(void) {
     return !unit->failure && (unit->io || unit->type == OS_INSTALL_DISK_AHCI);
 }
@@ -111,7 +119,9 @@ static bool manager_writable_lba(uint32_t lba) {
 
 #if OS_SHELL_FAT32
 static struct drive *data_provider(void) {
-    return mounted ? mounted : (auto_released ? NULL : local_disk);
+    /* Only an explicit disk menu mount can publish a volume on Live. */
+    if (mounted) return mounted;
+    return os_disk_live_v1() || auto_released ? NULL : local_disk;
 }
 static uint32_t data_start(void) {
     return mounted ? mount_start : OS_DATA_PARTITION_START;
@@ -166,8 +176,9 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
         (!flush && (!blocks || lba >= unit->capacity || blocks > unit->capacity - lba)) ||
         (flush && (!unit->supports_flush || lba || blocks)) ||
         (write && (blocks != 1 ||
-            !((unit->kind == DEMO && (lba == TEST_LBA || lba == DEMO_LANGUAGE)) ||
-              ((unit->kind == TARGET || unit->kind == INSTALLED) && lba == TARGET_LANGUAGE) ||
+            !((!os_disk_live_v1() &&
+               ((unit->kind == DEMO && (lba == TEST_LBA || lba == DEMO_LANGUAGE)) ||
+                ((unit->kind == TARGET || unit->kind == INSTALLED) && lba == TARGET_LANGUAGE))) ||
               (unit->installing && ((unit->kind == TARGET && lba != TARGET_MARKER) ||
                                      unit->kind == BLANK || (unit->replacing && unit->kind == PROTECTED))) ||
               data_writable_lba(lba) || manager_writable_lba(lba)))))
@@ -411,7 +422,9 @@ bool os_disk_init_v1(void) {
             ++locals;
         }
     }
-    if (demos != 1) fixture = NULL;
+    // Even the reversible fixture test writes. On Live, disk opens the
+    // manager instead; only explicitly requested transactions may write.
+    if (os_disk_live_v1() || demos != 1) fixture = NULL;
     if (locals != 1) local_disk = NULL;
     unit = NULL;
     return true;
@@ -719,7 +732,9 @@ const struct os_data_io_v1 *os_data_interface_v1(void) {
 #endif
 
 static bool language_slot(bool writing) {
-    if (!local_disk) return false;
+    // The installer writes its selected language through commit_target()
+    // only. A Live lang command cannot grant access to that same sector.
+    if (os_disk_live_v1() || !local_disk) return false;
     unit = local_disk;
     if (!operational() || unit->installing || !unit->supports_flush) return false;
     static const uint8_t empty[BYTES];
@@ -1109,7 +1124,7 @@ static const struct os_disk_partition_v1 *partition(const struct os_disk_view_v1
 }
 
 void os_disk_auto_mounted_v1(bool active) {
-    if (active && !mounted && !auto_released && local_disk && local_disk->data_ready) {
+    if (!os_disk_live_v1() && active && !mounted && !auto_released && local_disk && local_disk->data_ready) {
         mounted = local_disk;
         mount_start = OS_DATA_PARTITION_START;
         ++mounted->epoch;

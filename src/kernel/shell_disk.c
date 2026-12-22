@@ -137,9 +137,11 @@ static void draw(struct os_shell *s, const char *notice) {
         if (!a.n)
             msg(s, in_use(v) ? "Unmount the active partition first.\n" : "No available operations.\n");
 #if OS_SHELL_FAT32
-        else if (a.items[0] == MOUNT || a.items[0] == UNMOUNT)
+        else if (a.items[0] == MOUNT || a.items[0] == UNMOUNT) {
             msg(s, "Switches / for all terminals. RAM files are kept in memory.\n");
-        else if (v->parts[m->part].fs == OS_DISK_FS_FAT32 && os_shell_files_persistent_v1())
+            if (a.items[0] == MOUNT)
+                msg(s, "On a mounted volume, file changes are saved to disk.\n");
+        } else if (v->parts[m->part].fs == OS_DISK_FS_FAT32 && os_shell_files_persistent_v1())
             msg(s, "To mount here, unmount the active partition first.\n");
 #endif
         for (unsigned i = 0; i < a.n; ++i) {

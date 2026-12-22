@@ -117,6 +117,8 @@ static const struct message {
     {"Switches / for all terminals. RAM files are kept in memory.\n",
      "所有终端将切换至新的根目录。内存文件将保留在内存中。\n",
      "所有終端將切換至新的根目錄。記憶體檔案將保留在記憶體中。\n"},
+    {"On a mounted volume, file changes are saved to disk.\n",
+     "挂载后文件更改将保存到磁盘。\n", "掛載後檔案變更將儲存至磁碟。\n"},
     {"Create a primary partition in the first free MBR slot.\n",
      "在 MBR 第一个空位创建主分区。\n", "在 MBR 第一個空位建立主分割區。\n"},
     {"This will write a new partition table.\n",
@@ -245,6 +247,14 @@ const char *os_locale_command_v1(const char *arg) {
     current = requested;
     bool persisted = false;
 #ifndef OS_SHELL_HOST_TEST
+    if (os_disk_live_v1()) {
+        static const char *const live[] = {
+            "", "Language: en (English). Live session only.\n",
+            "已切换至 zh-CN (简体中文)，仅本次 Live 有效。\n",
+            "已切換至 zh-TW (繁體中文)，僅本次 Live 有效。\n",
+        };
+        return live[current];
+    }
     persisted = os_language_save_v1(current);
 #endif
     return persisted ? saved[current] : temporary[current];
