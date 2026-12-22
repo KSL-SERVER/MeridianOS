@@ -1,6 +1,7 @@
     .text
     # Ordinary MS x64 call boundary: RSP=8 mod 16 after RET address
     # and eight saved GPRs. Pad by 8 for the aligned 512-byte FP image.
+    # IF stays clear across the stack/owner transfer.
     # No global scratch buffer: the frame belongs to this kernel stack.
     .set fx_space, 512 + 8
     .set frame_size, fx_space + 8 * 8 + 8
@@ -72,14 +73,18 @@ os_arch_idle_if_unchanged:
     jne .Lchanged
     sti
     hlt
-    addq $40, %rsp
-    retq
+    cli
 .Lchanged:
-    sti
     addq $40, %rsp
     retq
 
-    # All switches preserve IF=1 by contract; interrupt gates clear it.
+    # Only ordinary callers and first entry enable IF. An interrupted owner
+    # stays masked until its own IRET restores flags, GPRs and full FP state.
+    .globl os_arch_interrupts_enable_v1
+os_arch_interrupts_enable_v1:
+    sti
+    retq
+
     .globl os_arch_interrupts_enabled
 os_arch_interrupts_enabled:
     pushfq

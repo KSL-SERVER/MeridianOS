@@ -1,6 +1,7 @@
 #include <os/arch.h>
 #include <os/interrupts.h>
 #include <os/log.h>
+#include <os/scheduler.h>
 #include <os/tty_input.h>
 #include "clock.h"
 #include <stdbool.h>
@@ -271,6 +272,11 @@ void os_interrupt_dispatch(const struct interrupt_frame *frame) {
     if (v >= IRQ_BASE + 8)
         os_out8(PIC_SLAVE, PIC_EOI);
     os_out8(PIC_MASTER, PIC_EOI);
+    /* No PIC service is outstanding when the interrupted stack is parked.
+     * Only preempt the current kernel CS with an interruptible return frame;
+     * user transitions need their own stack/privilege handling later. */
+    if (v == IRQ_TIMER && frame->cs == 0x08 && (frame->rflags & (1u << 9)))
+        os_scheduler_tick_v1();
 }
 
 void os_interrupts_disable(void) {

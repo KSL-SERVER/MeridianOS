@@ -2,15 +2,18 @@
 #include <os/interrupts.h>
 #include <os/log.h>
 #include <os/scheduler.h>
+#include "sched_policy.h"
 
 /* Only the HAL knows the saved register layout and how to wait atomically. */
 extern void *os_arch_context_init(void *stack_end);
 extern void os_arch_context_switch(void **old_context, void *new_context);
 extern void os_arch_idle_if_unchanged(uint64_t observed_tick);
 extern bool os_arch_interrupts_enabled(void);
+extern void os_arch_interrupts_enable_v1(void);
 
 enum { CONSOLE, IDLE, FIRST_WORKER, SLOTS = 8, STACK_BYTES = 16 * 1024 };
 enum state { FREE, READY, RUNNING, SLEEPING, JOINING, EXITED };
+_Static_assert(SLOTS <= 32, "v1 runnable bitmap overflow");
 
 struct thread {
     os_thread_id id;
@@ -21,11 +24,13 @@ struct thread {
     void *argument;
     struct thread *waiter;
     uint64_t deadline, dispatches;
+    struct os_slice_v1 slice;
+    uint64_t cpu_ticks, preemptions;
 };
 
-/* The boot thread keeps its boot stack. The early allocator cannot provide
- * contiguous multi-page stacks, so reserve a bounded, reusable pool in the
- * kernel image. The low sentinel is diagnostic, not an unmapped guard page. */
+/* The boot thread keeps its boot stack. Fixed worker stacks still have a
+ * diagnostic low sentinel, not an inaccessible guard page. Dynamic stacks
+ * await mapping, protection and deferred reclamation in S3-SCHED-3. */
 static _Alignas(16) uint64_t stacks[SLOTS - 1][STACK_BYTES / sizeof(uint64_t)];
 static const uint64_t sentinel = UINT64_C(0x4d4552494449414e);
 static struct thread threads[SLOTS];
@@ -33,9 +38,18 @@ static struct thread *current;
 static os_thread_id next_id = 1;
 static uint64_t reclaimed;
 
+os_thread_id os_thread_current_v1(void) {
+    return current && os_arch_interrupts_enabled() ? current->id : 0;
+}
+
 static void require_thread(void) {
-    if (!current || !os_arch_interrupts_enabled())
+    if (!os_thread_current_v1())
         os_panic("scheduler requires an interruptible thread");
+}
+
+static void require_switchable(void) {
+    require_thread();
+    if (current->slice.depth) os_panic("blocking with preemption disabled");
 }
 
 static void check_stack(const struct thread *t) {
@@ -43,9 +57,18 @@ static void check_stack(const struct thread *t) {
         os_panic("kernel thread stack sentinel damaged");
 }
 
-static void prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg) {
+static struct thread *lookup(os_thread_id id) {
+    if (id)
+        for (unsigned i = 0; i < SLOTS; ++i)
+            if (threads[i].id == id) return &threads[i];
+    return NULL;
+}
+
+static void prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
+                    uint32_t priority) {
     struct thread *t = &threads[slot];
     *t = (struct thread){.id = next_id++, .state = READY, .entry = entry, .argument = arg};
+    if (!os_slice_init_v1(&t->slice, priority)) os_panic("invalid scheduler priority");
     for (size_t i = 0; i + 1 < sizeof t->name && name[i]; ++i)
         t->name[i] = name[i];
     if (slot != CONSOLE) {
@@ -55,36 +78,56 @@ static void prepare(unsigned slot, const char *name, os_thread_entry entry, void
     }
 }
 
-/* Cooperative round-robin: the PIT advances time but never interrupts a
- * partially updated allocator, device transaction or log to run another
- * thread. Every potentially long-running worker must yield explicitly. */
-static void dispatch(enum state leaving) {
+/* BSP: mask interrupts before mutating any scheduler state. In particular,
+ * publishing current and switching stacks must be a single IRQ-atomic step.
+ * On return each caller inherits its own suspended stack, still masked. */
+static void dispatch_locked(enum state leaving, bool preempt) {
     struct thread *old = current;
     check_stack(old);
     old->state = leaving;
     uint64_t now = os_ticks();
-    struct thread *next = &threads[IDLE];
-    for (unsigned i = 1; i <= SLOTS; ++i) {
-        struct thread *t = &threads[(old - threads + i) % SLOTS];
-        /* All sleep intervals fit in 32 bits; unsigned subtraction also
-         * handles a deadline crossing the 64-bit tick counter wrap. */
-        if (t->state == SLEEPING && now - t->deadline <= INT64_MAX)
-            t->state = READY;
-        if (t != &threads[IDLE] && t->state == READY) {
-            next = t;
-            break;
-        }
+    uint32_t ready = 0;
+    for (unsigned i = 0; i < SLOTS; ++i) {
+        struct thread *t = &threads[i];
+        if (t->state == SLEEPING && now >= t->deadline) t->state = READY;
+        if (i != IDLE && t->state == READY) ready |= UINT32_C(1) << i;
     }
+    uint32_t slot = os_sched_pick_v1(ready, (uint32_t)(old - threads));
+    struct thread *next = &threads[slot < SLOTS ? slot : IDLE];
     next->state = RUNNING;
+    os_slice_step_v1(&next->slice, SLICE_RESTART);
     if (next == old) {
         if (next == &threads[IDLE]) os_arch_idle_if_unchanged(now);
         return;
     }
     check_stack(next);
+    if (preempt) ++old->preemptions;
     ++next->dispatches;
     current = next;
     os_arch_context_switch(&old->context, next->context);
 }
+
+void os_scheduler_tick_v1(void) {
+    /* Before scheduler initialization ticks only advance the clock. An IRQ
+     * suspended here returns to the HAL with IRQs still masked. No lock or
+     * shared interrupt buffer survives on behalf of a different thread. */
+    if (!current || os_arch_interrupts_enabled()) return;
+    ++current->cpu_ticks;
+    if (os_slice_step_v1(&current->slice, SLICE_TICK) == SLICE_DISPATCH)
+        dispatch_locked(READY, true);
+}
+
+static bool guard(uint32_t event) {
+    if (!os_thread_current_v1()) return false;
+    os_interrupts_disable();
+    uint32_t result = os_slice_step_v1(&current->slice, event);
+    if (result == SLICE_DISPATCH) dispatch_locked(READY, true);
+    os_arch_interrupts_enable_v1();
+    return result != SLICE_INVALID;
+}
+
+bool os_preempt_disable_v1(void) { return guard(SLICE_HOLD); }
+bool os_preempt_enable_v1(void) { return guard(SLICE_RELEASE); }
 
 static void idle(void *unused) {
     (void)unused;
@@ -94,68 +137,97 @@ static void idle(void *unused) {
 void os_scheduler_init(void) {
     if (current || !os_arch_interrupts_enabled())
         os_panic("invalid scheduler initialization");
-    prepare(CONSOLE, "console", NULL, NULL);
-    prepare(IDLE, "idle", idle, NULL);
+    os_interrupts_disable();
+    prepare(CONSOLE, "console", NULL, NULL, 0);
+    prepare(IDLE, "idle", idle, NULL, 0);
     current = &threads[CONSOLE];
     current->state = RUNNING;
     current->dispatches = 1;
+    os_arch_interrupts_enable_v1();
+}
+
+static os_thread_id create(const char *name, os_thread_entry entry, void *arg,
+                           uint32_t priority) {
+    if (!os_thread_current_v1() || !name || !*name || !entry) return 0;
+    os_interrupts_disable();
+    os_thread_id id = 0;
+    for (unsigned i = FIRST_WORKER; next_id && i < SLOTS; ++i) {
+        if (threads[i].state == FREE) {
+            prepare(i, name, entry, arg, priority);
+            id = threads[i].id;
+            break;
+        }
+    }
+    os_arch_interrupts_enable_v1();
+    return id;
 }
 
 os_thread_id os_thread_create(const char *name, os_thread_entry entry, void *arg) {
-    require_thread();
-    if (!name || !*name || !entry || !next_id) return 0;
-    for (unsigned i = FIRST_WORKER; i < SLOTS; ++i) {
-        if (threads[i].state == FREE) {
-            prepare(i, name, entry, arg);
-            return threads[i].id;
-        }
-    }
-    return 0;
+    return create(name, entry, arg, 0);
+}
+
+os_thread_id os_thread_create_cpu_v1(const char *name, os_thread_entry entry,
+                                     void *arg, uint32_t priority) {
+    if (priority < OS_PRIORITY_LOW || priority > OS_PRIORITY_HIGH) return 0;
+    return create(name, entry, arg, priority);
+}
+
+bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out) {
+    if (!os_thread_current_v1() || !out) return false;
+    os_interrupts_disable();
+    struct thread *t = lookup(id);
+    if (t) *out = (struct os_thread_runtime_v1){t->cpu_ticks, t->preemptions, t->slice.priority};
+    os_arch_interrupts_enable_v1();
+    return t != NULL;
 }
 
 void os_thread_yield(void) {
-    require_thread();
-    dispatch(READY);
+    require_switchable();
+    os_interrupts_disable();
+    dispatch_locked(READY, false);
+    os_arch_interrupts_enable_v1();
 }
 
 void os_thread_sleep(uint32_t ticks) {
-    require_thread();
-    current->deadline = os_ticks() + ticks;
-    dispatch(ticks ? SLEEPING : READY);
+    require_switchable();
+    os_interrupts_disable();
+    uint64_t now = os_ticks();
+    current->deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
+    dispatch_locked(ticks ? SLEEPING : READY, false);
+    os_arch_interrupts_enable_v1();
 }
 
 void os_scheduler_wait(void) {
     os_thread_sleep(1);
 }
 
-/* The first return into a fresh architecture context calls this once. */
+/* Fresh contexts always arrive with IRQs masked; normal resumes instead
+ * return to dispatch_locked, including IRQ callers waiting to IRET. */
 _Noreturn void os_thread_start(void) {
+    os_arch_interrupts_enable_v1();
     current->entry(current->argument);
     os_thread_exit();
 }
 
 _Noreturn void os_thread_exit(void) {
-    require_thread();
+    require_switchable();
+    os_interrupts_disable();
     if (current < &threads[FIRST_WORKER]) os_panic("system thread exited");
     if (current->waiter) current->waiter->state = READY;
-    dispatch(EXITED);
+    dispatch_locked(EXITED, false);
     os_panic("exited thread resumed");
 }
 
-bool os_thread_join(os_thread_id id) {
-    require_thread();
-    if (!id) return false;
-    struct thread *target = NULL;
-    for (unsigned i = FIRST_WORKER; i < SLOTS; ++i)
-        if (threads[i].id == id) target = &threads[i];
-    if (!target || target->waiter) return false;
+static bool join_locked(os_thread_id id) {
+    struct thread *target = lookup(id);
+    if (!target || target < &threads[FIRST_WORKER] || target->waiter) return false;
     /* A single joiner owns the slot until reclamation. Reject self-joins
      * and cycles before adding an edge to the existing waiter chain. */
     for (struct thread *p = current; p; p = p->waiter)
         if (p == target) return false;
     if (target->state != EXITED) {
         target->waiter = current;
-        dispatch(JOINING);
+        dispatch_locked(JOINING, false);
     }
     if (target->state != EXITED) os_panic("premature join wakeup");
     check_stack(target);
@@ -166,16 +238,28 @@ bool os_thread_join(os_thread_id id) {
     return true;
 }
 
+bool os_thread_join(os_thread_id id) {
+    if (!os_thread_current_v1() || current->slice.depth) return false;
+    os_interrupts_disable();
+    bool ok = join_locked(id);
+    os_arch_interrupts_enable_v1();
+    return ok;
+}
+
 uint64_t os_scheduler_walk(os_thread_visit visit, void *context) {
     static const char *const names[] = {"free", "ready", "running", "sleeping", "joining", "exited"};
-    require_thread();
+    /* Keep callbacks interruptible (e.g. serial output), but do not allow
+     * asynchronous join/reuse of a slot while its name is borrowed. */
+    if (!os_preempt_disable_v1()) os_panic("scheduler walk outside a thread");
     for (unsigned i = 0; i < SLOTS; ++i) {
         const struct thread *t = &threads[i];
         if (t->state == FREE) continue;
         const struct os_thread_info info = {t->id, t->name, names[t->state], t->dispatches};
         if (visit) visit(&info, context);
     }
-    return reclaimed;
+    uint64_t count = reclaimed;
+    os_preempt_enable_v1();
+    return count;
 }
 
 struct demo {

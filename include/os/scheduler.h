@@ -4,8 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* BSP only, after os_interrupts_init(). Call from ordinary kernel code with
- * interrupts enabled, never from an IRQ handler or inside a critical section. */
+/* BSP only, after os_interrupts_init(). Except for the HAL tick hook, call
+ * from thread context with interrupts enabled. Blocking/yield/exit under
+ * a preemption guard is forbidden, except for the explicit park primitive. */
 void os_scheduler_init(void);
 void os_scheduler_wait(void); /* Console: wait for the next timer tick. */
 typedef uint64_t os_thread_id;
@@ -32,6 +33,30 @@ typedef void (*os_thread_entry)(void *argument);
  * the entry function. Returning from entry is equivalent to os_thread_exit().
  * Each successful creation requires a single join to reclaim the stack. */
 os_thread_id os_thread_create(const char *name, os_thread_entry entry, void *argument);
+/* Opt in only for CPU work using thread-private data, atomics or the
+ * scheduler/synchronization APIs. Do not enter non-reentrant services
+ * (allocator, devices, module registry, logs, TTY) from these threads.
+ * Existing os_thread_create() tasks and the service loop stay cooperative.
+ * Relative weights are 1/2/3 timer ticks per round, not strict priorities. */
+enum os_priority_v1 { OS_PRIORITY_LOW = 1, OS_PRIORITY_NORMAL, OS_PRIORITY_HIGH };
+os_thread_id os_thread_create_cpu_v1(const char *name, os_thread_entry entry,
+                                     void *argument, uint32_t priority);
+struct os_thread_runtime_v1 {
+    uint64_t cpu_ticks, preemptions;
+    uint32_t priority; /* zero for cooperative */
+};
+bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out);
+os_thread_id os_thread_current_v1(void); /* zero before init or in an interrupt */
+
+/* Nestable, BSP-only; IRQs remain enabled while the caller holds a guard.
+ * Suppress dispatch for short, bounded sections only. Unbalanced release,
+ * overflow and non-thread calls fail. Final release honors any expired turn. */
+bool os_preempt_disable_v1(void);
+bool os_preempt_enable_v1(void);
+
+/* HAL only. IRQ source has been acknowledged, local IRQs remain disabled. */
+void os_scheduler_tick_v1(void);
+
 bool os_thread_join(os_thread_id id);
 void os_thread_yield(void);
 void os_thread_sleep(uint32_t ticks);

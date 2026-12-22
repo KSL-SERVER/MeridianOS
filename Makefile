@@ -97,6 +97,7 @@ RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C p
 RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
 OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.rs.obj
+OBJECTS += $(BUILD)/obj/src/kernel/sched_policy.rs.obj
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif
