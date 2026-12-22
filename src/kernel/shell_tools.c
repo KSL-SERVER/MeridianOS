@@ -1,4 +1,5 @@
 #include <os_build_version.h>
+#include <os/clock.h>
 #include <os/interrupts.h>
 #include <os/locale.h>
 #include <os/memory.h>
@@ -51,13 +52,23 @@ static void show_history(struct os_shell *s) {
     }
 }
 
-static void show_clock(struct os_shell *s) {
-    struct os_calendar dt;
-    if (!os_platform_clock_v1(&dt)) { msg(s, "RTC clock unavailable.\n"); return; }
+static void show_calendar(struct os_shell *s, struct os_calendar dt, const char *source) {
     number(s, dt.year, 10, 4); put(s, "-"); number(s, dt.month, 10, 2);
     put(s, "-"); number(s, dt.day, 10, 2); put(s, " ");
     number(s, dt.hour, 10, 2); put(s, ":"); number(s, dt.minute, 10, 2);
-    put(s, ":"); number(s, dt.second, 10, 2); put(s, " (RTC)\n");
+    put(s, ":"); number(s, dt.second, 10, 2); msg(s, source);
+}
+
+static void show_clock(struct os_shell *s, bool raw_rtc) {
+    struct os_calendar dt;
+    if (raw_rtc) {
+        if (os_platform_clock_v1(&dt)) show_calendar(s, dt, " (RTC)\n");
+        else msg(s, "RTC clock unavailable.\n");
+    } else if (os_clock_calendar_v1(os_clock_realtime_ns_v1(), &dt)) {
+        show_calendar(s, dt, " (system)\n");
+    } else {
+        msg(s, "System clock unavailable.\n");
+    }
 }
 
 #ifndef OS_SHELL_HOST_TEST
@@ -93,11 +104,13 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     } else if (equal(line, "clear")) {
         if (!os_tty_clear(&s->device)) put(s, "\033[2J\033[H");
     } else if (equal(line, "uptime")) {
-        uint64_t total = os_ticks() / OS_TICKS_PER_SECOND;
+        uint64_t ns = os_clock_monotonic_ns_v1();
+        if (ns == OS_CLOCK_UNAVAILABLE) { msg(s, "System clock unavailable.\n"); return true; }
+        uint64_t total = ns / OS_NS_PER_SECOND;
         decimal(s, total / 3600); put(s, ":"); number(s, total / 60 % 60, 10, 2);
         put(s, ":"); number(s, total % 60, 10, 2); put(s, "\n");
-    } else if (equal(line, "date")) {
-        show_clock(s);
+    } else if (equal(line, "date") || equal(line, "date rtc")) {
+        show_clock(s, line[4] != 0);
     } else if (equal(line, "uname")) {
         put(s, "Meridian OS x86_64\n");
     } else if (equal(line, "whoami")) {
