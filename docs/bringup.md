@@ -35,6 +35,9 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   不支持现代 virtio PCI、通用磁盘、文件系统或生产 DMA 隔离。实现参考
   [OASIS Virtio 1.2 规范](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)的传统 PCI 接口、
   分离式队列和块设备章节；没有复制外部驱动源码。
+  启动日志 `DMA v1: vd0 coherent direct queue; no IOMMU isolation` 表示首个 Virtio
+  队列已启用，使用一致性内存和直接总线地址，不代表设备被硬件隔离。若出现
+  `VIRTIO-BLK: FAIL DMA`，检查 COM1 的绑定、分配或激活错误，不应绕过失败继续写盘。
 - 当前没有用户态、SMP、APIC、USB 输入、运行时固件服务或 Secure Boot。
   早期 PE 映像除启动栈和保护页外仍未按代码与数据拆分权限，不能当作生产级内存防护。实机和 ARM64 尚未验证。
 

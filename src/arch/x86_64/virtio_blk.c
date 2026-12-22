@@ -1,5 +1,6 @@
 #include <os/arch.h>
 #include <os/disk_layout.h>
+#include <os/dma.h>
 #include <os/interrupts.h>
 #include <os/install_io.h>
 #include <os/locale.h>
@@ -56,14 +57,26 @@ _Static_assert(sizeof(struct descriptor) == 16, "descriptor ABI");
 _Static_assert(offsetof(struct available_ring, ring) == 4, "available ring ABI");
 _Static_assert(offsetof(struct used_ring, ring) == 4, "used ring ABI");
 
-/* Both boot paths pin and identity-map the whole kernel image. Even on
- * timeout, never free a buffer that might still be accessible to the device. */
+/* Control is shared for the queue lifetime. Keep the driver's state,
+ * software staging data and handles outside the DMA area. */
+struct virtio_control {
+    uint8_t queue[8 * ALIGN];
+    struct request_header header;
+    uint8_t status;
+};
+_Static_assert(offsetof(struct virtio_control, queue) == 0, "queue PFN must be first");
+_Static_assert(sizeof(struct os_dma_device_v1) == 16 &&
+               sizeof(struct os_dma_buffer_v1) == 24 &&
+               sizeof(struct os_dma_mapping_v1) == 32, "DMA v1 ABI");
+
 enum disk_kind { UNRECOGNIZED, DEMO, TARGET, INSTALLED, BLANK, PROTECTED };
 struct drive {
-    _Alignas(ALIGN) uint8_t queue[8 * ALIGN];
+    struct os_dma_device_v1 dma;
+    struct os_dma_buffer_v1 control, payload;
+    struct os_dma_mapping_v1 ring;
+    struct virtio_control *shared;
     struct available_ring *avail;
     struct used_ring *completed;
-    struct request_header header;
     uint8_t sector[BYTES * SCAN_SECTORS];
     struct os_pci_function pci;
     const char *failure;
@@ -71,7 +84,7 @@ struct drive {
     uint32_t capacity, features, bar, subsystem, revision, epoch;
     uint64_t reported_sectors, identity;
     uint16_t count, io, previous_command;
-    uint8_t status, type, state, port, sata_index;
+    uint8_t type, state, port, sata_index;
     bool installing, data_ready, supports_flush, replacing;
 #if OS_SHELL_INSTALLER
     bool snapshot_valid;
@@ -167,6 +180,8 @@ static bool fail(const char *why) {
     }
 #endif
     if (unit->io) {
+        // After queue publication, even a reset may be unconfirmed. Never
+        // unmap or recycle any of this failed device's buffers this boot.
         os_out8(unit->io + STATUS, 0);
         os_pci_set_command(&unit->pci, unit->previous_command & ~PCI_MASTER);
         unit->io = 0;
@@ -216,13 +231,25 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
     /* One request in flight. A release publishes the entire chain before
      * the index, acquire pairs completion with the device's writes. The
      * two 16-bit indices wrap independently of ring slots. */
-    struct descriptor *desc = (void *)unit->queue;
-    unit->header = (struct request_header){op, 0, lba};
-    unit->status = 0xff;
-    desc[0] = (struct descriptor){(uintptr_t)&unit->header, sizeof unit->header, DESC_NEXT, flush ? 2 : 1};
-    desc[1] = (struct descriptor){(uintptr_t)unit->sector, blocks * BYTES,
-                                      DESC_NEXT | (write ? 0 : DESC_WRITE), 2};
-    desc[2] = (struct descriptor){(uintptr_t)&unit->status, 1, DESC_WRITE, 0};
+    struct virtio_control *shared = unit->shared;
+    struct descriptor *desc = (void *)shared->queue;
+    struct os_dma_mapping_v1 data = {0};
+    const unsigned bytes = blocks * BYTES;
+    if (!flush) {
+        // For reads, preserve the caller's anti-stale readback pattern as
+        // well. No caller pointer or driver metadata enters the descriptors.
+        __builtin_memcpy(unit->payload.cpu, unit->sector, bytes);
+        data = os_dma_map_v1(unit->dma, unit->payload, 0, bytes,
+                             write ? OS_DMA_TO_DEVICE_V1 : OS_DMA_FROM_DEVICE_V1);
+        if (!data.token) return fail("cannot submit DMA payload");
+    }
+    shared->header = (struct request_header){op, 0, lba};
+    shared->status = 0xff;
+    desc[0] = (struct descriptor){unit->ring.bus + offsetof(struct virtio_control, header),
+                                 sizeof shared->header, DESC_NEXT, flush ? 2 : 1};
+    desc[1] = (struct descriptor){data.bus, bytes, DESC_NEXT | (write ? 0 : DESC_WRITE), 2};
+    desc[2] = (struct descriptor){unit->ring.bus + offsetof(struct virtio_control, status),
+                                 1, DESC_WRITE, 0};
     const uint16_t old = unit->avail->index, next = (uint16_t)(old + 1);
     const unsigned slot = old % unit->count;
     unit->avail->ring[slot] = 0;
@@ -237,8 +264,13 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
         __asm__ volatile("pause");
     }
     if (used != next || unit->completed->ring[slot].id != 0 ||
-        unit->completed->ring[slot].length != ((write || flush) ? 1 : blocks * BYTES + 1) || unit->status != BLK_OK)
+        unit->completed->ring[slot].length != ((write || flush) ? 1 : blocks * BYTES + 1) || shared->status != BLK_OK)
         return fail("invalid completion or I/O error");
+    if (!flush) {
+        if (!os_dma_unmap_v1(unit->dma, unit->payload, data))
+            return fail("DMA completion rejected");
+        if (!write) __builtin_memcpy(unit->sector, unit->payload.cpu, bytes);
+    }
     return true;
 }
 
@@ -291,6 +323,33 @@ static bool check_fixture(void) {
     return true;
 }
 
+static const char *prepare_dma(void) {
+    // Legacy queue PFNs have 32 bits and describe 4 KiB pages. Keep the
+    // control block and payload in this same conservative 44-bit window.
+    unit->dma = os_dma_open_v1(&unit->pci, unit, 44, OS_DMA_DIRECT_V1);
+    if (!unit->dma.token) return "DMA binding rejected";
+    unit->control = os_dma_alloc_v1(unit->dma, sizeof(struct virtio_control),
+                                   ALIGN, OS_DMA_BIDIRECTIONAL_V1);
+    if (unit->control.token) {
+        unit->payload = os_dma_alloc_v1(unit->dma, sizeof unit->sector,
+                                       BYTES, OS_DMA_BIDIRECTIONAL_V1);
+        if (unit->payload.token) {
+            unit->ring = os_dma_map_v1(unit->dma, unit->control, 0, unit->control.bytes,
+                                       OS_DMA_BIDIRECTIONAL_V1);
+            if (unit->ring.token) {
+                unit->shared = unit->control.cpu;
+                return NULL;
+            }
+            (void)os_dma_free_v1(unit->dma, unit->payload);
+        }
+        (void)os_dma_free_v1(unit->dma, unit->control);
+    }
+    // Addresses have not been published to the device yet.
+    (void)os_dma_close_v1(unit->dma);
+    return !unit->control.token ? "DMA queue allocation rejected" :
+           !unit->payload.token ? "DMA payload allocation rejected" : "DMA queue mapping rejected";
+}
+
 static bool setup_virtio(unsigned index) {
     if (unit->type != OS_INSTALL_DISK_VIRTIO) return false;
     unit->bar = os_pci_read32(&unit->pci, 0x10);
@@ -303,10 +362,6 @@ static bool setup_virtio(unsigned index) {
     for (unsigned i = 0; i < index; ++i) {
         if (drives[i].io && ((unit->bar & ~31u) == (drives[i].bar & ~31u))) return false;
     }
-    const uintptr_t base = (uintptr_t)&unit->queue;
-    if ((base & 4095) || (base >> 12) > UINT32_MAX)
-        return fail("queue outside legacy DMA range");
-
     unit->previous_command = (uint16_t)os_pci_read32(&unit->pci, 4);
     const uint16_t command = unit->previous_command | PCI_IO | PCI_DISABLE_INTX;
     os_pci_set_command(&unit->pci, command & ~PCI_MASTER);
@@ -341,16 +396,28 @@ static bool setup_virtio(unsigned index) {
     // Both rings have two 16-bit control words and a trailing event field.
     const size_t avail_end = available_at + 6 + 2 * unit->count;
     const size_t used_at = (avail_end + ALIGN - 1) & ~(size_t)(ALIGN - 1);
-    if (used_at + 6 + 8 * unit->count > sizeof unit->queue)
+    if (used_at + 6 + 8 * unit->count > sizeof unit->shared->queue)
         return fail("queue layout exceeds DMA buffer");
-    unit->avail = (void *)(unit->queue + available_at);
-    unit->completed = (void *)(unit->queue + used_at);
+    // Some legacy transports re-enable bus mastering during negotiation.
+    // The queue is still empty. Reassert the disabled state before claiming
+    // any pages; the DMA HAL verifies the live PCI command and identity.
+    os_pci_set_command(&unit->pci, command & ~PCI_MASTER);
+    const char *error = prepare_dma();
+    if (error) return fail(error);
+    const uint64_t base = unit->ring.bus;
+    unit->avail = (void *)(unit->shared->queue + available_at);
+    unit->completed = (void *)(unit->shared->queue + used_at);
     unit->avail->flags = NO_INTERRUPT;
     os_out32(unit->io + QUEUE_PFN, (uint32_t)(base >> 12));
     if (os_in32(unit->io + QUEUE_PFN) != (base >> 12))
         return fail("queue address rejected");
     os_pci_set_command(&unit->pci, command | PCI_MASTER);
     os_out8(unit->io + STATUS, READY);
+    if ((os_pci_read32(&unit->pci, 4) & (PCI_IO | PCI_MASTER)) != (PCI_IO | PCI_MASTER) ||
+        os_in8(unit->io + STATUS) != READY)
+        return fail("DMA activation rejected");
+    os_log("DMA v1: vd"); os_log_uint(index);
+    os_log(" coherent direct queue; no IOMMU isolation\n");
     return true;
 }
 
@@ -556,7 +623,7 @@ static bool recheck_device(bool *changed) {
            os_pci_read32(&unit->pci, 0x2c) == unit->subsystem &&
            os_pci_read32(&unit->pci, 8) == unit->revision &&
            os_in8(unit->io + STATUS) == READY &&
-           os_in32(unit->io + QUEUE_PFN) == ((uintptr_t)&unit->queue >> 12) &&
+           os_in32(unit->io + QUEUE_PFN) == (unit->ring.bus >> 12) &&
            os_in32(unit->io + HOST_FEATURES) == unit->features &&
            os_in32(unit->io + CAPACITY) == unit->capacity &&
            !os_in32(unit->io + CAPACITY + 4);

@@ -10,9 +10,10 @@
 #define FIRST_FRAME (0x100000u / OS_PAGE_SIZE)
 
 enum frame_use {
-    RESERVED, FREE, PAGE, TABLE, HEAP, KVMEM, RUN_SINGLE, RUN_FIRST, RUN_BODY, RUN_LAST
+    RESERVED, FREE, PAGE, TABLE, HEAP, KVMEM, RUN_SINGLE, RUN_FIRST, RUN_BODY, RUN_LAST,
+    DMA_SINGLE, DMA_FIRST, DMA_BODY, DMA_LAST
 };
-_Static_assert(RUN_LAST < 16, "frame state must fit in a nibble");
+_Static_assert(DMA_LAST < 16, "frame state must fit in a nibble");
 static uint8_t frames[FRAME_COUNT / 2];
 static size_t low_cursor, high_cursor, limit;
 static bool high_memory_online;
@@ -190,7 +191,7 @@ static size_t align_frame(size_t frame, size_t align) {
     return (frame + align - 1) & ~(align - 1);
 }
 
-uint64_t os_page_run_alloc_v1(size_t pages, size_t align, uint64_t min, uint64_t max) {
+static uint64_t run_alloc(size_t pages, size_t align, uint64_t min, uint64_t max, bool dma) {
     size_t begin, end;
     if (!pages || pages > available || !align || align > FRAME_COUNT ||
         (align & (align - 1)) || !run_bounds(min, max, &begin, &end))
@@ -209,6 +210,7 @@ uint64_t os_page_run_alloc_v1(size_t pages, size_t align, uint64_t min, uint64_t
             enum frame_use use = pages == 1 ? RUN_SINGLE :
                                  j == 0 ? RUN_FIRST :
                                  j == pages - 1 ? RUN_LAST : RUN_BODY;
+            if (dma) use = (enum frame_use)(use - RUN_SINGLE + DMA_SINGLE);
             set_state(i + j, use);
         }
         available -= pages;
@@ -217,19 +219,31 @@ uint64_t os_page_run_alloc_v1(size_t pages, size_t align, uint64_t min, uint64_t
     return 0;
 }
 
-bool os_page_run_free_v1(uint64_t base, size_t pages) {
+uint64_t os_page_run_alloc_v1(size_t pages, size_t align, uint64_t min, uint64_t max) {
+    return run_alloc(pages, align, min, max, false);
+}
+
+static bool run_free(uint64_t base, size_t pages, bool dma) {
     const size_t i = base / OS_PAGE_SIZE;
     if (!pages || base % OS_PAGE_SIZE || i >= limit || pages > limit - i)
         return false;
     if (pages == 1) {
-        if (state(i) != RUN_SINGLE)
+        if (state(i) != (dma ? DMA_SINGLE : RUN_SINGLE))
             return false;
     } else {
-        if (state(i) != RUN_FIRST || state(i + pages - 1) != RUN_LAST)
+        if (state(i) != (dma ? DMA_FIRST : RUN_FIRST) ||
+            state(i + pages - 1) != (dma ? DMA_LAST : RUN_LAST))
             return false;
         for (size_t j = 1; j < pages - 1; ++j)
-            if (state(i + j) != RUN_BODY)
+            if (state(i + j) != (dma ? DMA_BODY : RUN_BODY))
                 return false;
+    }
+    if (dma) {
+        // Coherent direct DMA only. The owner has observed completion and
+        // invalidated its mapping before releasing the private run.
+        volatile uint64_t *words = (volatile uint64_t *)(uintptr_t)base;
+        for (size_t j = 0; j < pages * (OS_PAGE_SIZE / sizeof *words); ++j)
+            words[j] = 0;
     }
     // Only modify state after the entire span has been authenticated by its
     // allocator markers, never merge adjacent allocations into one free.
@@ -242,6 +256,23 @@ bool os_page_run_free_v1(uint64_t base, size_t pages) {
         high_cursor = high;
     available += pages;
     return true;
+}
+
+bool os_page_run_free_v1(uint64_t base, size_t pages) {
+    return run_free(base, pages, false);
+}
+
+size_t os_dma_page_size_v1(void) { return OS_PAGE_SIZE; }
+
+uint64_t os_dma_pages_alloc_v1(size_t pages, size_t alignment, uint64_t max) {
+    if (!high_memory_online) return 0;
+    uint64_t base = run_alloc(pages, alignment, 0, max, true);
+    if (base) __builtin_memset((void *)(uintptr_t)base, 0, pages * OS_PAGE_SIZE);
+    return base;
+}
+
+bool os_dma_pages_free_v1(uint64_t base, size_t pages) {
+    return run_free(base, pages, true);
 }
 
 /* A heap page holds a list of adjacent, aligned blocks. Split on allocation,
