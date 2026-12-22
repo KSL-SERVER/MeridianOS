@@ -34,6 +34,7 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
         }
         // PIT also wakes the loop for the polled serial backend.
         if (!worked) os_scheduler_wait();
+        else os_thread_yield();  // A busy console must also offer time to workers.
     }
 }
 
