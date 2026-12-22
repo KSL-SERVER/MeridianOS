@@ -5,6 +5,8 @@
 // one installer- or disk-manager-created DATA partition, with verified bounds.
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
+mod remove_args;
+
 const SECTOR: usize = 512;
 const CAPACITY: u32 = 126976;
 const RESERVED: u32 = 32;
@@ -117,6 +119,10 @@ fn cluster_lba(c: u32) -> Result<u32> {
 #[derive(Clone, Copy)]
 struct Entry { name: Name, is_dir: bool, size: usize, cluster: u32 }
 impl Entry {
+    fn matches(self, other: Entry) -> bool {
+        self.cluster == other.cluster && self.size == other.size
+            && self.is_dir == other.is_dir && same(&self.name, &other.name)
+    }
     fn decode(e: &[u8]) -> Result<Self> {
         let mut name = [0;11];
         set(&mut name, 0, e.get(..11).ok_or(Invalid)?);
@@ -200,12 +206,14 @@ struct State {
     cache: Block,
     sessions: [Session;TTYS],
     used: usize,
-    check_dirs: [(u32,u32,usize);OWNED_MAX],
-    check_seen: [u32;OWNED_MAX],
+    // Bounded BFS scratch. During deletion a flag follows each directory
+    // and owned cluster in the selected subtree; no recursive stack growth.
+    check_dirs: [(u32,u32,usize,bool);OWNED_MAX],
+    check_seen: [(u32,bool);OWNED_MAX],
 }
 const STATE: State = State {
     disk: None, offlined: false, cached: u32::MAX, cache: [0;SECTOR], sessions: [SESSION;TTYS], used: 0,
-    check_dirs: [(0,0,0);OWNED_MAX], check_seen: [0;OWNED_MAX],
+    check_dirs: [(0,0,0,false);OWNED_MAX], check_seen: [(0,false);OWNED_MAX],
 };
 impl State {
     fn on_error(&mut self, error: Error) {
@@ -279,17 +287,23 @@ impl State {
         Ok(p)
     }
     #[inline(never)]
-    fn validate(&mut self) -> Result<()> {
+    fn validate(&mut self, cut: Option<Slot>, recursive: bool) -> Result<()> {
         // Full reachable tree validation, bounded independently of disk data.
         // Reject duplicate names, cycles and cross-linked clusters before any
         // Shell write. Orphan clusters are left alone for offline fsck.
-        self.check_dirs[0] = (ROOT,ROOT,0);
-        self.check_seen[0] = ROOT;
+        self.cached = u32::MAX;
+        self.check_dirs[0] = (ROOT,ROOT,0,false);
+        self.check_seen[0] = (ROOT,false);
+        let mut found = false;
         let (mut used,mut head,mut tail) = (1,0,1);
         if self.fat(ROOT)? < EOC_MIN { return Err(Invalid); }
         while head < tail {
-            let &(dir,parent,depth) = self.check_dirs.get(head).ok_or(Limit)?;
+            let &(dir,parent,depth,inside) = self.check_dirs.get(head).ok_or(Limit)?;
             head += 1;
+            if inside && self.sessions.iter().any(|q| q.cwd.cluster() == dir ||
+                q.draft.as_ref().is_some_and(|d| d.parent == dir)) {
+                return Err(Busy);
+            }
             let mut b = [0;SECTOR];
             self.contents(dir, &mut b)?;
             if dir != ROOT {
@@ -312,18 +326,28 @@ impl State {
                 }
                 *names.get_mut(name_count).ok_or(Limit)? = e.name;
                 name_count += 1;
+                if inside && !recursive { return Err(NonEmpty); }
+                let mut selected = inside;
+                if let Some(target) = cut {
+                    if target.parent == dir && target.index == item.index {
+                        if !e.matches(target.entry) { return Err(Invalid); }
+                        selected = true;
+                        found = true;
+                    }
+                }
                 for c in self.clusters(e)?.into_iter().filter(|&c| c != 0) {
-                    if self.check_seen.iter().take(used).any(|&id| id == c) { return Err(Invalid); }
-                    *self.check_seen.get_mut(used).ok_or(Limit)? = c;
+                    if self.check_seen.iter().take(used).any(|&(id, _)| id == c) { return Err(Invalid); }
+                    *self.check_seen.get_mut(used).ok_or(Limit)? = (c, selected);
                     used += 1;
                 }
                 if e.is_dir {
                     if depth >= DEPTH_MAX { return Err(Limit); }
-                    *self.check_dirs.get_mut(tail).ok_or(Limit)? = (e.cluster, dir, depth+1);
+                    *self.check_dirs.get_mut(tail).ok_or(Limit)? = (e.cluster, dir, depth+1, selected);
                     tail += 1;
                 }
             }
         }
+        if cut.is_some() && !found { return Err(Invalid); }
         self.used = used;
         Ok(())
     }
@@ -339,12 +363,19 @@ impl State {
         }
         if used == take { Ok(chain) } else { Err(Full) }
     }
-    #[inline(never)]
     fn set_slot(&self, dir: u32, index: usize, bytes: &Dentry) -> Result<()> {
+        self.set_slot_if(dir, index, bytes, None)
+    }
+    #[inline(never)]
+    fn set_slot_if(&self, dir: u32, index: usize, bytes: &Dentry, expected: Option<Entry>) -> Result<()> {
         if index >= SLOTS { return Err(Invalid); }
         let mut b = [0;SECTOR];
         self.contents(dir,&mut b)?;
         let off = index * 32;
+        if let Some(entry) = expected {
+            let actual = Entry::decode(b.get(off..off+32).ok_or(Invalid)?)?;
+            if !actual.matches(entry) { return Err(Invalid); }
+        }
         if get(&b, off) == 0 && index+1 < SLOTS { set(&mut b, off+32, &[0]); }
         set(&mut b, off, bytes);
         self.disk()?.write(cluster_lba(dir)?, &b)?;
@@ -407,12 +438,44 @@ impl State {
         self.set_slot(parent, index, &e.encode())?;
         self.free_chain(old_chain)
     }
-    fn unlink(&mut self, slot: Slot) -> Result<()> {
-        let chain = self.clusters(slot.entry)?;
+    fn detach(&self, slot: Slot) -> Result<()> {
         let mut deleted = [0;32];
         set(&mut deleted, 0, &[0xe5]);
-        self.set_slot(slot.parent,slot.index,&deleted)?;
+        self.set_slot_if(slot.parent, slot.index, &deleted, Some(slot.entry))
+    }
+    fn unlink(&mut self, slot: Slot) -> Result<()> {
+        let chain = self.clusters(slot.entry)?;
+        self.detach(slot)?;
         self.free_chain(chain)
+    }
+    fn remove(&mut self, cwd: u32, args: &[u8]) -> Result<()> {
+        let options = remove_args::parse(args).ok_or(Input)?;
+        let place = match self.place(cwd, options.path, false) {
+            Err(NoEntry) if options.force => return Ok(()),
+            result => result?,
+        };
+        let name = place.name.ok_or(Input)?;
+        if self.busy(place.parent, &name) { return Err(Busy); }
+        let slot = match place.slot {
+            Some(slot) => slot,
+            None if options.force => return Ok(()),
+            None => return Err(NoEntry),
+        };
+        // Resolve and validate the *entire* reachable ownership graph, so
+        // an outside link into this tree cannot be silently invalidated.
+        self.validate(Some(slot), options.recursive)?;
+        // The one directory entry is the commit point. Flush its removal
+        // BEFORE releasing clusters; I/O failure can leave orphans for
+        // offline repair, never reachable files backed by freed clusters.
+        self.detach(slot)?;
+        for i in 1..self.used {
+            let &(cluster, selected) = self.check_seen.get(i).ok_or(Invalid)?;
+            if selected {
+                self.set_fat(cluster, 0)?;
+                self.used -= 1;
+            }
+        }
+        self.disk()?.flush()
     }
     fn place(&self, cwd: u32, path: &[u8], dir_ok: bool) -> Result<Place> {
         if path.is_empty() { return Err(Input); }
@@ -548,9 +611,14 @@ impl State {
         let session = self.sessions.get(i).ok_or(Input)?;
         let cwd = session.cwd.cluster();
         let (cmd,args)=word(line);
+        if cmd == b"rm" {
+            self.disk()?;
+            self.remove(cwd, args)?;
+            return Ok(true);
+        }
         let (path,tail)=word(args);
         match cmd {
-            b"ls" | b"cd" | b"mkdir" | b"touch" | b"rm" | b"cat" | b"edit" |
+            b"ls" | b"cd" | b"mkdir" | b"touch" | b"cat" | b"edit" |
             b"pwd" | b"df" => if !tail.is_empty() { return Err(Input); },
             b"cp" | b"mv" => if tail.is_empty() || !word(tail).1.is_empty() { return Err(Input); },
             b"write" => if tail.is_empty() { return Err(Input); },
@@ -623,19 +691,6 @@ impl State {
                             self.replace(parent,name,&text,None,false)?;
                             if cmd==b"mv" { self.unlink(from)?; }
                         }
-                    }
-                    b"rm"=>{
-                        let slot=p.slot.ok_or(NoEntry)?;
-                        if slot.entry.is_dir {
-                            let dir=slot.entry.cluster;
-                            if self.sessions.iter().any(|q| q.cwd.cluster()==dir || q.draft.is_some_and(|d|d.parent==dir)) {
-                                return Err(Busy);
-                            }
-                            let mut b=[0;SECTOR];
-                            self.contents(dir,&mut b)?;
-                            if slots_in(dir,&b).any(|s|s.map_or(true,|s|s.index>=2)) { return Err(NonEmpty); }
-                        }
-                        self.unlink(slot)?;
                     }
                     b"mkdir"=>{
                         if p.slot.is_some() { return Err(Exists); }
@@ -757,7 +812,7 @@ fn mount(s:&mut State,disk:Disk)->Result<()> {
         }
     }
     s.disk=Some(disk);
-    s.validate()
+    s.validate(None, false)
 }
 /// # Safety
 /// io is null or points to a readable, aligned ABI header and storage of

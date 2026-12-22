@@ -733,7 +733,8 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
     if (install_command(s, line)) return;
 #endif
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
-    if (os_shell_files_command_v1(s->index, line, len, language_id(), write_span, s)) return;
+    if (os_shell_file_commands_v1(s, line, language_id(), write_span, s) ||
+        os_shell_files_command_v1(s->index, line, len, language_id(), write_span, s)) return;
 #endif
 #if OS_SHELL_LOCALE
     const char *lang_arg = argument(line, "lang");
@@ -857,6 +858,7 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
 #endif
     s->install_mode = 0;
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    s->remove.phase = 0;
     os_shell_files_open_v1(index);
 #endif
     put(s, "Meridian OS | "); tty_name(s);
@@ -887,6 +889,13 @@ bool os_shell_poll(struct os_shell *s) {
     char input[OS_TTY_LINE_MAX];
     const int n = os_chardev_read(&s->device, input, s->raw ? 1 : sizeof input);
     if (!n || n == OS_CHARDEV_INVALID) return false;
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (s->remove.phase) {
+        os_shell_remove_event_v1(s, n, language_id(), write_span, s);
+        if (!s->remove.phase) prompt(s);
+        return true;
+    }
+#endif
 #if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
     if (s->disk.step) {
         os_shell_disk_event_v1(s, n);
@@ -944,6 +953,9 @@ bool os_shell_poll(struct os_shell *s) {
 #endif
 #if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
     if (s->disk.step) return true;
+#endif
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (s->remove.phase) return true;
 #endif
     if (!s->raw) prompt(s);
     return true;

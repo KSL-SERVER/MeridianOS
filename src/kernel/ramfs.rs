@@ -2,8 +2,10 @@
 
 // Stage 2 shell workspace, not the stage 3 persistent VFS. A node owns a
 // single fixed block. Directories store only a parent ID and a name. No
-// links or recursive removal: every non-root node has exactly one parent.
+// links: every non-root node has exactly one parent.
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
+
+mod remove_args;
 
 const SLOTS: usize = 32;
 const BLOCK: usize = 1024;
@@ -251,6 +253,50 @@ impl Fs {
         self.get_mut(dest)?.rename(parent, name);
         Ok(())
     }
+    fn remove(&mut self, cwd: usize, args: &[u8]) -> Result<()> {
+        let options = remove_args::parse(args).ok_or(Invalid)?;
+        let place = match self.locate(cwd, options.path, false) {
+            Err(Missing) if options.force => return Ok(()),
+            result => result?,
+        };
+        self.writable(place.parent, place.name)?;
+        let index = match place.id {
+            Some(ROOT) => return Err(Invalid),
+            Some(id) => id,
+            None if options.force => return Ok(()),
+            None => return Err(Missing),
+        };
+
+        // Iterative transitive closure: nodes need not be in creation or
+        // parent order after mv. No recursion or unbounded kernel stack use.
+        let mut selected = [false; SLOTS + 1];
+        *selected.get_mut(index).ok_or(Invalid)? = true;
+        for _ in 0..SLOTS {
+            let mut changed = false;
+            for (id, n) in self.nodes.iter().enumerate().skip(1) {
+                if n.kind == 0 || *selected.get(id).ok_or(Invalid)? { continue; }
+                if *selected.get(n.parent).ok_or(Invalid)? {
+                    if !options.recursive { return Err(NotEmpty); }
+                    *selected.get_mut(id).ok_or(Invalid)? = true;
+                    changed = true;
+                }
+            }
+            if !changed { break; }
+        }
+        // Check both terminals before changing even one node. An unsaved
+        // editor may own a name that does not yet occupy a file slot.
+        for s in &self.sessions {
+            if *selected.get(s.cwd).ok_or(Invalid)?
+                || (s.draft.kind == FILE && *selected.get(s.draft.parent).ok_or(Invalid)?) {
+                return Err(Busy);
+            }
+        }
+        for (n, remove) in self.nodes.iter_mut().zip(selected).skip(1) {
+            if remove { *n = Node::EMPTY; }
+        }
+        Ok(())
+    }
+
     fn edit(&mut self, tty: usize, line: &[u8], out: &Output) -> Result<()> {
         let draft = &mut self.sessions.get_mut(tty).ok_or(Invalid)?.draft;
         let body = &mut draft.body;
@@ -297,9 +343,13 @@ impl Fs {
         }
         let cwd = session.cwd;
         let (cmd, args) = word(line);
+        if cmd == b"rm" {
+            self.remove(cwd, args)?;
+            return Ok(true);
+        }
         let (path, tail) = word(args);
         match cmd {
-            b"ls" | b"cd" | b"mkdir" | b"touch" | b"rm" | b"cat" | b"edit" |
+            b"ls" | b"cd" | b"mkdir" | b"touch" | b"cat" | b"edit" |
             b"pwd" | b"df" => if !tail.is_empty() { return Err(Syntax); },
             b"cp" | b"mv" => if tail.is_empty() || !word(tail).1.is_empty() { return Err(Syntax); },
             b"write" => if tail.is_empty() { return Err(Syntax); },
@@ -338,14 +388,6 @@ impl Fs {
                 out.write(file.body.bytes());
             }
             b"cp" | b"mv" => self.transfer(place, cwd, tail, cmd == b"mv")?,
-            b"rm" => {
-                let index = id.ok_or(Missing)?;
-                self.writable(parent, name)?;
-                if self.sessions.iter().any(|s| s.cwd == index ||
-                        (s.draft.kind == FILE && s.draft.parent == index)) { return Err(Busy); }
-                if self.nodes.iter().any(|n| n.kind != 0 && n.parent == index) { return Err(NotEmpty); }
-                *self.get_mut(index)? = Node::EMPTY;
-            }
             _ => {
                 self.writable(parent, name)?;
                 if let Some(i) = id {

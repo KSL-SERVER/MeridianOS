@@ -3,6 +3,9 @@
 
 #include <os/tty.h>
 #include <os/shell_modules.h>
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+#include <os/shell_file_commands.h>
+#endif
 #if OS_SHELL_TOOLS && !defined(OS_SHELL_HOST_TEST)
 #include <os/shell_disk.h>
 #endif
@@ -19,6 +22,9 @@ struct os_shell {
     unsigned index;
     bool raw;
     struct os_termios saved;
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    struct os_shell_remove_v1 remove;
+#endif
 #if OS_SHELL_TOOLS
 #ifndef OS_SHELL_HOST_TEST
     struct os_shell_disk_v1 disk;

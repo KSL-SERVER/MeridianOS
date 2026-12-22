@@ -28,8 +28,8 @@ export VERSION
 # Only consume the reviewed GitHub archive snapshot, never the moving main.
 TOOLS_URL := https://raw.githubusercontent.com/SDCOM-0415/MeridianOS-archive
 # Release label for diagnostics only; raw URLs always pin the full commit.
-TOOLS_REF := archive-snapshot-8ce2a2f
-TOOLS_COMMIT := 8ce2a2f8082c3ed1ae9c066887f6ebe15a47f862
+TOOLS_REF := archive-snapshot-0d06084
+TOOLS_COMMIT := 0d06084e6aa7020f2326897006c4d8359c4ba1a0
 # SHA-256:relative-path is both the download allowlist and the integrity pin.
 TOOLS_SHA256 := \
     99bf82f996c3394a1efa0fef3333a21cb28c0781a139a7201cf55e0c0180976b:scripts/bios_image.py \
@@ -37,7 +37,7 @@ TOOLS_SHA256 := \
     b0726905d936afb736c064ff2f77f11bf67c02f9f76a713e035960ca40a0ba3a:scripts/virtio_test_image.py \
     5049cee5e675a85dfdb22934c83fae003c741576864790e1380e1edfa68f04a2:tests/boot_map.c \
     7a9031213e66704d9c350264919e2f15ebd504fd835b4388de26aada26ff492b:tests/console.c \
-    cdbeb294897818b027f8eca7491a17268ccdfe590a9bb41c4639d41a6c729a76:tests/shell.c \
+    af9ee0962e400be1024d5abf7045b7c78d69e6ca4d0bc924aa7ddf7941c82da3:tests/shell.c \
     ded530ece3e4fb26aef840b4da675da736319410ca980b6b09ec9f3a96827f14:tests/surface.c \
     610d787ef8d7634aef0ef284f9e75b323815b6aab3c0a1a53326e71ee28a4fb8:tests/tty.c \
     6b0f64c5b07a653b592fb3b64e285bb99e07f8f15e7134fe4095bf6cf13bfaf4:tests/test_bios_image.py \
@@ -185,6 +185,8 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
 
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/remove_args.rs
+
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
@@ -193,7 +195,7 @@ $(HOST_TTY): $(RUST_TTY) include/os/tty_input.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
-$(HOST_RAMFS): $(RUST_RAMFS) include/os/ramfs.h rust-toolchain.toml Makefile
+$(HOST_RAMFS): $(RUST_RAMFS) src/kernel/remove_args.rs include/os/ramfs.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
@@ -326,7 +328,7 @@ $(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
+$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/shell_glob.c src/kernel/shell_file_commands.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) Makefile
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -I$(BUILD)/generated -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) -o $@
 
