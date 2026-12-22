@@ -8,6 +8,8 @@
 #define PRESENT  UINT64_C(1)
 #define WRITABLE UINT64_C(2)
 #define UNCACHED UINT64_C(0x18) // PCD | PWT: PAT entry 3, checked before use
+#define PS       UINT64_C(0x80) // page-size bit in a directory entry, not a PTE
+#define SIZE_2M  (UINT64_C(1) << 21)
 #define ADDRESS  UINT64_C(0x000ffffffffff000)
 #define NO_EXEC  (UINT64_C(1) << 63)
 #define WP       (UINT64_C(1) << 16)
@@ -26,6 +28,68 @@ _Static_assert((VM_BASE & ((UINT64_C(1) << 39) - 1)) == 0 && VM_TABLES <= PTE_CO
                "virtual window must fit the first page directory");
 static uint64_t *vm_tables[VM_TABLES];
 static uint64_t vm_flags, boot_guard_low, boot_guard_high;
+
+// Snapshot only. Do not change firmware MTRRs or try to merge ranges
+// with different memory types (Intel SDM Vol. 3A, Large Page Size
+// Considerations). Metadata is local to os_paging_init, before IRQs.
+enum {
+    CPUID_PSE = 1u << 3, CPUID_MTRR = 1u << 12,
+    MTRR_CAP = 0xfe, MTRR_DEF = 0x2ff, MTRR_BASE = 0x200,
+    MTRR_ENABLE = 1u << 11, MTRR_VALID = 1u << 11, MTRR_WB = 6, MAX_VARIABLE = 32
+};
+struct cache_range { uint64_t start, end; bool wb; };
+struct boot_large_pages {
+    struct cache_range range[MAX_VARIABLE];
+    size_t count;
+    bool default_wb;
+    uint64_t limit, leaves, splits;
+};
+
+static bool known_cache_type(uint64_t msr) {
+    const unsigned type = msr & 255;
+    return type == 0 || type == 1 || type == 4 || type == 5 || type == MTRR_WB;
+}
+
+static bool large_page_policy(struct boot_large_pages *p, uint32_t features, unsigned bits,
+                              uint64_t (*read)(uint32_t)) {
+    if (!(features & CPUID_PSE) || !(features & CPUID_MTRR) || bits < 36 || bits > 52)
+        return false;
+    const unsigned count = read(MTRR_CAP) & 255;
+    const uint64_t def = read(MTRR_DEF);
+    if (!count || count > MAX_VARIABLE || !(def & MTRR_ENABLE) || !known_cache_type(def))
+        return false;
+    p->limit = UINT64_C(1) << bits;
+    p->default_wb = (def & 255) == MTRR_WB;
+    const uint64_t address = (p->limit - 1) & ADDRESS;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint64_t mask = read(MTRR_BASE + 2*i + 1);
+        if (!(mask & MTRR_VALID)) continue;
+        const uint64_t base = read(MTRR_BASE + 2*i);
+        const uint64_t size = p->limit - (mask & address);
+        if (!known_cache_type(base) || (mask & ~(address | MTRR_VALID)) ||
+            (base & ~(address | UINT64_C(255))) ||
+            (size & (size - 1)) || ((base & ADDRESS) & (size - 1)))
+            return false;
+        p->range[p->count++] = (struct cache_range){
+            base & ADDRESS, (base & ADDRESS) + size, (base & 255) == MTRR_WB
+        };
+    }
+    return true;
+}
+
+// No fixed MTRRs above 1 MiB. A variable range touching this
+// 2 MiB candidate must cover it completely and be WB, or we use PTEs.
+static bool large_page_wb(const struct boot_large_pages *p, uint64_t pa) {
+    if (!pa || pa % SIZE_2M || pa >= p->limit) return false;
+    bool wb = p->default_wb;
+    for (size_t i = 0; i < p->count; ++i) {
+        const struct cache_range *r = &p->range[i];
+        if (r->end <= pa || r->start >= pa + SIZE_2M) continue;
+        if (!r->wb || r->start > pa || r->end < pa + SIZE_2M) return false;
+        wb = true;
+    }
+    return wb;
+}
 
 static uint64_t *new_table(void) {
     uint64_t *table = (uint64_t *)(uintptr_t)os_page_table_alloc();
@@ -80,57 +144,119 @@ void os_kvmem_unmap_page_v1(uintptr_t address) {
     if (!os_kvmem_frame_free_v1(physical)) os_panic("invalid kernel virtual page owner");
 }
 
-// Leaf writes are opt-in. Non-leaf entries allow writes; each leaf
-// independently limits access. Round scanout and EFI tail out to pages.
-static bool identity_map(uint64_t *root, uint64_t start, uint64_t end, uint64_t flags) {
+// Only follow table pointers. In particular an MMIO request overlapping
+// an existing large leaf must never treat the RAM it maps as a table.
+static uint64_t *descend(uint64_t *entry, bool create) {
+    if (!*entry && create) {
+        uint64_t *child = new_table();
+        if (!child) return NULL;
+        *entry = (uintptr_t)child | PRESENT | WRITABLE;
+    }
+    if (!(*entry & PRESENT) || (*entry & PS)) return NULL;
+    return (uint64_t *)(uintptr_t)(*entry & ADDRESS);
+}
+
+static uint64_t *directory_entry(uint64_t *root, uint64_t pa, bool create) {
+    for (unsigned shift = 39; shift > 21; shift -= 9) {
+        root = descend(&root[(pa >> shift) & 511], create);
+        if (!root) return NULL;
+    }
+    return &root[(pa >> 21) & 511];
+}
+
+// A non-NULL large-page policy is for the inactive kernel root only:
+// validated PE or admitted RAM, supervisor WB, no multi-range coalescing.
+static bool identity_map(uint64_t *root, uint64_t start, uint64_t end, uint64_t flags,
+                         struct boot_large_pages *large) {
     if (start < OS_PAGE_SIZE || start >= end || end > (UINT64_C(1) << 47))
+        return false;
+    if (large && (start % OS_PAGE_SIZE || (flags & ~(WRITABLE | NO_EXEC))))
         return false;
     start &= ADDRESS;
     // A later firmware or PCI mapping must not fill the console guards.
     if ((start <= boot_guard_low && boot_guard_low < end) ||
         (start <= boot_guard_high && boot_guard_high < end))
         return false;
-    for (uint64_t pa = start; pa < end; pa += OS_PAGE_SIZE) {
-        uint64_t *table = root;
-        for (unsigned shift = 39; shift > 12; shift -= 9) {
-            uint64_t *entry = &table[(pa >> shift) & 511];
-            if (!(*entry & PRESENT)) {
-                uint64_t *child = new_table();
-                if (!child)
-                    return false;
-                *entry = (uintptr_t)child | PRESENT | WRITABLE;
-            }
-            table = (uint64_t *)(uintptr_t)(*entry & ADDRESS);
+    for (uint64_t pa = start; pa < end;) {
+        uint64_t *entry = directory_entry(root, pa, true);
+        if (!entry) return false;
+        if (large && end - pa >= SIZE_2M && large_page_wb(large, pa)) {
+            if (*entry) return false;
+            *entry = pa | PRESENT | PS | flags;
+            ++large->leaves;
+            pa += SIZE_2M;
+            continue;
         }
+        uint64_t *table = descend(entry, true);
+        if (!table) return false;
         uint64_t *leaf = &table[(pa >> 12) & 511];
         if (*leaf) // A RAM/device conflict must not silently change cache type.
             return false;
         *leaf = pa | PRESENT | flags;
+        pa += OS_PAGE_SIZE;
     }
     return true;
 }
 
-static bool map_image(uint64_t *root, const struct os_boot_info *boot, uint64_t nx) {
+// Restrict edits to a freshly built, inactive, read-only WB image. Exact
+// matching excludes other owners, PAT, user and hardware A/D bits. Fill
+// all child entries before replacing a large leaf; OOM leaves it intact.
+static bool image_permissions(uint64_t *root, uint64_t start, uint64_t end,
+                              uint64_t initial, uint64_t final, struct boot_large_pages *large) {
+    if (start > end || start % OS_PAGE_SIZE || end % OS_PAGE_SIZE) return false;
+    for (uint64_t pa = start; pa < end;) {
+        uint64_t *entry = directory_entry(root, pa, false);
+        if (!entry) return false;
+        if (*entry & PS) {
+            const uint64_t base = pa & ~(SIZE_2M - 1);
+            if (!large || *entry != (base | PS | initial)) return false;
+            if (pa == base && end - pa >= SIZE_2M && final) {
+                *entry = pa | PS | final;
+                pa += SIZE_2M;
+                continue;
+            }
+            uint64_t *child = new_table();
+            if (!child) return false;
+            for (size_t i = 0; i < PTE_COUNT; ++i)
+                child[i] = (base + i * OS_PAGE_SIZE) | initial;
+            *entry = (uintptr_t)child | PRESENT | WRITABLE;
+            --large->leaves;
+            ++large->splits;
+        }
+        uint64_t *table = descend(entry, false);
+        if (!table) return false;
+        uint64_t *leaf = &table[(pa >> 12) & 511];
+        if (*leaf != (pa | initial)) return false;
+        *leaf = final ? pa | final : 0;
+        pa += OS_PAGE_SIZE;
+    }
+    return true;
+}
+
+static bool map_image(uint64_t *root, const struct os_boot_info *boot, uint64_t nx,
+                      struct boot_large_pages *large) {
     const struct os_boot_sections_v1 *s = os_boot_get_sections_v1(boot);
     if (!s || boot->stack_base % OS_PAGE_SIZE || !boot->stack_size ||
         boot->stack_size % OS_PAGE_SIZE || boot->stack_base < s->data_start + OS_PAGE_SIZE ||
         boot->stack_base >= s->data_end || s->data_end - boot->stack_base < OS_PAGE_SIZE ||
         boot->stack_size > s->data_end - boot->stack_base - OS_PAGE_SIZE)
         return false;
+    if (!identity_map(root, boot->image_base, boot->image_base + boot->image_size, nx, large))
+        return false;
     boot_guard_low = boot->stack_base - OS_PAGE_SIZE;
     boot_guard_high = boot->stack_base + boot->stack_size;
+    const uint64_t data = PRESENT | WRITABLE | nx;
     const struct { uint64_t start, end, flags; } ranges[] = {
-        {boot->image_base, s->code_start, nx},
-        {s->code_start, s->code_end, 0},
-        {s->code_end, s->data_start, nx},
-        {s->data_start, boot_guard_low, WRITABLE | nx},
-        {boot->stack_base, boot_guard_high, WRITABLE | nx},
-        {boot_guard_high + OS_PAGE_SIZE, s->data_end, WRITABLE | nx},
-        {s->data_end, boot->image_base + boot->image_size, nx}
+        {s->code_start, s->code_end, PRESENT},
+        {s->data_start, boot_guard_low, data},
+        {boot_guard_low, boot->stack_base, 0},
+        {boot->stack_base, boot_guard_high, data},
+        {boot_guard_high, boot_guard_high + OS_PAGE_SIZE, 0},
+        {boot_guard_high + OS_PAGE_SIZE, s->data_end, data}
     };
     for (size_t i = 0; i < sizeof ranges / sizeof *ranges; ++i) {
-        if (ranges[i].start == ranges[i].end) continue;
-        if (!identity_map(root, ranges[i].start, ranges[i].end, ranges[i].flags))
+        if (!image_permissions(root, ranges[i].start, ranges[i].end,
+                               PRESENT | nx, ranges[i].flags, large))
             return false;
     }
     return true;
@@ -148,13 +274,16 @@ static uint64_t read_msr(uint32_t id) {
     return low | ((uint64_t)high << 32);
 }
 
+static uint32_t cpuid_eax(uint32_t leaf) {
+    __asm__ volatile("cpuid" : "+a"(leaf) :: "rbx", "rcx", "rdx");
+    return leaf;
+}
+
 // The legacy loader sets only LME. Do not emit reserved NX bits on
 // processors without execute-disable support, even in the new page tables.
-static uint64_t enable_nx(void) {
-    uint32_t leaf = 0x80000000u, features;
-    __asm__ volatile("cpuid" : "+a"(leaf) :: "rbx", "rcx", "rdx");
-    if (leaf < 0x80000001u) return 0;
-    leaf = 0x80000001u;
+static uint64_t enable_nx(uint32_t max_leaf) {
+    if (max_leaf < 0x80000001u) return 0;
+    uint32_t leaf = 0x80000001u, features;
     __asm__ volatile("cpuid" : "+a"(leaf), "=d"(features) :: "rbx", "rcx");
     if (!(features & (1u << 20))) return 0;
     const uint64_t efer = read_msr(EFER);
@@ -170,7 +299,7 @@ static bool map_runtime(uint64_t *root, uint64_t start, uint64_t end,
     // EFI descriptors need not split firmware code and mutable data by
     // page. Preserve ResetSystem compatibility outside the kernel PE.
     const uint64_t flags = WRITABLE | (code ? 0 : (vm_flags & NO_EXEC));
-    return identity_map(root, start, end, flags | (uncached ? UNCACHED : 0));
+    return identity_map(root, start, end, flags | (uncached ? UNCACHED : 0), NULL);
 }
 #endif
 
@@ -178,7 +307,7 @@ bool os_x86_map_mmio_page_v1(uint32_t physical) {
     if (physical < 0x100000 || physical % OS_PAGE_SIZE) return false;
     uint64_t *root = (uint64_t *)(uintptr_t)os_page_root();
     const uint64_t flags = WRITABLE | UNCACHED | (vm_flags & NO_EXEC);
-    if (!identity_map(root, physical, (uint64_t)physical + OS_PAGE_SIZE, flags))
+    if (!identity_map(root, physical, (uint64_t)physical + OS_PAGE_SIZE, flags, NULL))
         return false;
     __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)physical) : "memory");
     return true;
@@ -199,16 +328,21 @@ bool os_paging_init(const struct os_boot_info *boot) {
     if ((pat & 255) != 6 || ((pat >> 24) & 255) != 0) // RAM WB, scanout UC
         return false;
 
-    const uint64_t nx = enable_nx();
+    const uint32_t max_leaf = cpuid_eax(0x80000000u);
+    const unsigned bits = max_leaf >= 0x80000008u ? cpuid_eax(0x80000008u) & 255 : 0;
+    const uint64_t nx = enable_nx(max_leaf);
+    struct boot_large_pages policy = {0};
+    struct boot_large_pages *large = large_page_policy(&policy, features, bits, read_msr)
+                                        ? &policy : NULL;
     const struct os_framebuffer *fb = &boot->framebuffer;
     uint64_t *root = new_table();
-    if (!root || !prepare_window(root, nx) || !map_image(root, boot, nx) ||
-        !identity_map(root, fb->base, fb->base + fb->size, WRITABLE | nx | UNCACHED))
+    if (!root || !prepare_window(root, nx) || !map_image(root, boot, nx, large) ||
+        !identity_map(root, fb->base, fb->base + fb->size, WRITABLE | nx | UNCACHED, NULL))
         return false;
 
     uint64_t start = 0, end;
     while (os_next_ram_range(&start, &end)) {
-        if (!identity_map(root, start, end, WRITABLE | nx))
+        if (!identity_map(root, start, end, WRITABLE | nx, large))
             return false;
         start = end;
     }
@@ -233,6 +367,9 @@ bool os_paging_init(const struct os_boot_info *boot) {
         return false;
     os_log(nx ? "MM: kernel PE split WP=1 NX=1\n" :
                 "MM: kernel PE split WP=1 NX=0 (degraded: no hardware DEP)\n");
+    os_log("MM: 2 MiB identity leaves="); os_log_uint(policy.leaves);
+    os_log(" PE splits="); os_log_uint(policy.splits);
+    os_log(large ? "\n" : " (PSE or cache policy unavailable; 4 KiB only)\n");
     os_memory_identity_ready_v1();
     return os_kvmem_init_v1(VM_BASE, OS_PAGE_SIZE, STACK_PAGES, VM_PAGES);
 }

@@ -23,6 +23,8 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   不重叠像素区域复制，可将普通 RAM 后备表面复制到 GOP。
 - 物理页：单 CPU，管理从 1 MiB 起、物理地址低于 16 GiB 的固件可用完整页，页表帧限于 4 GiB 以下，
   跳过映像、扫描输出与保留范围。独立四级页表映射可分配 RAM、映像和扫描输出；
+  `MM: 2 MiB identity leaves=N PE splits=M` 分别显示最终保留的 2 MiB 项和为映像权限、栈保护拆分的项数。
+  `4 KiB only` 表示 CPU 能力或缓存属性无法确认，内核自有页表回退到 4 KiB，不改变引导器临时映射。
   空页不映射，扫描输出按设备内存访问。小堆按 17 档缓存 1–4064 字节的对象，释放最后一个对象后归还整页；
   `MM: self-test passed` 包含槽位复用和双重释放拒绝检查。高半区为通用块与线程栈保留独立虚拟区。
 - 中断：自有 GDT/IDT，含 double fault 专用栈；约 100 Hz PIT、PS/2 第一套扫描码与有限 US ASCII。
