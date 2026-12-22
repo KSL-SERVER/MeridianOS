@@ -18,6 +18,9 @@ enum os_install_result_v1 {
     OS_INSTALL_PROTECTED,
     OS_INSTALL_IO_ERROR,
     OS_INSTALL_FAILED,
+    OS_INSTALL_NOT_NEWER,
+    OS_INSTALL_UNKNOWN_VERSION,
+    OS_INSTALL_COMMIT_UNCERTAIN, /* Never replay a failed publication blindly. */
 };
 enum os_install_disk_type_v1 {
     OS_INSTALL_DISK_VIRTIO = 1,
@@ -54,5 +57,18 @@ bool os_install_run_localized_v1(const struct os_install_disk_v1 *disk, bool uef
 enum os_install_result_v1 os_install_run_confirmed_v1(
     const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
     void (*progress)(void *, unsigned), void *context);
+
+/* Probe grants no write access. A plan belongs to the exact disk and
+ * installed image shown in the two confirmations, not just an ordinal. */
+struct os_upgrade_plan_v1 {
+    struct os_install_disk_v1 disk;
+    char current[64], target[64];
+    uint32_t fingerprint;
+    bool uefi;
+};
+enum os_install_result_v1 os_upgrade_probe_v1(
+    const struct os_install_disk_v1 *, struct os_upgrade_plan_v1 *);
+enum os_install_result_v1 os_upgrade_run_v1(
+    const struct os_upgrade_plan_v1 *, void (*progress)(void *, unsigned), void *context);
 
 #endif

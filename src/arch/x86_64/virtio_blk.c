@@ -80,6 +80,7 @@ struct drive {
 };
 static struct drive drives[OS_INSTALL_DISK_LIMIT];
 static struct drive *unit, *fixture, *local_disk;
+static struct drive *mounted;
 static unsigned found;
 #if OS_AHCI
 static struct os_ahci_disk_v1 sata[OS_INSTALL_DISK_LIMIT];
@@ -99,12 +100,31 @@ static bool operational(void) {
 
 #if OS_SHELL_INSTALLER
 static struct drive *transaction;
+static bool upgrading, upgrade_uefi;
+static uint32_t upgrade_slot;
+
+static bool upgrade_writable_lba(uint32_t lba) {
+    if (unit != transaction || !upgrading || !upgrade_slot || !unit->installing ||
+        unit->kind != INSTALLED || unit == mounted || unit->data_ready) return false;
+    const uint32_t stage = upgrade_slot == OS_UP_CLUSTER_B ? OS_UP_STAGE_B : OS_UP_STAGE_C;
+    const uint32_t fat = OS_UP_BOOT + OS_DATA_RESERVED_SECTORS + upgrade_slot / 128;
+    const uint32_t file = OS_UP_ROOT + upgrade_slot - 2;
+    // Absolute LBAs in the boot volume only. No GPT, DATA, marker,
+    // language, original stage/PE, active slot or arbitrary gap writes.
+    return (!upgrade_uefi && (!lba || (lba >= stage && lba < stage + 32))) ||
+           lba == OS_UP_BOOT + 1 || lba == OS_UP_BOOT + 7 ||
+           lba == OS_UP_ROOT + (upgrade_uefi ? 2 : 0) ||
+           lba - fat < OS_UP_SLOT_BLOCKS / 128 ||
+           lba - (fat + OS_DATA_FAT_SECTORS) < OS_UP_SLOT_BLOCKS / 128 ||
+           lba - file < OS_UP_SLOT_BLOCKS;
+}
+#else
+#define upgrade_writable_lba(lba) false
 #endif
 
 /* Serialized BSP-only requests. No user-supplied LBA reaches a write.
  * The selected FAT32 service sees only partition-relative data sectors.
  * A management transaction has a separate, short-lived metadata window. */
-static struct drive *mounted;
 static uint32_t mount_start;
 static bool auto_released;
 static struct drive *editing;
@@ -181,7 +201,7 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
                 ((unit->kind == TARGET || unit->kind == INSTALLED) && lba == TARGET_LANGUAGE))) ||
               (unit->installing && ((unit->kind == TARGET && lba != TARGET_MARKER) ||
                                      unit->kind == BLANK || (unit->replacing && unit->kind == PROTECTED))) ||
-              data_writable_lba(lba) || manager_writable_lba(lba)))))
+              upgrade_writable_lba(lba) || data_writable_lba(lba) || manager_writable_lba(lba)))))
         return fail("invalid request or device not ready");
 
 #if OS_AHCI
@@ -956,7 +976,7 @@ static bool permitted_install_lba(uint32_t lba) {
 }
 
 static bool os_target_write(uint32_t lba, const uint8_t data[BYTES]) {
-    if (!transaction) return false;
+    if (!transaction || upgrading) return false;
     unit = transaction;
     return unit->installing && operational() && data && permitted_install_lba(lba) &&
            write_verified(lba, data);
@@ -966,7 +986,7 @@ static bool os_target_write(uint32_t lba, const uint8_t data[BYTES]) {
  * leaves the target indeterminate, not rolled back. Never try a compensating
  * write. Flush the target-only settings and marker before the final MBR. */
 static bool commit_target(const uint8_t mbr[BYTES], unsigned language) {
-    if (!transaction || !mbr) return false;
+    if (!transaction || upgrading || !mbr) return false;
     unit = transaction;
     if (!unit->installing || !same_device()) return false;
     const bool unmarked = unit->replacing || unit->kind == BLANK;
@@ -997,7 +1017,7 @@ static bool os_target_commit_localized(const uint8_t mbr[BYTES], unsigned langua
 }
 
 static void os_target_cancel(void) {
-    if (transaction) {
+    if (transaction && !upgrading) {
         unit = transaction;
         transaction = NULL;
         unit->installing = unit->replacing = false;
@@ -1009,6 +1029,71 @@ static uint32_t os_target_capacity(void) {
     return transaction ? transaction->capacity : (found == 1 ? drives[0].capacity : 0);
 }
 
+/* An upgrade is not an installation: it cannot prepare/clear the disk,
+ * claim foreign media, or rewrite a language setting or the DATA volume. */
+static enum os_install_result_v1 os_upgrade_open(const struct os_install_disk_v1 *disk) {
+    if (!selection_matches(disk)) return OS_INSTALL_CHANGED;
+    if (!capacity_ok() || unit->kind != INSTALLED || unit->state != OS_INSTALL_DISK_PROTECTED ||
+        disk->state != unit->state || unit->installing || unit->data_ready || unit == mounted)
+        return OS_INSTALL_PROTECTED;
+    if (!marked_target() || !installed_layout())
+        return operational() ? OS_INSTALL_PROTECTED : OS_INSTALL_IO_ERROR;
+    transaction = unit;
+    unit->installing = upgrading = true;
+    upgrade_slot = 0;
+    return OS_INSTALL_OK;
+}
+
+static bool os_upgrade_read(uint32_t lba, uint32_t count, uint8_t *data) {
+    if (!transaction || !upgrading || !data || !count ||
+        lba >= OS_UP_BOOT + OS_DATA_PARTITION_SECTORS ||
+        count > OS_UP_BOOT + OS_DATA_PARTITION_SECTORS - lba) return false;
+    unit = transaction;
+    while (count) {
+        const unsigned n = count < SCAN_SECTORS ? count : SCAN_SECTORS;
+        if (!request(lba, BLK_IN, n)) return false;
+        for (unsigned i = 0; i < n * BYTES; ++i) *data++ = unit->sector[i];
+        count -= n;
+        lba += n;
+    }
+    return true;
+}
+
+static bool os_upgrade_arm(bool uefi, uint32_t inactive) {
+    if (!transaction || !upgrading || upgrade_slot ||
+        (inactive != OS_UP_CLUSTER_B && inactive != OS_UP_CLUSTER_C)) return false;
+    unit = transaction;
+    if (!marked_target() || !installed_layout() || !transfer(0, false) ||
+        (unit->sector[450] == 0xee) != uefi) return false;
+    upgrade_slot = inactive;
+    upgrade_uefi = uefi;
+    return true;
+}
+
+static bool os_upgrade_write(uint32_t lba, const uint8_t data[BYTES]) {
+    if (!transaction || !upgrading || !data) return false;
+    unit = transaction;
+    if (!operational() || !upgrade_writable_lba(lba)) return false;
+    // Legacy commit may only change the MBR boot program.
+    if (!lba && (!transfer(0, false) || !match(data + 440, unit->sector + 440, BYTES - 440)))
+        return false;
+    return write_verified(lba, data);
+}
+
+static bool os_upgrade_flush(void) {
+    if (!transaction || !upgrading || !upgrade_slot) return false;
+    unit = transaction;
+    return same_device() && request(0, BLK_FLUSH, 0);
+}
+
+static void os_upgrade_close(void) {
+    if (!transaction || !upgrading) return;
+    if (upgrade_slot) ++transaction->epoch;
+    transaction->installing = upgrading = false;
+    upgrade_slot = 0;
+    transaction = NULL;
+}
+
 const struct os_install_io_v1 *os_target_interface_v1(void) {
     static const struct os_install_io_v1 operations = {
         .abi = OS_INSTALL_IO_ABI, .size = sizeof(struct os_install_io_v1),
@@ -1017,7 +1102,10 @@ const struct os_install_io_v1 *os_target_interface_v1(void) {
         .commit = os_target_commit, .cancel = os_target_cancel, .sectors = os_target_capacity,
         .list = os_target_list, .begin_selected = os_target_begin_selected,
         .commit_localized = os_target_commit_localized,
-        .begin_confirmed = os_target_begin_confirmed, .prepare_confirmed = os_target_prepare_confirmed
+        .begin_confirmed = os_target_begin_confirmed, .prepare_confirmed = os_target_prepare_confirmed,
+        .upgrade_open = os_upgrade_open, .upgrade_read = os_upgrade_read,
+        .upgrade_arm = os_upgrade_arm, .upgrade_write = os_upgrade_write,
+        .upgrade_flush = os_upgrade_flush, .upgrade_close = os_upgrade_close
     };
     return &operations;
 }

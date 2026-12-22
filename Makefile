@@ -238,11 +238,28 @@ $(LIVE)/stage2.bin: src/boot/bios/stage2.asm $(BIOS_LAYOUT) Makefile
 	@mkdir -p $(@D)
 	$(NASM) -DINSTALL_LBA=$(INSTALL_LBA) -f bin -Wall -Werror -I$(BUILD)/ $< -o $@
 
-$(LIVE)/payload.obj: src/boot/bios/payload.asm $(EFI) $(BIOS_MBR) $(LIVE)/stage2.bin Makefile
-	$(NASM) -f win64 -Wall -Werror -DPE_FILE='"$(EFI)"' -DMBR_FILE='"$(BIOS_MBR)"' \
-		-DSTAGE2_FILE='"$(LIVE)/stage2.bin"' $< -o $@
+# Non-overlapping inactive boot slots on installer-owned system volumes.
+# Keep these in sync with the checked upgrade layout in install_io.h.
+$(LIVE)/mbr-b.bin $(LIVE)/mbr-c.bin: src/boot/bios/mbr.asm Makefile
+	@mkdir -p $(@D)
+	$(NASM) -DUPGRADE_STAGE=$(if $(filter %-b.bin,$@),128,160) -f bin -Wall -Werror $< -o $@
 
-$(LIVE)/install.obj: src/boot/install.c include/os/install_io.h include/os/install.h Makefile $(SHELL_CONFIG)
+$(LIVE)/stage-b.bin $(LIVE)/stage-c.bin: src/boot/bios/stage2.asm $(BIOS_LAYOUT) Makefile
+	@mkdir -p $(@D)
+	$(NASM) -DINSTALL_LBA=$(if $(filter %-b.bin,$@),8222,10270) -f bin -Wall -Werror -I$(BUILD)/ $< -o $@
+
+$(LIVE)/payload.obj: src/boot/bios/payload.asm $(EFI) $(BIOS_MBR) $(LIVE)/stage2.bin Makefile \
+                     $(LIVE)/mbr-b.bin $(LIVE)/mbr-c.bin $(LIVE)/stage-b.bin $(LIVE)/stage-c.bin
+	$(NASM) -f win64 -Wall -Werror -DPE_FILE='"$(EFI)"' -DMBR_FILE='"$(BIOS_MBR)"' \
+		-DSTAGE2_FILE='"$(LIVE)/stage2.bin"' -DPE_SUM=$$(cksum < '$(EFI)' | cut -d' ' -f1) \
+		-DMBR_B='"$(LIVE)/mbr-b.bin"' -DMBR_C='"$(LIVE)/mbr-c.bin"' \
+		-DSTAGE_B='"$(LIVE)/stage-b.bin"' -DSTAGE_C='"$(LIVE)/stage-c.bin"' \
+		-DMBR_B_SUM=$$(cksum < '$(LIVE)/mbr-b.bin' | cut -d' ' -f1) \
+		-DMBR_C_SUM=$$(cksum < '$(LIVE)/mbr-c.bin' | cut -d' ' -f1) \
+		-DSTAGE_B_SUM=$$(cksum < '$(LIVE)/stage-b.bin' | cut -d' ' -f1) \
+		-DSTAGE_C_SUM=$$(cksum < '$(LIVE)/stage-c.bin' | cut -d' ' -f1) $< -o $@
+
+$(LIVE)/install.obj: src/boot/install.c src/boot/upgrade.inc include/os/install_io.h include/os/install.h include/os/data_layout.h Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -DOS_LIVE_INSTALLER -DOS_INSTALL_LBA=$(INSTALL_LBA) -c $< -o $@
 

@@ -117,7 +117,11 @@ packet:
     db 16, 0
     dw STAGE2_BLOCKS
     dw 0, 0x0800               ; 0x8000..0xbfff, no 64 KiB boundary crossing
+%ifdef UPGRADE_STAGE
+    dq UPGRADE_STAGE
+%else
     dq 1
+%endif
 
 ; Keep all live code/data below 0x8000, where the stage 2 transfer starts.
 times 440 - ($ - $$) db 0

@@ -37,6 +37,16 @@ enum os_install_result_v1 os_install_run_confirmed_v1(
     (void)disk; (void)uefi; (void)language; (void)progress; (void)context;
     return OS_INSTALL_FAILED;
 }
+enum os_install_result_v1 os_upgrade_probe_v1(
+    const struct os_install_disk_v1 *disk, struct os_upgrade_plan_v1 *plan) {
+    (void)disk; (void)plan;
+    return OS_INSTALL_FAILED;
+}
+enum os_install_result_v1 os_upgrade_run_v1(
+    const struct os_upgrade_plan_v1 *plan, void (*progress)(void *, unsigned), void *context) {
+    (void)plan; (void)progress; (void)context;
+    return OS_INSTALL_FAILED;
+}
 #else
 static const struct os_install_io_v1 *target;
 static bool running;
@@ -352,9 +362,10 @@ enum os_install_result_v1 os_install_run_confirmed_v1(
     const struct os_install_disk_v1 *disk, bool uefi, unsigned language,
     void (*progress)(void *, unsigned), void *context) {
     if (!progress || !os_language_valid_v1(language) || !payload_ready() ||
-        target->size < sizeof *target || !target->begin_confirmed || !target->prepare_confirmed)
+        target->size < offsetof(struct os_install_io_v1, upgrade_open) || !target->begin_confirmed || !target->prepare_confirmed)
         return OS_INSTALL_FAILED;
     if (!selected_ready(disk)) return OS_INSTALL_PROTECTED;
     return run(disk, (uint32_t)disk->sectors, uefi, language, true, progress, context);
 }
+#include "upgrade.inc"
 #endif

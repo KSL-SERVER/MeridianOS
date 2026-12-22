@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <os/install.h>
+#include <os/data_layout.h>
 
 enum { OS_INSTALL_IO_ABI = 1, OS_INSTALL_SECTORS = 131072, OS_INSTALL_DATA_SECTORS = 262144, OS_INSTALL_SECTOR_BYTES = 512 };
 /* Leave the file modules' two 62 MiB FAT32 volumes unchanged. On a
@@ -17,6 +18,18 @@ static inline bool os_install_capacity_v1(uint8_t type, uint64_t sectors) {
     return type == OS_INSTALL_DISK_VIRTIO &&
            (sectors == OS_INSTALL_SECTORS || sectors == OS_INSTALL_DATA_SECTORS);
 }
+
+/* The original file (cluster 5) and its stage 2 remain intact. Alternate
+ * slots start on independent FAT rows and never share one with a directory.
+ * Their Legacy stages are below the boot partition, clear of the settings. */
+enum {
+    OS_UP_BOOT = 2048,
+    OS_UP_ROOT = OS_UP_BOOT + OS_DATA_ROOT,
+    OS_UP_CLUSTER_B = 4096,
+    OS_UP_SLOT_BLOCKS = 2048,
+    OS_UP_CLUSTER_C = OS_UP_CLUSTER_B + OS_UP_SLOT_BLOCKS,
+    OS_UP_STAGE_B = 128, OS_UP_STAGE_C = 160,
+};
 
 /* Bounded transaction capability. The original marker-only prefix remains
  * usable by automated tests. Legacy callers still require a blank target.
@@ -43,6 +56,16 @@ struct os_install_io_v1 {
      * otherwise assumes are blank. Neither is used for marked automation. */
     enum os_install_result_v1 (*begin_confirmed)(const struct os_install_disk_v1 *);
     bool (*prepare_confirmed)(void);
+
+    /* Optional tail, serialized with installation. Opening permits only
+     * reads. Arming follows a second probe after user confirmation and
+     * grants only the inactive slot plus narrowly scoped boot metadata. */
+    enum os_install_result_v1 (*upgrade_open)(const struct os_install_disk_v1 *);
+    bool (*upgrade_read)(uint32_t lba, uint32_t count, uint8_t *data);
+    bool (*upgrade_arm)(bool uefi, uint32_t inactive_cluster);
+    bool (*upgrade_write)(uint32_t lba, const uint8_t data[OS_INSTALL_SECTOR_BYTES]);
+    bool (*upgrade_flush)(void);
+    void (*upgrade_close)(void);
 };
 
 /* Platform provider, valid for this boot. NULL when no target is eligible. */
