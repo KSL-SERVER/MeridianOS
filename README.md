@@ -63,13 +63,11 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 | S2-INST-2 Live 介质 | QEMU 双固件通过 | 光盘 ISO 与独立 raw USB 各自从固件启动到 TTY；不宣称真机 |
 | S2-INST-3 CLI 安装 | QEMU 双固件通过 | ISO/USB 安装后均断开介质，从虚拟盘独立启动 |
 | S2-RM GNU 风格删除增量 | 重构待验收 | 删除私有 runaway；逐项 -i/-v、-I、根保护与单卷限定，不能沿用旧版回归证明已通过 |
-| S3-MEM / S3-USER / S3-IPC | 均待完成 | 内存保护、用户进程与进程通信 |
-| S3-SCHED / S3-TIME / S3-RUNTIME / S3-INIT（3A） | 均待完成 | 抢占式调度、时间与安全随机数、原生运行库、服务管理 |
-| S3-VFS / S3-MOD | 均待完成 | 多文件系统与运行时模块恢复；S3-MOD 独立轨 |
-| S3-CPU / S3-SEC / S3-NET（3B） | 均待完成 | CPU 可选功能降级、现代安全与完整网络 |
-| S3-INPUT / S3-POWER / S3-OBS / S3-AUDIO（3B） | 均待完成 | USB/HID、ACPI、电源、故障诊断与基本音频，缺少可选设备可启动 |
-| S3-GFX / S3-GUI | 均待完成 | 图形基础与真实双窗口桌面分别验收 |
-| S3-INST 与平台集成 | 待完成 | 复用安装核心、HAL、真机 GUI 启动 |
+| 3A-1 至 3A-2 | 待完成 | 单核抢占、基础浮点与 SSE2 上下文、设备模型、进程隔离、共享内存与事件 |
+| 3A-3 至 3A-4 | 待完成 | VFS、缓存、磁盘与根卷启动、多用户 CLI、系统服务与原生 SDK |
+| S3-MOD 独立轨 | 待完成 | 运行时模块装载、引用管理与故障恢复 |
+| 3B-1 至 3B-3 | 待完成 | 窗口系统、字体与控件、完整网络、设备服务、CPU 与安全强化、诊断 |
+| 3B-4 至 3B-5 | 待完成 | 可交互桌面、原生应用、本地安装管理、图形安装、升级恢复与真机集成 |
 
 阶段任务见 [研发路线图](docs/roadmap.md)，应用与驱动的技术兼容目标见 [兼容性规范](docs/compatibility.md)。完整验收政策及证据见 [存档仓 ACCEPTANCE.md](https://github.com/SDCOM-0415/MeridianOS-archive/blob/main/ACCEPTANCE.md)。阶段 2 已按其范围关闭，阶段 3 GUI 与阶段 6 ARM64 顺序不变；既有验收证据继续有效。
 
