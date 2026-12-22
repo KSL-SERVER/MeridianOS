@@ -54,6 +54,17 @@ os_thread_id os_thread_current_v1(void); /* zero before init or in an interrupt 
 bool os_preempt_disable_v1(void);
 bool os_preempt_enable_v1(void);
 
+/* Queue identity is an opaque, non-null address that must remain valid
+ * until the caller retires its wait record. Publish the record under one
+ * guard, then park atomically. On every return the same guard is held.
+ * Absolute os_ticks() deadlines use the saturating (non-wrapping) BSP clock;
+ * UINT64_MAX means forever. A deadline equal to now is already expired.
+ * Wake requires a guard, fails on a stale/mismatched/timed-out waiter and
+ * never dispatches inside the caller's queue mutation. */
+enum os_park_result_v1 { OS_PARK_INVALID, OS_PARK_WAKE, OS_PARK_TIMEOUT, OS_PARK_CANCEL };
+enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline);
+bool os_thread_wake_v1(os_thread_id id, const void *queue, bool cancel);
+
 /* HAL only. IRQ source has been acknowledged, local IRQs remain disabled. */
 void os_scheduler_tick_v1(void);
 

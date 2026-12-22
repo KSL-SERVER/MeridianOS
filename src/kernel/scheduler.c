@@ -12,7 +12,7 @@ extern bool os_arch_interrupts_enabled(void);
 extern void os_arch_interrupts_enable_v1(void);
 
 enum { CONSOLE, IDLE, FIRST_WORKER, SLOTS = 8, STACK_BYTES = 16 * 1024 };
-enum state { FREE, READY, RUNNING, SLEEPING, JOINING, EXITED };
+enum state { FREE, READY, RUNNING, SLEEPING, JOINING, EXITED, PARKED };
 _Static_assert(SLOTS <= 32, "v1 runnable bitmap overflow");
 
 struct thread {
@@ -23,6 +23,8 @@ struct thread {
     os_thread_entry entry;
     void *argument;
     struct thread *waiter;
+    const void *queue;
+    enum os_park_result_v1 result;
     uint64_t deadline, dispatches;
     struct os_slice_v1 slice;
     uint64_t cpu_ticks, preemptions;
@@ -78,6 +80,13 @@ static void prepare(unsigned slot, const char *name, os_thread_entry entry, void
     }
 }
 
+static bool expire_locked(struct thread *t, uint64_t now) {
+    if (t->deadline == UINT64_MAX || now < t->deadline) return false;
+    t->state = READY;
+    t->result = OS_PARK_TIMEOUT;
+    return true;
+}
+
 /* BSP: mask interrupts before mutating any scheduler state. In particular,
  * publishing current and switching stacks must be a single IRQ-atomic step.
  * On return each caller inherits its own suspended stack, still masked. */
@@ -90,6 +99,7 @@ static void dispatch_locked(enum state leaving, bool preempt) {
     for (unsigned i = 0; i < SLOTS; ++i) {
         struct thread *t = &threads[i];
         if (t->state == SLEEPING && now >= t->deadline) t->state = READY;
+        if (t->state == PARKED) expire_locked(t, now);
         if (i != IDLE && t->state == READY) ready |= UINT32_C(1) << i;
     }
     uint32_t slot = os_sched_pick_v1(ready, (uint32_t)(old - threads));
@@ -128,6 +138,41 @@ static bool guard(uint32_t event) {
 
 bool os_preempt_disable_v1(void) { return guard(SLICE_HOLD); }
 bool os_preempt_enable_v1(void) { return guard(SLICE_RELEASE); }
+
+enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline) {
+    if (!queue || !os_thread_current_v1() || current->slice.depth != 1)
+        return OS_PARK_INVALID;
+    os_interrupts_disable();
+    current->deadline = deadline;
+    if (deadline != UINT64_MAX && os_ticks() >= deadline) {
+        os_arch_interrupts_enable_v1();
+        return OS_PARK_TIMEOUT;
+    }
+    current->queue = queue;
+    current->result = OS_PARK_INVALID;
+    /* The guard belongs to this thread, not the CPU. The next thread
+     * immediately runs with its own depth. Marking PARKED and switching
+     * stacks is atomic with respect to wake, timeout and cancellation. */
+    dispatch_locked(PARKED, false);
+    enum os_park_result_v1 result = current->result;
+    current->queue = NULL;
+    os_arch_interrupts_enable_v1();
+    return result;
+}
+
+bool os_thread_wake_v1(os_thread_id id, const void *queue, bool cancel) {
+    if (!queue || !os_thread_current_v1() || !current->slice.depth) return false;
+    os_interrupts_disable();
+    struct thread *t = lookup(id);
+    bool match = t && t->state == PARKED && t->queue == queue &&
+                 !expire_locked(t, os_ticks());
+    if (match) {
+        t->state = READY;
+        t->result = cancel ? OS_PARK_CANCEL : OS_PARK_WAKE;
+    }
+    os_arch_interrupts_enable_v1();
+    return match;
+}
 
 static void idle(void *unused) {
     (void)unused;
@@ -247,7 +292,7 @@ bool os_thread_join(os_thread_id id) {
 }
 
 uint64_t os_scheduler_walk(os_thread_visit visit, void *context) {
-    static const char *const names[] = {"free", "ready", "running", "sleeping", "joining", "exited"};
+    static const char *const names[] = {"free", "ready", "running", "sleeping", "joining", "exited", "parked"};
     /* Keep callbacks interruptible (e.g. serial output), but do not allow
      * asynchronous join/reuse of a slot while its name is borrowed. */
     if (!os_preempt_disable_v1()) os_panic("scheduler walk outside a thread");
