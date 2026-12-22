@@ -1,6 +1,8 @@
 #include <stddef.h>
 #include <os/interrupts.h>
 #include <os/log.h>
+#include <os/kvmem.h>
+#include <os/memory.h>
 #include <os/scheduler.h>
 #include "sched_policy.h"
 
@@ -11,12 +13,14 @@ extern void os_arch_idle_if_unchanged(uint64_t observed_tick);
 extern bool os_arch_interrupts_enabled(void);
 extern void os_arch_interrupts_enable_v1(void);
 
-enum { CONSOLE, IDLE, FIRST_WORKER, SLOTS = 8, STACK_BYTES = 16 * 1024 };
-enum state { FREE, READY, RUNNING, SLEEPING, JOINING, EXITED, PARKED };
+enum { CONSOLE, IDLE, FIRST_WORKER, SLOTS = 32 };
+enum state { READY, RUNNING, SLEEPING, JOINING, EXITED, PARKED };
 _Static_assert(SLOTS <= 32, "v1 runnable bitmap overflow");
 
 struct thread {
     os_thread_id id;
+    unsigned slot;
+    struct os_kvmem_v1 stack;
     char name[24];
     enum state state;
     void *context;
@@ -30,12 +34,12 @@ struct thread {
     uint64_t cpu_ticks, preemptions;
 };
 
-/* The boot thread keeps its boot stack. Fixed worker stacks still have a
- * diagnostic low sentinel, not an inaccessible guard page. Dynamic stacks
- * await mapping, protection and deferred reclamation in S3-SCHED-3. */
-static _Alignas(16) uint64_t stacks[SLOTS - 1][STACK_BYTES / sizeof(uint64_t)];
+/* Workers own stable heap records and independently mapped stacks until
+ * join. Only the two permanent system records and the runnable bitmap's
+ * index remain static. The console uses the guarded boot image stack. */
 static const uint64_t sentinel = UINT64_C(0x4d4552494449414e);
-static struct thread threads[SLOTS];
+static struct thread systems[FIRST_WORKER];
+static struct thread *threads[SLOTS];
 static struct thread *current;
 static os_thread_id next_id = 1;
 static uint64_t reclaimed;
@@ -55,29 +59,40 @@ static void require_switchable(void) {
 }
 
 static void check_stack(const struct thread *t) {
-    if (t != &threads[CONSOLE] && stacks[t - threads - 1][0] != sentinel)
+    if (t->slot != CONSOLE && *(const uint64_t *)t->stack.base != sentinel)
         os_panic("kernel thread stack sentinel damaged");
 }
 
 static struct thread *lookup(os_thread_id id) {
     if (id)
         for (unsigned i = 0; i < SLOTS; ++i)
-            if (threads[i].id == id) return &threads[i];
+            if (threads[i] && threads[i]->id == id) return threads[i];
     return NULL;
 }
 
-static void prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
-                    uint32_t priority) {
-    struct thread *t = &threads[slot];
-    *t = (struct thread){.id = next_id++, .state = READY, .entry = entry, .argument = arg};
+static bool prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
+                    uint32_t priority, uint32_t stack_pages) {
+    struct thread *t = slot < FIRST_WORKER ? &systems[slot] : os_alloc(sizeof *t);
+    if (!t) return false;
+    struct os_kvmem_v1 stack = {0};
+    if (slot != CONSOLE) {
+        stack = os_kstack_alloc_locked_v1(stack_pages);
+        if (!stack.base) {
+            if (slot >= FIRST_WORKER && !os_free(t)) os_panic("invalid thread allocation");
+            return false;
+        }
+    }
+    *t = (struct thread){.id = next_id++, .slot = slot, .stack = stack, .state = READY,
+                         .entry = entry, .argument = arg};
     if (!os_slice_init_v1(&t->slice, priority)) os_panic("invalid scheduler priority");
     for (size_t i = 0; i + 1 < sizeof t->name && name[i]; ++i)
         t->name[i] = name[i];
     if (slot != CONSOLE) {
-        uint64_t *stack = stacks[slot - 1];
-        stack[0] = sentinel;
-        t->context = os_arch_context_init(stack + STACK_BYTES / sizeof *stack);
+        *(uint64_t *)stack.base = sentinel;
+        t->context = os_arch_context_init((void *)(stack.base + stack.pages * OS_PAGE_SIZE));
     }
+    threads[slot] = t;
+    return true;
 }
 
 static bool expire_locked(struct thread *t, uint64_t now) {
@@ -97,17 +112,18 @@ static void dispatch_locked(enum state leaving, bool preempt) {
     uint64_t now = os_ticks();
     uint32_t ready = 0;
     for (unsigned i = 0; i < SLOTS; ++i) {
-        struct thread *t = &threads[i];
+        struct thread *t = threads[i];
+        if (!t) continue;
         if (t->state == SLEEPING && now >= t->deadline) t->state = READY;
         if (t->state == PARKED) expire_locked(t, now);
         if (i != IDLE && t->state == READY) ready |= UINT32_C(1) << i;
     }
-    uint32_t slot = os_sched_pick_v1(ready, (uint32_t)(old - threads));
-    struct thread *next = &threads[slot < SLOTS ? slot : IDLE];
+    uint32_t slot = os_sched_pick_v1(ready, old->slot);
+    struct thread *next = threads[slot < SLOTS ? slot : IDLE];
     next->state = RUNNING;
     os_slice_step_v1(&next->slice, SLICE_RESTART);
     if (next == old) {
-        if (next == &threads[IDLE]) os_arch_idle_if_unchanged(now);
+        if (next == threads[IDLE]) os_arch_idle_if_unchanged(now);
         return;
     }
     check_stack(next);
@@ -183,23 +199,25 @@ void os_scheduler_init(void) {
     if (current || !os_arch_interrupts_enabled())
         os_panic("invalid scheduler initialization");
     os_interrupts_disable();
-    prepare(CONSOLE, "console", NULL, NULL, 0);
-    prepare(IDLE, "idle", idle, NULL, 0);
-    current = &threads[CONSOLE];
+    if (!prepare(CONSOLE, "console", NULL, NULL, 0, 0) ||
+        !prepare(IDLE, "idle", idle, NULL, 0, OS_STACK_MIN_PAGES_V1))
+        os_panic("cannot allocate idle thread stack");
+    current = threads[CONSOLE];
     current->state = RUNNING;
     current->dispatches = 1;
     os_arch_interrupts_enable_v1();
 }
 
 static os_thread_id create(const char *name, os_thread_entry entry, void *arg,
-                           uint32_t priority) {
-    if (!os_thread_current_v1() || !name || !*name || !entry) return 0;
+                           uint32_t priority, uint32_t stack_pages) {
+    if (!os_thread_current_v1() || !name || !*name || !entry ||
+        stack_pages < OS_STACK_MIN_PAGES_V1 || stack_pages > OS_STACK_MAX_PAGES_V1)
+        return 0;
     os_interrupts_disable();
     os_thread_id id = 0;
     for (unsigned i = FIRST_WORKER; next_id && i < SLOTS; ++i) {
-        if (threads[i].state == FREE) {
-            prepare(i, name, entry, arg, priority);
-            id = threads[i].id;
+        if (!threads[i]) {
+            if (prepare(i, name, entry, arg, priority, stack_pages)) id = threads[i]->id;
             break;
         }
     }
@@ -208,13 +226,18 @@ static os_thread_id create(const char *name, os_thread_entry entry, void *arg,
 }
 
 os_thread_id os_thread_create(const char *name, os_thread_entry entry, void *arg) {
-    return create(name, entry, arg, 0);
+    return create(name, entry, arg, 0, OS_STACK_MIN_PAGES_V1);
+}
+
+os_thread_id os_thread_create_sized_v1(const char *name, os_thread_entry entry,
+                                       void *arg, uint32_t stack_pages) {
+    return create(name, entry, arg, 0, stack_pages);
 }
 
 os_thread_id os_thread_create_cpu_v1(const char *name, os_thread_entry entry,
                                      void *arg, uint32_t priority) {
     if (priority < OS_PRIORITY_LOW || priority > OS_PRIORITY_HIGH) return 0;
-    return create(name, entry, arg, priority);
+    return create(name, entry, arg, priority, OS_STACK_MIN_PAGES_V1);
 }
 
 bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out) {
@@ -257,7 +280,7 @@ _Noreturn void os_thread_start(void) {
 _Noreturn void os_thread_exit(void) {
     require_switchable();
     os_interrupts_disable();
-    if (current < &threads[FIRST_WORKER]) os_panic("system thread exited");
+    if (current->slot < FIRST_WORKER) os_panic("system thread exited");
     if (current->waiter) current->waiter->state = READY;
     dispatch_locked(EXITED, false);
     os_panic("exited thread resumed");
@@ -265,7 +288,7 @@ _Noreturn void os_thread_exit(void) {
 
 static bool join_locked(os_thread_id id) {
     struct thread *target = lookup(id);
-    if (!target || target < &threads[FIRST_WORKER] || target->waiter) return false;
+    if (!target || target->slot < FIRST_WORKER || target->waiter) return false;
     /* A single joiner owns the slot until reclamation. Reject self-joins
      * and cycles before adding an edge to the existing waiter chain. */
     for (struct thread *p = current; p; p = p->waiter)
@@ -278,7 +301,9 @@ static bool join_locked(os_thread_id id) {
     check_stack(target);
     /* No thread can still be running on this stack. Invalidate the ID and
      * release the slot for subsequent creation, never from exit itself. */
-    *target = (struct thread){0};
+    threads[target->slot] = NULL;
+    if (!os_kstack_free_locked_v1(target->stack) || !os_free(target))
+        os_panic("invalid thread resource ownership");
     ++reclaimed;
     return true;
 }
@@ -292,13 +317,13 @@ bool os_thread_join(os_thread_id id) {
 }
 
 uint64_t os_scheduler_walk(os_thread_visit visit, void *context) {
-    static const char *const names[] = {"free", "ready", "running", "sleeping", "joining", "exited", "parked"};
+    static const char *const names[] = {"ready", "running", "sleeping", "joining", "exited", "parked"};
     /* Keep callbacks interruptible (e.g. serial output), but do not allow
      * asynchronous join/reuse of a slot while its name is borrowed. */
     if (!os_preempt_disable_v1()) os_panic("scheduler walk outside a thread");
     for (unsigned i = 0; i < SLOTS; ++i) {
-        const struct thread *t = &threads[i];
-        if (t->state == FREE) continue;
+        const struct thread *t = threads[i];
+        if (!t) continue;
         const struct os_thread_info info = {t->id, t->name, names[t->state], t->dispatches};
         if (visit) visit(&info, context);
     }
@@ -336,11 +361,11 @@ bool os_scheduler_demo(struct os_sched_result *result) {
     /* Never return while a worker could still reference this stack frame. */
     if ((a && !joined_a) || (b && !joined_b)) os_panic("scheduler demo join failed");
     result->reclaimed = reclaimed - before;
-    const uint64_t idle_before = threads[IDLE].dispatches;
+    const uint64_t idle_before = threads[IDLE]->dispatches;
     const uint64_t start = os_ticks();
     os_thread_sleep(2);
     result->ticks = os_ticks() - start;
-    result->idle_runs = threads[IDLE].dispatches - idle_before;
+    result->idle_runs = threads[IDLE]->dispatches - idle_before;
     bool ok = demo.used == 6 && result->reclaimed == 2 && result->idle_runs &&
               result->ticks >= 2 && !os_thread_join(a) && !os_thread_join(b);
     for (unsigned i = 0; i < demo.used; ++i)

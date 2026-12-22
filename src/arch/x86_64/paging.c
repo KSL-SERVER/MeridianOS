@@ -1,6 +1,8 @@
 #include <os/arch.h>
 #include <os/boot.h>
 #include <os/memory.h>
+#include <os/kvmem.h>
+#include <os/log.h>
 #include <os/x86_power.h>
 
 #define PRESENT  UINT64_C(1)
@@ -11,6 +13,16 @@
 #define LA57     (UINT64_C(1) << 12)
 #define PCIDE    (UINT64_C(1) << 17)
 
+// Dedicated 32 MiB kernel aperture at the start of a high-half PML4 slot.
+// Neither RAM identity aliases nor firmware/device mappings may enter it.
+#define VM_BASE UINT64_C(0xffff900000000000)
+enum { PTE_COUNT = 512, VM_TABLES = 16, VM_PAGES = VM_TABLES * PTE_COUNT,
+       STACK_PAGES = 1024 };
+_Static_assert((VM_BASE & ((UINT64_C(1) << 39) - 1)) == 0 && VM_TABLES <= PTE_COUNT,
+               "virtual window must fit the first page directory");
+static uint64_t *vm_tables[VM_TABLES];
+static uint64_t vm_flags, boot_guard_low, boot_guard_high;
+
 static uint64_t *new_table(void) {
     uint64_t *table = (uint64_t *)(uintptr_t)os_page_table_alloc();
     if (table) {
@@ -20,12 +32,60 @@ static uint64_t *new_table(void) {
     return table;
 }
 
+// The 18 table frames remain pinned. Mapping a block at runtime thus
+// requires only its data pages, and rollback never leaves extra tables.
+static bool prepare_window(uint64_t *root, uint64_t data) {
+    uint64_t *parent = &root[(VM_BASE >> 39) & 511];
+    if (*parent) return false;
+    uint64_t *pdpt = new_table(), *directory = new_table();
+    if (!pdpt || !directory) return false;
+    *parent = (uintptr_t)pdpt | PRESENT | WRITABLE;
+    pdpt[0] = (uintptr_t)directory | PRESENT | WRITABLE;
+    for (size_t i = 0; i < VM_TABLES; ++i) {
+        vm_tables[i] = new_table();
+        if (!vm_tables[i]) return false;
+        directory[i] = (uintptr_t)vm_tables[i] | PRESENT | WRITABLE;
+    }
+    vm_flags = PRESENT | WRITABLE | data; // supervisor, WB like the RAM alias
+    return true;
+}
+
+static uint64_t *window_leaf(uintptr_t address) {
+    if (address < VM_BASE || address % OS_PAGE_SIZE) return NULL;
+    size_t index = (address - VM_BASE) / OS_PAGE_SIZE;
+    if (index >= VM_PAGES || !vm_tables[index / PTE_COUNT]) return NULL;
+    return &vm_tables[index / PTE_COUNT][index % PTE_COUNT];
+}
+
+bool os_kvmem_map_page_v1(uintptr_t address) {
+    uint64_t *leaf = window_leaf(address);
+    if (!leaf || *leaf) return false;
+    uint64_t physical = os_kvmem_frame_alloc_v1();
+    if (!physical) return false;
+    *leaf = physical | vm_flags;
+    __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+    return true;
+}
+
+void os_kvmem_unmap_page_v1(uintptr_t address) {
+    uint64_t *leaf = window_leaf(address);
+    if (!leaf || !(*leaf & PRESENT)) os_panic("missing kernel virtual page");
+    uint64_t physical = *leaf & ADDRESS;
+    *leaf = 0;
+    __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+    if (!os_kvmem_frame_free_v1(physical)) os_panic("invalid kernel virtual page owner");
+}
+
 // No implicit mapping of holes or other MMIO. The only potentially
 // unaligned interval is a scanout aperture, rounded out to whole pages.
 static bool identity_map(uint64_t *root, uint64_t start, uint64_t end, uint64_t flags) {
     if (start < OS_PAGE_SIZE || start >= end || end > (UINT64_C(1) << 47))
         return false;
     start &= ADDRESS;
+    // A later firmware or PCI mapping must not fill the console guards.
+    if ((start <= boot_guard_low && boot_guard_low < end) ||
+        (start <= boot_guard_high && boot_guard_high < end))
+        return false;
     for (uint64_t pa = start; pa < end; pa += OS_PAGE_SIZE) {
         uint64_t *table = root;
         for (unsigned shift = 39; shift > 12; shift -= 9) {
@@ -95,8 +155,22 @@ bool os_paging_init(const struct os_boot_info *boot) {
     // The unsplit PE image still needs execution and write access in phase 1.
     const uint64_t data = (read_msr(0xc0000080) & (1u << 11)) ? UINT64_C(1) << 63 : 0;
     const struct os_framebuffer *fb = &boot->framebuffer;
+    // The trusted handoff validates the stack and both in-image pads.
+    const uint64_t end_image = boot->image_base + boot->image_size;
+    if (boot->stack_base % OS_PAGE_SIZE || boot->stack_size % OS_PAGE_SIZE ||
+        boot->stack_base < boot->image_base + OS_PAGE_SIZE ||
+        boot->stack_base >= end_image || end_image - boot->stack_base < OS_PAGE_SIZE ||
+        boot->stack_size > end_image - boot->stack_base - OS_PAGE_SIZE)
+        return false;
+    boot_guard_low = boot->stack_base - OS_PAGE_SIZE;
+    boot_guard_high = boot->stack_base + boot->stack_size;
     uint64_t *root = new_table();
-    if (!root || !identity_map(root, boot->image_base, boot->image_base + boot->image_size, 0) ||
+    if (!root || !prepare_window(root, data) ||
+        (boot->image_base < boot_guard_low &&
+         !identity_map(root, boot->image_base, boot_guard_low, 0)) ||
+        !identity_map(root, boot->stack_base, boot_guard_high, data) ||
+        (boot_guard_high + OS_PAGE_SIZE < end_image &&
+         !identity_map(root, boot_guard_high + OS_PAGE_SIZE, end_image, 0)) ||
         !identity_map(root, fb->base, fb->base + fb->size, data | UNCACHED))
         return false;
 
@@ -120,5 +194,5 @@ bool os_paging_init(const struct os_boot_info *boot) {
     if (os_page_root() != (uintptr_t)root)
         return false;
     os_memory_identity_ready_v1();
-    return true;
+    return os_kvmem_init_v1(VM_BASE, OS_PAGE_SIZE, STACK_PAGES, VM_PAGES);
 }

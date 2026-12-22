@@ -10,7 +10,7 @@
 #define FIRST_FRAME (0x100000u / OS_PAGE_SIZE)
 
 enum frame_use {
-    RESERVED, FREE, PAGE, TABLE, HEAP, RUN_SINGLE, RUN_FIRST, RUN_BODY, RUN_LAST
+    RESERVED, FREE, PAGE, TABLE, HEAP, KVMEM, RUN_SINGLE, RUN_FIRST, RUN_BODY, RUN_LAST
 };
 _Static_assert(RUN_LAST < 16, "frame state must fit in a nibble");
 static uint8_t frames[FRAME_COUNT / 2];
@@ -138,6 +138,24 @@ void os_memory_identity_ready_v1(void) { high_memory_online = true; }
 uint64_t os_page_alloc(void) { return take(PAGE); }
 uint64_t os_page_table_alloc(void) { return take(TABLE); }
 bool os_page_free(uint64_t address) { return release(address, PAGE); }
+
+uint64_t os_kvmem_frame_alloc_v1(void) {
+    if (!high_memory_online) return 0;
+    uint64_t frame = take(KVMEM);
+    if (frame) __builtin_memset((void *)(uintptr_t)frame, 0, OS_PAGE_SIZE);
+    return frame;
+}
+
+bool os_kvmem_frame_free_v1(uint64_t physical) {
+    if (physical % OS_PAGE_SIZE || physical / OS_PAGE_SIZE >= limit ||
+        state(physical / OS_PAGE_SIZE) != KVMEM)
+        return false;
+    // Retired stacks can contain private register state. Scrub through the
+    // identity alias before other physical allocators can reuse this frame.
+    volatile uint64_t *words = (volatile uint64_t *)(uintptr_t)physical;
+    for (size_t i = 0; i < OS_PAGE_SIZE / sizeof *words; ++i) words[i] = 0;
+    return release(physical, KVMEM);
+}
 
 /* Bound searches to what the current page tables can address. The PA
  * numbers stay 64-bit at the ABI boundary; indices are bounded by FRAME_COUNT

@@ -45,6 +45,10 @@ bool os_free(void *ptr);
  * Notify the physical allocator only after the full RAM identity map is active.
  * To walk managed RAM, start at zero and continue from each exclusive end. */
 uint64_t os_page_table_alloc(void);
+/* Virtual-memory HAL only: private backing cannot be returned through the
+ * ordinary page, heap or contiguous-run API. Release only after unmapping. */
+uint64_t os_kvmem_frame_alloc_v1(void);
+bool os_kvmem_frame_free_v1(uint64_t physical);
 void os_memory_identity_ready_v1(void);
 bool os_next_ram_range(uint64_t *start, uint64_t *end);
 

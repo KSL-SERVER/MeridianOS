@@ -7,7 +7,11 @@ _Noreturn void os_boot_handoff(const struct os_boot_info *info, void *stack_top)
 extern const uint8_t __ImageBase[]; // COFF linker symbol, relocated with the image.
 
 static struct os_boot_info boot;
-_Alignas(16) static uint8_t kernel_stack[64 * 1024];
+// Carve guards out of our own image, never out of an adjacent PE object.
+// The launcher uses the data area only; guards take effect on kernel CR3.
+_Alignas(OS_PAGE_SIZE) static struct {
+    uint8_t lower[OS_PAGE_SIZE], data[64 * 1024], upper[OS_PAGE_SIZE];
+} boot_stack;
 
 _Static_assert(sizeof(struct os_boot_info) == 112 &&
                offsetof(struct os_boot_info, memory_map) == 96 &&
@@ -17,9 +21,9 @@ _Noreturn void os_boot_enter(const struct os_boot_info *info) {
     boot = *info;
     boot.version = OS_BOOT_INFO_VERSION;
     boot.size = sizeof boot;
-    boot.stack_base = (uintptr_t)kernel_stack;
-    boot.stack_size = sizeof kernel_stack;
-    os_boot_handoff(&boot, kernel_stack + sizeof kernel_stack);
+    boot.stack_base = (uintptr_t)boot_stack.data;
+    boot.stack_size = sizeof boot_stack.data;
+    os_boot_handoff(&boot, boot_stack.data + sizeof boot_stack.data);
 }
 
 static bool resident(const void *p, uint64_t bytes) {
@@ -68,8 +72,8 @@ const char *os_boot_validate_v1(const struct os_boot_info *info) {
     const uint64_t limit = UINT64_C(1) << (boot.firmware == OS_FIRMWARE_BIOS ? 32 : 47);
     if (!loaded_image_valid(limit) || !resident(&boot, sizeof boot))
         return "invalid resident boot image";
-    if (boot.stack_base != (uintptr_t)kernel_stack || boot.stack_size != sizeof kernel_stack ||
-        !resident(kernel_stack, sizeof kernel_stack))
+    if (boot.stack_base != (uintptr_t)boot_stack.data || boot.stack_size != sizeof boot_stack.data ||
+        !resident(&boot_stack, sizeof boot_stack))
         return "invalid boot stack";
     const struct os_framebuffer *fb = &boot.framebuffer;
     struct os_surface scanout;

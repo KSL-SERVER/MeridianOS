@@ -33,6 +33,12 @@ typedef void (*os_thread_entry)(void *argument);
  * the entry function. Returning from entry is equivalent to os_thread_exit().
  * Each successful creation requires a single join to reclaim the stack. */
 os_thread_id os_thread_create(const char *name, os_thread_entry entry, void *argument);
+/* A cooperative thread may request a larger stack. Counts are in pages,
+ * excluding the two guard pages. Regular and CPU tasks default to 4 pages.
+ * At most 30 worker IDs may be live (including exited, unjoined threads). */
+enum { OS_STACK_MIN_PAGES_V1 = 4, OS_STACK_MAX_PAGES_V1 = 16 };
+os_thread_id os_thread_create_sized_v1(const char *name, os_thread_entry entry,
+                                       void *argument, uint32_t stack_pages);
 /* Opt in only for CPU work using thread-private data, atomics or the
  * scheduler/synchronization APIs. Do not enter non-reentrant services
  * (allocator, devices, module registry, logs, TTY) from these threads.

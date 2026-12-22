@@ -100,6 +100,7 @@ OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.r
 OBJECTS += $(BUILD)/obj/src/kernel/sched_policy.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/sync.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/irq.rs.obj
+OBJECTS += $(BUILD)/obj/src/kernel/kvmem.rs.obj
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif
