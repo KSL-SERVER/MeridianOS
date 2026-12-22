@@ -20,4 +20,5 @@ bool os_fat32_command_v1(unsigned tty, const char *line, size_t len, unsigned la
                          os_fat32_emit_v1 emit, void *ctx);
 
 os_read_dir_v1 os_fat32_read_dir_v1;
+os_write_cwd_v1 os_fat32_write_cwd_v1;
 #endif

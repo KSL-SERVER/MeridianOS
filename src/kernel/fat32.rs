@@ -172,9 +172,26 @@ impl Text {
 
 #[derive(Clone, Copy)]
 struct Draft { parent: u32, name: Name, old: Option<Slot>, text: Text }
+// Keep resolved short names, not user-supplied path text. Rendering a
+// prompt (including Tab completion) must never need a disk transaction.
+// Parts are leaf-first; ROOT terminates any path shorter than DEPTH_MAX.
 #[derive(Clone, Copy)]
-struct Session { cwd: u32, draft: Option<Draft> }
-const SESSION: Session = Session { cwd: ROOT, draft: None };
+struct Cwd { parts: [(u32, Name); DEPTH_MAX] }
+impl Cwd {
+    const ROOT_DIR: Self = Self { parts: [(ROOT, [0; 11]); DEPTH_MAX] };
+    fn cluster(&self) -> u32 { self.parts[0].0 }
+    fn write(&self, out: &Output) {
+        out.write(b"/");
+        for (i, (_, name)) in self.parts.iter().rev().filter(|(id, _)| *id != ROOT).enumerate() {
+            if i != 0 { out.write(b"/"); }
+            out.name(name);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Session { cwd: Cwd, draft: Option<Draft> }
+const SESSION: Session = Session { cwd: Cwd::ROOT_DIR, draft: None };
 
 struct State {
     disk: Option<Disk>,
@@ -427,10 +444,10 @@ impl State {
         }
         Err(Invalid)
     }
-    fn pwd(&self, mut dir: u32, out: &Output) -> Result<()> {
-        let depth = self.depth(dir)?;
-        let mut names = [[0;11];DEPTH_MAX];
-        for n in names.iter_mut().take(depth) {
+    fn resolve_cwd(&self, mut dir: u32) -> Result<Cwd> {
+        let mut path = Cwd::ROOT_DIR;
+        for part in &mut path.parts {
+            if dir == ROOT { break; }
             let p = self.parent(dir)?;
             let mut b = [0;SECTOR];
             self.contents(p, &mut b)?;
@@ -438,7 +455,7 @@ impl State {
             for item in slots_in(p, &b) {
                 let e = item?.entry;
                 if e.is_dir && e.cluster == dir && !same(&e.name,&DOT) && !same(&e.name,&DOTDOT) {
-                    *n = e.name;
+                    *part = (dir, e.name);
                     found = true;
                     break;
                 }
@@ -446,13 +463,8 @@ impl State {
             if !found { return Err(Invalid); }
             dir = p;
         }
-        out.write(b"/");
-        for (i,n) in names.iter().take(depth).rev().enumerate() {
-            if i != 0 { out.write(b"/"); }
-            out.name(n);
-        }
-        out.write(b"\n");
-        Ok(())
+        if dir != ROOT { return Err(Invalid); }
+        Ok(path)
     }
     fn list(&self, p: Place, out: &Output) -> Result<()> {
         let dir = match p.slot {
@@ -533,7 +545,8 @@ impl State {
     }
     #[inline(never)]
     fn command(&mut self, i:usize, line:&[u8], out:&Output) -> Result<bool> {
-        let cwd=self.sessions.get(i).ok_or(Input)?.cwd;
+        let session = self.sessions.get(i).ok_or(Input)?;
+        let cwd = session.cwd.cluster();
         let (cmd,args)=word(line);
         let (path,tail)=word(args);
         match cmd {
@@ -546,7 +559,7 @@ impl State {
         self.disk()?;
         if cmd == b"pwd" || cmd == b"df" {
             if !path.is_empty() { return Err(Input); }
-            if cmd == b"pwd" { self.pwd(cwd,out)?; }
+            if cmd == b"pwd" { session.cwd.write(out); out.write(b"\n"); }
             else {
                 // Only a subset is writable in stage 2. Show actual reachable
                 // usage and our explicit limits, not pretend all FAT space
@@ -567,7 +580,10 @@ impl State {
         let p=self.place(cwd,path,cmd==b"mkdir")?;
         match cmd {
             b"ls"=>self.list(p,out)?,
-            b"cd"=>{ self.sessions.get_mut(i).ok_or(Input)?.cwd=p.directory()?; },
+            b"cd"=>{
+                let next = self.resolve_cwd(p.directory()?)?;
+                self.sessions.get_mut(i).ok_or(Input)?.cwd = next;
+            },
             b"cat"=>{
                 let mut text=Text::EMPTY;
                 self.read_file(p.slot.ok_or(if p.name.is_some(){NoEntry}else{IsDir})?.entry,&mut text)?;
@@ -591,6 +607,15 @@ impl State {
                         if cmd == b"mv" && parent==from.parent {
                             let e=Entry {name,..from.entry};
                             self.set_slot(parent,from.index,&e.encode())?;
+                            // Stage 2 permits only in-place directory renames.
+                            // Either TTY may be inside the renamed subtree.
+                            if e.is_dir {
+                                for session in &mut self.sessions {
+                                    for (id, part) in &mut session.cwd.parts {
+                                        if *id == e.cluster { *part = name; }
+                                    }
+                                }
+                            }
                         } else {
                             if from.entry.is_dir { return Err(IsDir); }
                             let mut text=Text::EMPTY;
@@ -603,7 +628,7 @@ impl State {
                         let slot=p.slot.ok_or(NoEntry)?;
                         if slot.entry.is_dir {
                             let dir=slot.entry.cluster;
-                            if self.sessions.iter().any(|q| q.cwd==dir || q.draft.is_some_and(|d|d.parent==dir)) {
+                            if self.sessions.iter().any(|q| q.cwd.cluster()==dir || q.draft.is_some_and(|d|d.parent==dir)) {
                                 return Err(Busy);
                             }
                             let mut b=[0;SECTOR];
@@ -782,6 +807,19 @@ pub extern "C" fn os_fat32_editing_v1(tty:u32)->bool {
     access(|s|s.sessions.get(tty as usize).is_some_and(|q|q.draft.is_some()))
 }
 /// # Safety
+/// The caller supplies a synchronous, non-reentrant sink and valid context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_fat32_write_cwd_v1(tty: u32, emit: Option<Emit>, ctx: *mut c_void) -> bool {
+    let Some(emit) = emit else { return false; };
+    access(|s| {
+        let Some(session) = s.sessions.get(tty as usize) else { return false; };
+        if s.disk().is_err() { return false; }
+        session.cwd.write(&Output { lang: 0, emit, ctx });
+        true
+    })
+}
+
+/// # Safety
 /// Kernel client supplies validated readable length and synchronous callback.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_fat32_command_v1(tty:u32,line:*const u8,len:usize,lang:u32,emit:Option<Emit>,ctx:*mut c_void)->bool {
@@ -813,7 +851,7 @@ pub unsafe extern "C" fn os_fat32_read_dir_v1(
     access(|s| {
         let Some(session) = s.sessions.get(tty as usize) else { return false; };
         if session.draft.is_some() { return false; }
-        let dir = s.place(session.cwd, path, false).and_then(Place::directory);
+        let dir = s.place(session.cwd.cluster(), path, false).and_then(Place::directory);
         match dir.and_then(|d| s.entries(d, |name, folder| {
             emit(ctx, name.as_ptr(), name.len(), folder, true);
         })) {

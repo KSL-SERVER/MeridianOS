@@ -74,7 +74,13 @@ static void prompt(struct os_shell *s) {
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     if (os_shell_files_editing_v1(s->index)) { put(s, "edit> "); return; }
 #endif
-    tty_name(s); put(s, " OS> ");
+    tty_name(s); put(s, " OS:");
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    if (!os_shell_files_write_cwd_v1(s->index, write_span, s)) put(s, "?");
+#else
+    put(s, "?");
+#endif
+    put(s, "> ");
 }
 
 static const char *argument(const char *line, const char *key) {

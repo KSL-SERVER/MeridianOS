@@ -46,6 +46,7 @@ struct os_files_module_v1 {
     bool (*command)(unsigned, const char *, size_t, unsigned,
                     void (*)(void *, const char *, size_t), void *);
     os_read_dir_v1 *read_dir;
+    os_write_cwd_v1 *write_cwd;
 };
 
 struct os_installer_module_v1 {

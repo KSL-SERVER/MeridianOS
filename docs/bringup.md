@@ -51,6 +51,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
 ## Shell 命令与安装
 
+- 提示符显示当前终端的绝对路径，例如根目录下的 `TTY1 OS:/>`，或进入 `/WIN` 后的 `TTY1 OS:/WIN>`。两个虚拟控制台共享文件系统，但各自保留工作目录；路径与各自的 `pwd` 一致。
 - `help` 分组列出指令。用 `version`、`uname` 查看映像构建版本和体系结构；`uptime` 显示 PIT 计时，`date` 读取 CMOS RTC（无时区转换，年份限 2000–2099）。`hostname` 和 `whoami` 显示当前内核 Shell 的固定标识，不代表用户账户或网络配置；`env` 显示内建会话变量。
 - `history` 显示每个 TTY 最近 12 条命令（不含编辑内容和安装确认，不落盘），`clear` 清除当前 TTY 的显示，`ps` 是内核线程视图，`free` 以 KiB 显示物理页分配器统计。
 - `reboot`、`shutdown` 会立即重启或关机，RAMFS 不保留。UEFI 启动优先用 `ResetSystem`（冷重启或关机），在已验证的运行时描述符范围内保持物理地址映射；不调用离开引导服务前的协议。Legacy 或 UEFI 运行时不可用时，复位走 8042（必要时回退到固件声明的复位端口），关机从 RSDT/XSDT → FADT → DSDT 取 ACPI S5 参数。只支持传统 16 位 SystemIO PM1a/可选 PM1b 和静态 `_S5_` 包，不解释任意 AML 方法或硬件精简 ACPI。传统模式若需要切换 ACPI，只使用固件声明的 PC SMI 端口 `0xb2`。UEFI 运行时表需通过 CRC 校验，仅支持低半区、合计不超过 256 MiB 的运行时代码、数据与 MMIO，按固件声明的 WB 或 UC 能力映射，MMIO 使用 UC。缺少可用后端或请求无效时返回 Shell。

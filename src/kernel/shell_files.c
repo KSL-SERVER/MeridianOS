@@ -11,8 +11,10 @@ static const struct {
     bool (*command)(unsigned, const char *, size_t, unsigned,
                     void (*)(void *, const char *, size_t), void *);
     os_read_dir_v1 *read_dir;
+    os_write_cwd_v1 *write_cwd;
 } host_files = {false, os_ramfs_open_v1, os_ramfs_editing_v1,
-                os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1};
+                os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1,
+                os_ramfs_write_cwd_v1};
 #define files (&host_files)
 #else
 #include <os/module_services.h>
@@ -21,7 +23,7 @@ static const struct {
 static struct os_module_ref_v1 ram_ref, fat_ref;
 static const struct os_files_module_v1 *provider(uint32_t id, struct os_module_ref_v1 *ref) {
     if (!ref->token && os_module_acquire_v1(id, OS_MODULE_ABI_V1,
-            sizeof(struct os_files_module_v1), ref) != OS_MODULE_OK) return NULL;
+            offsetof(struct os_files_module_v1, write_cwd), ref) != OS_MODULE_OK) return NULL;
     return (const struct os_files_module_v1 *)ref->iface;
 }
 static const struct os_files_module_v1 *files;
@@ -75,6 +77,15 @@ void os_shell_files_cancel_v1(unsigned tty) {
 bool os_shell_files_command_v1(unsigned tty, const char *line, size_t len, unsigned lang,
                               void (*emit)(void *, const char *, size_t), void *context) {
     return os_shell_files_ready_v1() && files->command(tty, line, len, lang, emit, context);
+}
+
+bool os_shell_files_write_cwd_v1(unsigned tty, void (*emit)(void *, const char *, size_t), void *ctx) {
+    if (!os_shell_files_ready_v1()) return false;
+#ifndef OS_SHELL_HOST_TEST
+    /* An older v1 provider can still serve file commands without a prompt path. */
+    if (files->abi.size < sizeof(struct os_files_module_v1)) return false;
+#endif
+    return files->write_cwd && files->write_cwd(tty, emit, ctx);
 }
 
 bool os_shell_files_read_dir_v1(unsigned tty, const char *path, size_t len,

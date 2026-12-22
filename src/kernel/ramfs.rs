@@ -184,7 +184,7 @@ impl Fs {
         Ok(Place { parent: dir, name: b"", id: Some(dir) })
     }
 
-    fn pwd(&self, mut id: usize, out: &Output) -> Result<()> {
+    fn write_cwd(&self, mut id: usize, out: &Output) -> Result<()> {
         let mut path = [ROOT; SLOTS];
         for elem in &mut path {
             if id == ROOT { break; }
@@ -199,7 +199,6 @@ impl Fs {
             separator = true;
             out.write(self.get(node)?.name.bytes());
         }
-        out.write(b"\n");
         Ok(())
     }
 
@@ -309,7 +308,8 @@ impl Fs {
         if cmd == b"pwd" || cmd == b"df" {
             if !path.is_empty() { return Err(Syntax); }
             if cmd == b"pwd" {
-                self.pwd(cwd, out)?;
+                self.write_cwd(cwd, out)?;
+                out.write(b"\n");
             } else {
                 let used = self.nodes.iter().skip(1).filter(|n| n.kind != 0).count();
                 out.write(b"RAMFS /  ");
@@ -424,6 +424,17 @@ pub extern "C" fn os_ramfs_cancel_v1(tty: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn os_ramfs_editing_v1(tty: u32) -> bool {
     access(tty, |fs, i| fs.sessions.get(i).is_some_and(|s| s.draft.kind == FILE))
+}
+
+/// # Safety
+/// The caller supplies a synchronous, non-reentrant sink and valid context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_write_cwd_v1(tty: u32, emit: Option<Emit>, ctx: *mut c_void) -> bool {
+    let Some(emit) = emit else { return false; };
+    access(tty, |fs, i| {
+        let Some(session) = fs.sessions.get(i) else { return false; };
+        fs.write_cwd(session.cwd, &Output { lang: 0, emit, ctx }).is_ok()
+    })
 }
 
 /// # Safety
