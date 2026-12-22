@@ -19,6 +19,11 @@ void os_ramfs_cancel_v1(unsigned tty);
 bool os_ramfs_command_v1(unsigned tty, const char *line, size_t len, unsigned lang,
                          os_ramfs_emit_v1 emit, void *ctx);
 
+/* 0: error; 1: deleted; 2: missing ignored by -f. */
+unsigned os_ramfs_remove_path_v1(unsigned tty, const char *path, size_t len,
+                                    bool recursive, bool force, bool directory,
+                                    unsigned lang, os_ramfs_emit_v1 emit, void *ctx);
+
 os_read_dir_v1 os_ramfs_read_dir_v1;
 os_write_cwd_v1 os_ramfs_write_cwd_v1;
 #endif
