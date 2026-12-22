@@ -21,6 +21,10 @@ bool os_shell_files_editing_v1(unsigned tty);
 void os_shell_files_cancel_v1(unsigned tty);
 bool os_shell_files_command_v1(unsigned tty, const char *line, size_t len, unsigned lang,
                               void (*emit)(void *, const char *, size_t), void *context);
+/* 0: error, 1: deleted, 2: non-existent and ignored. */
+unsigned os_shell_files_remove_path_v1(unsigned tty, const char *path, size_t len,
+                                       bool recursive, bool force, bool directory, unsigned lang,
+                                       void (*emit)(void *, const char *, size_t), void *ctx);
 os_read_dir_v1 os_shell_files_read_dir_v1;
 os_write_cwd_v1 os_shell_files_write_cwd_v1;
 #endif
