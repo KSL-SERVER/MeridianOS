@@ -47,6 +47,9 @@ struct os_files_module_v1 {
                     void (*)(void *, const char *, size_t), void *);
     os_read_dir_v1 *read_dir;
     os_write_cwd_v1 *write_cwd;
+    /* Optional trailing ABI v1 extension; inspect abi.size before calling. */
+    unsigned (*remove_path)(unsigned, const char *, size_t, bool, bool, bool, unsigned,
+                            void (*)(void *, const char *, size_t), void *);
 };
 
 struct os_installer_module_v1 {
