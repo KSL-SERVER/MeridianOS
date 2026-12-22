@@ -21,10 +21,19 @@ static uint64_t last_serial;
 /* At least one tick, even on a platform with a coarser timer. */
 enum { MENU_GAP = (OS_TICKS_PER_SECOND * 120u + 999u) / 1000u };
 
+/* The first Shell gets to replace the boot log with its complete greeting.
+ * A direct console client without Shell framing takes over at its first
+ * write, clear or poll. A pending menu resume still belongs to its consumer. */
+static void present_direct(struct vt *plane) {
+    if (scanout.pending && !plane->composing && !plane->tty.menu)
+        os_text_present(&scanout, &plane->screen);
+}
+
 static void emit(void *context, char ch) {
     struct vt *plane = context;
     os_text_put(&plane->screen, ch);
     if (plane == &vt[active]) {
+        present_direct(plane);
         if (ch == '\n') os_serial_putchar('\r');
         os_serial_putchar(ch);
     }
@@ -42,9 +51,15 @@ static void clear(void *context) {
         os_text_begin_frame(&scanout, &plane->screen);
     os_text_clear(&plane->screen);
     if (plane == &vt[active]) {
+        present_direct(plane);
         const char *seq = "\033[2J\033[H";
         while (*seq) os_serial_putchar(*seq++);
     }
+}
+
+static void mark_vt(unsigned index) {
+    const char *mark = index == 0 ? "\r\n[VT1]\r\n" : "\r\n[VT2]\r\n";
+    while (*mark) os_serial_putchar(*mark++);
 }
 
 static void select_vt(unsigned index) {
@@ -56,11 +71,10 @@ static void select_vt(unsigned index) {
     active = index;
     /* A menu's resume event disarms its last dangerous choice. Commit
      * that result directly, never an intermediate stale selection. */
-    if (!vt[index].tty.menu) os_text_present(&scanout, &vt[index].screen);
+    present_direct(&vt[index]);
     /* Serial is a transcript: mark the switch and resume the input line.
      * The framebuffer, not COM1, replays the full display. */
-    const char *mark = index == 0 ? "\r\n[VT1]\r\n" : "\r\n[VT2]\r\n";
-    while (*mark) os_serial_putchar(*mark++);
+    mark_vt(index);
     if (vt[index].tty.menu) {
         /* Menus need a full redraw on COM1, not just the last line. */
         os_tty_menu_focus_v1(&vt[index].tty, true);
@@ -100,7 +114,9 @@ bool os_console_init_timed_v1(const struct os_framebuffer *fb, uint64_t (*ticks)
     clock_ticks = ticks;
     pending = -1;
     os_log_detach();
-    select_vt(0);
+    active = 0;
+    os_text_begin_frame(&scanout, &vt[active].screen);
+    mark_vt(active);
     return true;
 }
 
@@ -146,6 +162,7 @@ static bool receive(bool serial, int event) {
 }
 
 bool os_console_poll(void) {
+    present_direct(&vt[active]);
     struct os_tty *tty = &vt[active].tty;
     /* Backpressure preserves the byte and its VT until the consumer reads.
      * Never replay a menu key into the shell after its menu was dismissed. */

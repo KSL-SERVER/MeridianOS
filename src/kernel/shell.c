@@ -997,6 +997,7 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
     s->remove.phase = 0;
     os_shell_files_open_v1(index);
 #endif
+    os_tty_frame_v1(&s->device, true);
     put(s, "Meridian OS | "); tty_name(s);
     msg(s, "\nSwitch: Alt+F1/F2 or serial Ctrl+] then 1/2.\nType help for commands.\n");
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
@@ -1005,6 +1006,7 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
                                               "Files: RAMFS (lost on reboot).\n");
 #endif
     prompt(s);
+    os_tty_frame_v1(&s->device, false);
     return true;
 }
 

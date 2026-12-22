@@ -8,6 +8,7 @@
  * VT indices are zero-based here, one-based on screen. */
 enum { OS_CONSOLE_COUNT = 2 };
 void os_console_reset_v1(void);
+/* Keep the boot log until the first frame, direct output or input poll. */
 bool os_console_init(const struct os_framebuffer *fb);
 /* Monotonic OS_TICKS_PER_SECOND source for menu escape disambiguation.
  * The original clockless init treats an empty poll as a serial gap. */
