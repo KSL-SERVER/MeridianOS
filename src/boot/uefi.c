@@ -53,6 +53,20 @@ static const uint8_t *uefi_view(const void *unused, uint64_t address, size_t n) 
     return NULL;
 }
 
+// Never borrow loader, boot-services, ACPI or runtime memory as ECAM.
+static bool uefi_mmio(const void *unused, uint64_t start, uint64_t end) {
+    (void)unused;
+    for (size_t i = 0; i < map_size_bytes; i += descriptor_stride) {
+        const struct efi_memory_descriptor d = descriptor(i);
+        if (!valid_descriptor(d)) return false;
+        const uint64_t limit = d.physical_start + d.pages * OS_PAGE_SIZE;
+        if (d.physical_start < end && start < limit &&
+            ((d.type != 0 && d.type != MMIO) || (d.attributes & EFI_MEMORY_RUNTIME) ||
+             d.physical_start > start || limit < end)) return false;
+    }
+    return true;
+}
+
 /* Prefer ACPI 2.0+. Interrupt discovery is independent of Shell tools. */
 static void find_acpi(const struct efi_system_table *table) {
     static const struct efi_guid ids[] = {
@@ -71,7 +85,10 @@ static void find_acpi(const struct efi_system_table *table) {
             while (k < sizeof ids[j] && p[k] == id[k]) ++k;
             if (k != sizeof ids[j]) continue;
             uintptr_t rsdp = (uintptr_t)cfg[i].table;
-            if (!have_root) have_root = os_x86_capture_madt_v1(uefi_view, NULL, rsdp);
+            if (!have_root) {
+                have_root = os_x86_capture_madt_v1(uefi_view, NULL, rsdp);
+                if (have_root) os_x86_capture_mcfg_v1(uefi_view, NULL, rsdp, uefi_mmio);
+            }
             if (!have_root) continue;
 #if OS_SHELL_TOOLS
             struct os_acpi_power_v1 power;

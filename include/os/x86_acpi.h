@@ -13,4 +13,10 @@ typedef const uint8_t *(*os_acpi_view_v1)(const void *map, uint64_t address, siz
  * first valid ACPI root, not the availability of a usable APIC route. */
 bool os_x86_capture_madt_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp);
 
+/* The loader accepts a complete half-open device window only when its
+ * raw firmware map does not identify RAM within it. */
+typedef bool (*os_x86_mmio_range_v1)(const void *map, uint64_t start, uint64_t end);
+void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp,
+                            os_x86_mmio_range_v1 allowed);
+
 #endif

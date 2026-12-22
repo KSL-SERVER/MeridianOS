@@ -54,6 +54,31 @@ static void print_pci_caps(const struct os_pci_function *f, void *context) {
     if (caps.msix_vectors) { put(s, " MSI-X-max="); decimal(s, caps.msix_vectors); }
     put(s, "\n");
 }
+
+static void print_pcie_caps(const struct os_pci_function *f, void *context) {
+    struct os_shell *s = context;
+    struct os_pcie_caps_v1 caps;
+    print_pci_id(f, s);
+    put(s, " ext=");
+    switch (os_pcie_capabilities_v1(f, &caps)) {
+    case OS_PCI_CAPS_OK: break;
+    case OS_PCI_CAPS_MALFORMED: put(s, "malformed\n"); return;
+    case OS_PCI_CAPS_UNSUPPORTED: put(s, "unsupported\n"); return;
+    default: put(s, "unavailable\n"); return;
+    }
+    if (!caps.count) put(s, "-");
+    // The driver API can report all 960 headers. Bound diagnostic output
+    // on the synchronous serial console, and make truncation visible.
+    const unsigned visible = caps.count > 16 ? 16 : caps.count;
+    for (unsigned i = 0; i < visible; ++i) {
+        if (i) put(s, ",");
+        number(s, caps.entries[i].id, 16, 4); put(s, "@");
+        number(s, caps.entries[i].offset, 16, 3); put(s, "v");
+        decimal(s, caps.entries[i].version);
+    }
+    if (caps.count > visible) { put(s, "... total="); decimal(s, caps.count); }
+    put(s, "\n");
+}
 #endif
 
 static void print_thread(const struct os_thread_info *t, void *context) {
@@ -168,8 +193,8 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         const size_t count = os_pci_walk(print_pci, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
 #ifndef OS_SHELL_HOST_TEST
-    } else if (equal(line, "pci caps")) {
-        const size_t count = os_pci_walk(print_pci_caps, s);
+    } else if (equal(line, "pci caps") || equal(line, "pci ext")) {
+        const size_t count = os_pci_walk(line[4] == 'e' ? print_pcie_caps : print_pci_caps, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
 #endif
     } else if (equal(line, "ticks")) {

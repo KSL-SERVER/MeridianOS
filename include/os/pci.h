@@ -69,6 +69,28 @@ enum os_pci_caps_status_v1 {
 enum os_pci_caps_status_v1 os_pci_capabilities_v1(const struct os_pci_function *f,
                                                    struct os_pci_caps_v1 *out);
 
+/* Boot only, after paging and the conventional inventory. No fallback
+ * from an unsupported extended offset to a truncated legacy register. */
+struct os_boot_info;
+void os_pci_init_extended_v1(const struct os_boot_info *boot);
+
+#define OS_PCIE_CAP_LIMIT_V1 960u // Aligned dwords 0x100..0xffc.
+struct os_pcie_cap_v1 { uint16_t id, offset, version; };
+struct os_pcie_caps_v1 {
+    uint16_t count;
+    struct os_pcie_cap_v1 entries[OS_PCIE_CAP_LIMIT_V1];
+};
+
+/* Same calling rules as os_pci_capabilities_v1. Only admitted PCIe
+ * functions; UNSUPPORTED is not an empty list. Header discovery does
+ * not validate capability-specific payloads. For trusted built-ins only:
+ * the driver must check ownership and its register semantics before
+ * reading payloads. One aligned extended dword, never a write. */
+enum os_pci_caps_status_v1 os_pcie_capabilities_v1(const struct os_pci_function *f,
+                                                    struct os_pcie_caps_v1 *out);
+enum os_pci_caps_status_v1 os_pcie_read32_v1(const struct os_pci_function *f,
+                                               uint32_t offset, uint32_t *value);
+
 /* BSP only. Keep enumeration read-only; only a driver claiming a function
  * should change its command word. */
 uint32_t os_pci_read32(const struct os_pci_function *f, uint8_t reg);
