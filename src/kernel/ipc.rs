@@ -38,6 +38,8 @@ const NO_GRANT: Grant = Grant { principal: 0, token: 0 };
 
 #[cfg(os_ipc_events)]
 const EVENT_READABLE: u32 = 1;
+#[cfg(os_ipc_writable)]
+const EVENT_WRITABLE: u32 = 2;
 #[cfg(os_ipc_events)]
 const EVENT_CLOSED: u32 = 8;
 #[cfg(os_ipc_events)]
@@ -49,6 +51,12 @@ const NO_WATCH: Watch = Watch { owner: 0, set: 0, source: 0 };
 extern "C" {
     fn os_event_ipc_bind_v1(owner: u64, set: u64, flags: u32) -> Token;
     fn os_event_ipc_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
+}
+
+#[cfg(os_ipc_writable)]
+extern "C" {
+    fn os_event_ipc_write_bind_v1(owner: u64, set: u64, flags: u32) -> Token;
+    fn os_event_ipc_write_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
 }
 
 #[cfg(os_ipc_discovery)]
@@ -92,6 +100,8 @@ struct Endpoint {
     queue: [Message; DEPTH],
     #[cfg(os_ipc_events)]
     watch: Watch,
+    #[cfg(os_ipc_writable)]
+    write_watch: Watch,
     #[cfg(os_ipc_discovery)]
     service: Service,
 }
@@ -102,6 +112,8 @@ impl Endpoint {
             head: 0, count: 0, queue: [ZERO; DEPTH],
             #[cfg(os_ipc_events)]
             watch: NO_WATCH,
+            #[cfg(os_ipc_writable)]
+            write_watch: NO_WATCH,
             #[cfg(os_ipc_discovery)]
             service: NO_SERVICE,
         }
@@ -118,6 +130,8 @@ impl Endpoint {
         self.receiver = NO_GRANT;
         #[cfg(os_ipc_events)]
         self.publish(EVENT_CLOSED);
+        #[cfg(os_ipc_writable)]
+        self.publish_writer(EVENT_CLOSED);
     }
     fn close(&mut self) {
         self.retire_receiver();
@@ -131,7 +145,11 @@ impl Endpoint {
         let grant = self.grant(direction)?;
         if grant.token == 0 { return Err(STALE); }
         if direction == 2 { self.retire_receiver(); }
-        else { *grant = NO_GRANT; }
+        else {
+            *grant = NO_GRANT;
+            #[cfg(os_ipc_writable)]
+            self.publish_writer(EVENT_CLOSED);
+        }
         Ok(())
     }
     #[cfg(os_ipc_events)]
@@ -145,6 +163,14 @@ impl Endpoint {
         // side cannot access the IPC store while this guard is held.
         let result = unsafe { os_event_ipc_level_v1(owner, set, source, flags) };
         if result != OK || flags == EVENT_CLOSED { self.watch = NO_WATCH; }
+    }
+
+    #[cfg(os_ipc_writable)]
+    fn publish_writer(&mut self, flags: u32) {
+        let Watch { owner, set, source } = self.write_watch;
+        if source == 0 { return; }
+        let result = unsafe { os_event_ipc_write_level_v1(owner, set, source, flags) };
+        if result != OK || flags == EVENT_CLOSED { self.write_watch = NO_WATCH; }
     }
 
     fn grant(&mut self, direction: u32) -> Result<&mut Grant, u32> {
@@ -163,6 +189,8 @@ impl Endpoint {
         self.count += 1;
         #[cfg(os_ipc_events)]
         if self.count == 1 { self.publish(EVENT_READABLE); }
+        #[cfg(os_ipc_writable)]
+        if self.count == DEPTH { self.publish_writer(0); }
         Ok(())
     }
     fn receive(&mut self) -> Result<Message, u32> {
@@ -174,6 +202,8 @@ impl Endpoint {
         self.count -= 1;
         #[cfg(os_ipc_events)]
         if self.count == 0 { self.publish(0); }
+        #[cfg(os_ipc_writable)]
+        if self.count == DEPTH - 1 { self.publish_writer(EVENT_WRITABLE); }
         Ok(msg)
     }
 }
@@ -247,7 +277,11 @@ pub extern "C" fn os_ipc_retire_v1(principal: u64) -> u32 {
         for ep in &mut s.endpoints {
             if ep.owner == principal { ep.close(); }
             else {
-                if ep.sender.principal == principal { ep.sender = NO_GRANT; }
+                if ep.sender.principal == principal {
+                    ep.sender = NO_GRANT;
+                    #[cfg(os_ipc_writable)]
+                    ep.publish_writer(EVENT_CLOSED);
+                }
                 if ep.receiver.principal == principal { ep.retire_receiver(); }
             }
         }
@@ -333,6 +367,32 @@ pub extern "C" fn os_ipc_watch_readable_v1(who: u64, endpoint: u64, recv_grant: 
                 Ok(bound.token)
             }
             // These private v1 result values agree across both interfaces.
+            INVALID | STALE | DENIED | LIMIT => Err(bound.status),
+            _ => Err(CONTEXT),
+        }
+    }))
+}
+
+#[cfg(os_ipc_writable)]
+#[no_mangle]
+pub extern "C" fn os_ipc_watch_writable_v1(who: u64, endpoint: u64, send_grant: u64,
+                                           event_owner: u64, set: u64) -> Token {
+    token(guarded(|store| {
+        let ep = store.authorized(who, endpoint, send_grant, 1)?;
+        if event_owner == 0 || set == 0 { return Err(INVALID); }
+        // The grant is live until its principal is retired under this same
+        // guard. No receive token is accepted from or returned to the sender.
+        if ep.receiver.token == 0 { return Err(STALE); }
+        let flags = if ep.count < DEPTH { EVENT_WRITABLE } else { 0 };
+        // Reap an independently detached watch; never hold a set reference.
+        ep.publish_writer(flags);
+        if ep.write_watch.source != 0 { return Err(BUSY); }
+        let bound = unsafe { os_event_ipc_write_bind_v1(event_owner, set, flags) };
+        match bound.status {
+            OK => {
+                ep.write_watch = Watch { owner: event_owner, set, source: bound.token };
+                Ok(bound.token)
+            }
             INVALID | STALE | DENIED | LIMIT => Err(bound.status),
             _ => Err(CONTEXT),
         }

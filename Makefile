@@ -322,6 +322,15 @@ else ifneq ($(IPC_EVENTS),0)
 $(error IPC_EVENTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_EVENTS=$(IPC_EVENTS)
+IPC_WRITABLE ?= 0
+ifeq ($(IPC_WRITABLE),1)
+ifneq ($(IPC_EVENTS),1)
+$(error IPC_WRITABLE=1 requires IPC_EVENTS=1)
+endif
+SHELL_FLAGS += -DOS_IPC_WRITABLE=1
+else ifneq ($(IPC_WRITABLE),0)
+$(error IPC_WRITABLE must be 0 or 1)
+endif
 # Configuration publication and its event bridge also build independently.
 CONFIG_EVENTS ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(EVENT_SETS)),1,0)
 ifeq ($(CONFIG_EVENTS),1)
@@ -558,6 +567,9 @@ endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
 ifeq ($(IPC_EVENTS),1)
 $(BUILD)/obj/src/kernel/ipc.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_events
+endif
+ifeq ($(IPC_WRITABLE),1)
+$(BUILD)/obj/src/kernel/ipc.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_writable
 endif
 ifeq ($(IPC_DISCOVERY),1)
 $(BUILD)/obj/src/kernel/ipc.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_discovery

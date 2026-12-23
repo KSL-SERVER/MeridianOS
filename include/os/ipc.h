@@ -58,6 +58,19 @@ struct os_ipc_info_v1 os_ipc_query_v1(uint64_t owner, uint64_t endpoint);
 struct os_ipc_token_v1 os_ipc_watch_readable_v1(uint64_t principal, uint64_t endpoint,
     uint64_t receive_grant, uint64_t event_owner, uint64_t set);
 
+/* Optional with IPC_WRITABLE=1 (default off; requires IPC_EVENTS=1).
+ * One watch for the current SEND grant. The sender supplies its own IPC
+ * and event identities, not a receive token. Without a live receiver
+ * binding returns STALE. WRITABLE means room for one message now; it
+ * neither reserves space nor sends, and the next send may return FULL
+ * or STALE. Wait, deadline and cancel leave committed messages alone.
+ * Either grant's revocation/retirement, or endpoint/owner close, terminates
+ * this source as SOURCE_CLOSED. Use a fresh watch after regranting; remove
+ * the terminal source or close the set to reclaim its slot. This does not
+ * extend either grant or change how the FIFO or read source is retired. */
+struct os_ipc_token_v1 os_ipc_watch_writable_v1(uint64_t principal, uint64_t endpoint,
+    uint64_t send_grant, uint64_t event_owner, uint64_t set);
+
 /* Optional explicit naming, IPC_DISCOVERY=1 (requires IPC_ENDPOINTS=1).
  * Fixed data by value: 1..24 ASCII bytes, lowercase first character,
  * then lowercase letters, digits and hyphens; reserved and unused tail
