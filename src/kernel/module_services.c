@@ -152,25 +152,29 @@ struct file_result {
     uint32_t length;
     enum os_ext4_status_v1 status;
     struct os_ext4_file_v1 file;
+    bool nested;
 };
 
 static void visit_ext4_file(const struct os_partition_view_v1 *view, void *context) {
     struct file_result *result = context;
-    result->status = os_ext4_read_public_file_v1(view, result->path, result->length, &result->file);
+    result->status = result->nested ?
+        os_ext4_read_public_path_v1(view, result->path, result->length, &result->file) :
+        os_ext4_read_public_file_v1(view, result->path, result->length, &result->file);
 }
 
-static enum os_partuuid_status_v1 read_public_ext4_file(const char *key, uint32_t length,
-                                                      const uint8_t *path, uint32_t path_length,
-                                                      enum os_ext4_status_v1 *status,
-                                                      struct os_ext4_file_v1 *out) {
+static enum os_partuuid_status_v1 read_ext4_file(const char *key, uint32_t length,
+                                                const uint8_t *path, uint32_t path_length,
+                                                enum os_ext4_status_v1 *status,
+                                                struct os_ext4_file_v1 *out, bool nested) {
     if (!out || (uintptr_t)out % _Alignof(struct os_ext4_file_v1)) return OS_PARTUUID_INVALID;
     *out = (struct os_ext4_file_v1){0};
     if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
     *status = OS_EXT4_INVALID;
-    if (!os_ext4_public_path_v1(path, path_length)) return OS_PARTUUID_INVALID;
+    if (!(nested ? os_ext4_nested_path_v1(path, path_length) : os_ext4_public_path_v1(path, path_length)))
+        return OS_PARTUUID_INVALID;
     *status = OS_EXT4_IO;
     if (!probe_storage) return OS_PARTUUID_INCOMPLETE;
-    struct file_result tmp = {.path = path, .length = path_length, .status = OS_EXT4_IO};
+    struct file_result tmp = {.path = path, .length = path_length, .status = OS_EXT4_IO, .nested = nested};
     const enum os_partuuid_status_v1 rc =
         probe_storage->inspect(key, length, visit_ext4_file, &tmp);
     if (rc == OS_PARTUUID_OK) {
@@ -180,8 +184,22 @@ static enum os_partuuid_status_v1 read_public_ext4_file(const char *key, uint32_
     return rc;
 }
 
+static enum os_partuuid_status_v1 read_public_ext4_file(const char *key, uint32_t length,
+                                                       const uint8_t *path, uint32_t path_length,
+                                                       enum os_ext4_status_v1 *status,
+                                                       struct os_ext4_file_v1 *out) {
+    return read_ext4_file(key, length, path, path_length, status, out, false);
+}
+
+static enum os_partuuid_status_v1 read_public_ext4_path(const char *key, uint32_t length,
+                                                       const uint8_t *path, uint32_t path_length,
+                                                       enum os_ext4_status_v1 *status,
+                                                       struct os_ext4_file_v1 *out) {
+    return read_ext4_file(key, length, path, path_length, status, out, true);
+}
+
 static const struct os_ext4_module_v1 probe = {
-    ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file
+    ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file, read_public_ext4_path
 };
 #endif
 
