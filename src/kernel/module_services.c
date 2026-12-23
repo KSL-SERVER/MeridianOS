@@ -304,9 +304,77 @@ bool os_vfs_root_ready_v1(void) {
 _Static_assert(sizeof(struct os_vfs_opened_v1) == 16, "VFS open ABI");
 _Static_assert(sizeof(struct os_file_snapshot_v1) == 1028, "VFS snapshot ABI");
 
+#if OS_EXT4_PROBE
+typedef int32_t os_vfs_ext4_fill_v1(const uint8_t *, uint32_t, const uint8_t *,
+                                   uint32_t, struct os_file_snapshot_v1 *);
+extern int32_t os_vfs_open_ext4_impl_v1(uint64_t, uint32_t, const char *, uint32_t,
+                                        const char *, uint32_t, struct os_vfs_opened_v1 *,
+                                        os_vfs_ext4_fill_v1 *);
+
+_Static_assert((int)OS_EXT4_FILE_MAX == (int)OS_VFS_BYTES_MAX_V1 && OS_EXT4_PATH_MAX == 256,
+               "ext4 VFS ABI limits");
+
+static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t *path,
+                            uint32_t path_len, struct os_file_snapshot_v1 *out) {
+    struct os_module_ref_v1 ref;
+    int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+                                          sizeof(struct os_ext4_module_v1), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+
+    const struct os_ext4_module_v1 *ext4 = (const struct os_ext4_module_v1 *)ref.iface;
+    if (!ext4->read_public_path) {
+        (void)os_module_release_v1(ref.token);
+        return OS_VFS_UNAVAILABLE;
+    }
+
+    struct os_ext4_file_v1 file;
+    enum os_ext4_status_v1 fs = OS_EXT4_IO;
+    const enum os_partuuid_status_v1 partition =
+        ext4->read_public_path((const char *)key, key_len, path, path_len, &fs, &file);
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
+    switch (partition) {
+    case OS_PARTUUID_OK: break;
+    case OS_PARTUUID_INVALID: return OS_VFS_INVALID;
+    case OS_PARTUUID_NOT_FOUND: return OS_VFS_NOT_FOUND;
+    case OS_PARTUUID_CONFLICT: return OS_VFS_ID_CONFLICT;
+    case OS_PARTUUID_NOT_DATA: return OS_VFS_UNSUPPORTED;
+    case OS_PARTUUID_BAD_TABLE:
+    case OS_PARTUUID_INCOMPLETE:
+    default: return OS_VFS_UNVERIFIED;
+    }
+    switch (fs) {
+    case OS_EXT4_OK:
+        if (file.size > sizeof(out->bytes)) return OS_VFS_IO;
+        __builtin_memcpy(out->bytes, file.bytes, file.size);
+        out->len = file.size;
+        return OS_VFS_OK;
+    case OS_EXT4_INVALID: return OS_VFS_INVALID;
+    case OS_EXT4_UNSUPPORTED: return OS_VFS_UNSUPPORTED;
+    case OS_EXT4_DUPLICATE: return OS_VFS_ID_CONFLICT;
+    case OS_EXT4_NOT_FOUND: return OS_VFS_NOT_FOUND;
+    case OS_EXT4_NOT_PUBLIC: return OS_VFS_NOT_PUBLIC;
+    case OS_EXT4_CORRUPT:
+    case OS_EXT4_DIRTY: return OS_VFS_UNVERIFIED;
+    case OS_EXT4_IO:
+    default: return OS_VFS_IO;
+    }
+}
+
+static int32_t open_ext4(uint64_t owner, uint32_t flags, const char *key, uint32_t key_len,
+                         const char *path, uint32_t path_len, struct os_vfs_opened_v1 *out) {
+    return os_vfs_open_ext4_impl_v1(owner, flags, key, key_len, path, path_len, out, ext4_snapshot);
+}
+#endif
+
 static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
-    os_vfs_open_path_v1, os_vfs_mount_data_v1
+    os_vfs_open_path_v1, os_vfs_mount_data_v1,
+#if OS_EXT4_PROBE
+    open_ext4
+#else
+    NULL
+#endif
 };
 
 static bool vfs_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {

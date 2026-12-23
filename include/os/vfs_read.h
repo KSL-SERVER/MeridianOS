@@ -14,6 +14,8 @@ enum os_vfs_status_v1 {
     OS_VFS_UNAVAILABLE = -3, OS_VFS_NOT_FOUND = -4, OS_VFS_IS_DIR = -5,
     OS_VFS_NOT_DIR = -6, OS_VFS_IO = -7, OS_VFS_RANGE = -8,
     OS_VFS_FULL = -9, OS_VFS_STALE = -10, OS_VFS_OWNER = -11, OS_VFS_BUSY = -12,
+    OS_VFS_ID_CONFLICT = -13, OS_VFS_UNSUPPORTED = -14, OS_VFS_NOT_PUBLIC = -15,
+    OS_VFS_UNVERIFIED = -16,
 };
 
 struct os_vfs_opened_v1 { uint64_t token; uint32_t size, reserved; };
@@ -35,8 +37,8 @@ struct os_vfs_opened_v1 { uint64_t token; uint32_t size, reserved; };
  *
  * Open captures an immutable snapshot. Later write/unlink, backend stop or
  * backend I/O failure does not affect the snapshot. Read is positional,
- * clips to EOF, and accepts len <= 1024; only offset > file size is RANGE.
- * NULL dst is allowed for len=0. Outputs change only on success. Pointers
+ * clips to EOF, and accepts len <= 1024; offset > file size is RANGE.
+ * NULL dst is allowed for len=0. Unless noted, outputs change only on success. Pointers
  * must address valid nonoverlapping spans and any typed output be aligned.
  */
 struct os_vfs_module_v1 {
@@ -66,6 +68,18 @@ struct os_vfs_module_v1 {
     int32_t (*open_path)(uint64_t owner, uint32_t flags, const char *path,
                          uint32_t len, struct os_vfs_opened_v1 *out);
     int32_t (*mount_data)(uint32_t enable);
+
+    /* Optional diagnostic tail: check abi.size and non-NULL. This selects
+     * one ext4 partition by canonical 36-byte GPT PARTUUID (not FS UUID)
+     * then reads a bounded public absolute file path in the ext4 profile.
+     * It never consults or changes the namespace. No disk is mounted and no
+     * selector/borrow is retained after open. The usual read/close apply.
+     * Unlike other opens, on any error a valid out is cleared, not left as
+     * the prior value. See ext4_probe.h for path/profile restrictions. */
+    int32_t (*open_ext4_partuuid)(uint64_t owner, uint32_t flags,
+                                  const char *key, uint32_t key_len,
+                                  const char *path, uint32_t path_len,
+                                  struct os_vfs_opened_v1 *out);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
