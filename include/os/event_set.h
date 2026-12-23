@@ -6,8 +6,8 @@
 /* Private kernel v1, linked with EVENT_SETS=1. Trusted BSP scheduler threads
  * with IRQs enabled only, never IRQ/NMI. IDs are nonzero kernel-assigned
  * object identities, not credentials. The caller provides its own assigned
- * identity; never accept one from users. Operations neither sleep nor
- * allocate and internally serialize with a short preemption guard. No
+ * identity; never accept one from users. No allocation; only the explicit
+ * wait can block. Mutations serialize with a short preemption guard. No
  * source, service loop or scheduler callback is implicitly installed. */
 enum {
     OS_EVENT_SETS_V1 = 4, OS_EVENT_SOURCES_V1 = 8, OS_EVENT_COMPLETIONS_V1 = 8
@@ -15,7 +15,8 @@ enum {
 enum { OS_EVENT_READABLE_V1 = 1, OS_EVENT_WRITABLE_V1 = 2 };
 enum {
     OS_EVENT_OK, OS_EVENT_CONTEXT, OS_EVENT_INVALID, OS_EVENT_STALE,
-    OS_EVENT_DENIED, OS_EVENT_LIMIT, OS_EVENT_FULL, OS_EVENT_EMPTY, OS_EVENT_TIMEOUT
+    OS_EVENT_DENIED, OS_EVENT_LIMIT, OS_EVENT_FULL, OS_EVENT_EMPTY, OS_EVENT_TIMEOUT,
+    OS_EVENT_BUSY, OS_EVENT_CANCELLED, OS_EVENT_CLOSED
 };
 #define OS_EVENT_NO_DEADLINE_V1 UINT64_MAX
 
@@ -28,12 +29,13 @@ struct os_event_poll_v1 {
     struct os_event_ready_v1 sources[OS_EVENT_SOURCES_V1];
 };
 
-/* Set owner alone registers/removes sources, closes, or polls its set.
+/* Set owner alone registers/removes sources, closes, polls or waits on its set.
  * A producer may only update its registered source. Source and set tokens
  * are separately issued, never reused, and checked together. Remove a
  * source before retiring its producer ID. Closing a set or removing a
  * source permanently invalidates its respective tokens and discards its
- * pending events; late publication then returns STALE without side effects. */
+ * pending events; late publication then returns STALE without side effects.
+ * Set close also wakes its current waiter, if still parked. */
 struct os_event_token_v1 os_event_open_v1(uint64_t owner);
 uint32_t os_event_close_v1(uint64_t owner, uint64_t set);
 struct os_event_token_v1 os_event_add_v1(uint64_t owner, uint64_t set, uint64_t producer);
@@ -56,5 +58,25 @@ uint32_t os_event_complete_v1(uint64_t producer, uint64_t set, uint64_t source,
  * otherwise EMPTY (including NO_DEADLINE). Pending events win over expiry.
  * This is a nonblocking poll, not a sleep, wait registration or wakeup API. */
 struct os_event_poll_v1 os_event_poll_v1(uint64_t owner, uint64_t set, uint64_t deadline);
+
+/* Same result as poll, but if initially empty, park one owner thread per
+ * set until there is a result. A concurrent second wait gets BUSY; poll
+ * stays available. No outer preemption guard or resources needed by the
+ * producers; do not call in the console service loop or its callbacks.
+ *
+ * Already-pending events win over expiry at entry. Once parked, a publisher
+ * must wake before the scheduler's deadline; TIMEOUT leaves late events
+ * pending. A timely wake rechecks readiness (another owner thread may have
+ * drained it); if empty, it can repark with the original deadline. Close
+ * observed before we resume takes precedence over wake, cancel or expiry
+ * and returns CLOSED with no data from either the old or a reused set.
+ * CANCELLED consumes no events. Zeroed output on every non-OK result. */
+struct os_event_poll_v1 os_event_wait_v1(uint64_t owner, uint64_t set, uint64_t deadline);
+
+/* Another trusted thread acting for this owner may cancel the current park.
+ * OK means scheduler cancellation won. EMPTY means no still-parked waiter
+ * or that notification/expiry already won. No credit is left for a future
+ * wait and no source/completion is withdrawn. A closed token returns STALE. */
+uint32_t os_event_cancel_wait_v1(uint64_t owner, uint64_t set);
 
 #endif

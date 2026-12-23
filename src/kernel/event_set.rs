@@ -1,7 +1,7 @@
 #![no_std]
 
 // See include/os/event_set.h for trusted-caller and publication contracts.
-use core::{cell::UnsafeCell, mem::size_of};
+use core::{cell::UnsafeCell, ffi::c_void, mem::size_of, ptr};
 
 const SETS: usize = 4;
 const SOURCES: usize = 8;
@@ -17,11 +17,23 @@ const LIMIT: u32 = 5;
 const FULL: u32 = 6;
 const EMPTY: u32 = 7;
 const TIMEOUT: u32 = 8;
+const BUSY: u32 = 9;
+const CANCELLED: u32 = 10;
+const CLOSED: u32 = 11;
+
+const PARK_WAKE: u32 = 1;
+const PARK_TIMEOUT: u32 = 2;
+const PARK_CANCEL: u32 = 3;
 
 extern "C" {
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_ticks() -> u64;
+    fn os_scheduler_service_context_v1() -> bool;
+    fn os_thread_current_v1() -> u64;
+    fn os_thread_can_park_v1() -> bool;
+    fn os_thread_park_v1(queue: *const c_void, deadline: u64) -> u32;
+    fn os_thread_wake_v1(thread: u64, queue: *const c_void, cancel: bool) -> bool;
 }
 
 #[repr(C)]
@@ -69,11 +81,12 @@ const NO_SOURCE: Source = Source { producer: 0, ready: NOT_READY };
 struct Set {
     token: u64,
     owner: u64,
+    waiter: u64,
     sources: [Source; SOURCES],
     completions: [Completion; COMPLETIONS],
 }
 const NO_SET: Set =
-    Set { token: 0, owner: 0, sources: [NO_SOURCE; SOURCES], completions: [NO_COMPLETION; COMPLETIONS] };
+    Set { token: 0, owner: 0, waiter: 0, sources: [NO_SOURCE; SOURCES], completions: [NO_COMPLETION; COMPLETIONS] };
 
 impl Set {
     fn own(&mut self, owner: u64) -> Result<&mut Self, u32> {
@@ -88,6 +101,17 @@ impl Set {
     fn produced_by(&mut self, producer: u64, token: u64) -> Result<&mut Source, u32> {
         let s = self.source(token)?;
         if s.producer == producer { Ok(s) } else { Err(DENIED) }
+    }
+
+    fn wait_key(&self) -> *const c_void {
+        // This field is in a fixed static slot, not in a moving queue.
+        ptr::addr_of!(self.waiter).cast()
+    }
+
+    fn wake(&self, cancel: bool) -> bool {
+        // The scheduler checks this exact thread and queue atomically and
+        // never switches inside wake. The caller still holds the guard.
+        self.waiter != 0 && unsafe { os_thread_wake_v1(self.waiter, self.wait_key(), cancel) }
     }
 
     fn purge(&mut self, retired: u64) {
@@ -134,14 +158,18 @@ struct Service(UnsafeCell<State>);
 unsafe impl Sync for Service {}
 static SERVICE: Service = Service(UnsafeCell::new(State { issued: 0, sets: [NO_SET; SETS] }));
 
-fn guarded<T>(identity: u64, f: impl FnOnce(&mut State) -> Result<T, u32>) -> Result<T, u32> {
+fn with_guard<T>(identity: u64, f: impl FnOnce() -> Result<T, u32>) -> Result<T, u32> {
     if identity == 0 { return Err(INVALID); }
     unsafe {
         if !os_preempt_disable_v1() { return Err(CONTEXT); }
-        let result = f(&mut *SERVICE.0.get());
+        let result = f();
         os_preempt_enable_v1();
         result
     }
+}
+
+fn guarded<T>(identity: u64, f: impl FnOnce(&mut State) -> Result<T, u32>) -> Result<T, u32> {
+    with_guard(identity, || f(unsafe { &mut *SERVICE.0.get() }))
 }
 
 fn status(result: Result<(), u32>) -> u32 { result.err().unwrap_or(OK) }
@@ -167,7 +195,9 @@ pub extern "C" fn os_event_open_v1(owner: u64) -> Token {
 #[no_mangle]
 pub extern "C" fn os_event_close_v1(owner: u64, set: u64) -> u32 {
     status(guarded(owner, |state| {
-        *state.set(set)?.own(owner)? = NO_SET;
+        let set = state.set(set)?.own(owner)?;
+        set.wake(true);
+        *set = NO_SET;
         Ok(())
     }))
 }
@@ -199,7 +229,9 @@ pub extern "C" fn os_event_remove_v1(owner: u64, set: u64, source: u64) -> u32 {
 pub extern "C" fn os_event_ready_v1(producer: u64, set: u64, source: u64, flags: u32) -> u32 {
     status(guarded(producer, |state| {
         if flags & !READY_MASK != 0 { return Err(INVALID); }
-        state.set(set)?.produced_by(producer, source)?.ready.flags = flags;
+        let set = state.set(set)?;
+        set.produced_by(producer, source)?.ready.flags = flags;
+        if flags != 0 { set.wake(false); }
         Ok(())
     }))
 }
@@ -213,6 +245,7 @@ pub extern "C" fn os_event_complete_v1(producer: u64, set: u64, source: u64,
         set.produced_by(producer, source)?;
         let slot = set.completions.iter_mut().find(|e| e.source == 0).ok_or(FULL)?;
         *slot = Completion { source, request, code, reserved: 0 };
+        set.wake(false);
         Ok(())
     }))
 }
@@ -220,4 +253,45 @@ pub extern "C" fn os_event_complete_v1(producer: u64, set: u64, source: u64,
 #[no_mangle]
 pub extern "C" fn os_event_poll_v1(owner: u64, set: u64, deadline: u64) -> Poll {
     guarded(owner, |state| Ok(state.set(set)?.own(owner)?.poll(deadline))).unwrap_or_else(Poll::empty)
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_cancel_wait_v1(owner: u64, set: u64) -> u32 {
+    status(guarded(owner, |state| {
+        if state.set(set)?.own(owner)?.wake(true) { Ok(()) } else { Err(EMPTY) }
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_wait_v1(owner: u64, token: u64, deadline: u64) -> Poll {
+    // A parked console would stop the timer/IRQ/TTY dispatch pump itself.
+    if unsafe { os_scheduler_service_context_v1() } { return Poll::empty(CONTEXT); }
+    with_guard(owner, || {
+        // Park requires exactly the guard we just took, not an outer one.
+        if !unsafe { os_thread_can_park_v1() } { return Err(CONTEXT); }
+        let id = unsafe { os_thread_current_v1() };
+        if id == 0 { return Err(CONTEXT); }
+        loop {
+            let key = {
+                let set = unsafe { (&mut *SERVICE.0.get()).set(token)? }.own(owner)?;
+                if set.waiter != 0 { return Err(BUSY); }
+                let result = set.poll(deadline);
+                if result.status != EMPTY { return Ok(result); }
+                // Check, publish and park without dropping the same guard.
+                set.waiter = id;
+                set.wait_key()
+            };
+            // No Rust reference to the shared event tables survives this
+            // call. Another thread can even close and reuse this slot.
+            let reason = unsafe { os_thread_park_v1(key, deadline) };
+            let set = unsafe { (&mut *SERVICE.0.get()).set(token) }.map_err(|_| CLOSED)?;
+            set.waiter = 0;
+            match reason {
+                PARK_WAKE => {} // Recheck; it may have been drained or withdrawn.
+                PARK_TIMEOUT => return Err(TIMEOUT),
+                PARK_CANCEL => return Err(CANCELLED),
+                _ => return Err(CONTEXT),
+            }
+        }
+    }).unwrap_or_else(Poll::empty)
 }
