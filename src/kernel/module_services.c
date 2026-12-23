@@ -549,15 +549,31 @@ static int32_t open_trial_disk(uint64_t owner, uint64_t trial, uint32_t flags, c
                                uint32_t len, struct os_vfs_opened_v1 *out) {
     return os_vfs_open_trial_disk_impl_v1(owner, trial, flags, path, len, out, trial_disk_read);
 }
+
+extern int32_t os_vfs_open_path_impl_v1(uint64_t, uint32_t, const char *, uint32_t,
+    struct os_vfs_opened_v1 *, os_vfs_trial_disk_read_v1 *);
+extern int32_t os_vfs_bind_root_impl_v1(uint64_t, uint64_t, uint64_t *, os_vfs_trial_disk_read_v1 *);
+extern int32_t os_vfs_unbind_root_v1(uint64_t, uint64_t);
+
+static int32_t open_path_with_root(uint64_t owner, uint32_t flags, const char *path, uint32_t len,
+                                   struct os_vfs_opened_v1 *out) {
+    return os_vfs_open_path_impl_v1(owner, flags, path, len, out, trial_disk_read);
+}
+
+static int32_t bind_trial_root(uint64_t owner, uint64_t trial, uint64_t *binding) {
+    return os_vfs_bind_root_impl_v1(owner, trial, binding, trial_disk_read);
+}
 #endif
 
 static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
-    os_vfs_open_path_v1, os_vfs_mount_data_v1,
 #if OS_EXT4_PROBE
-    open_ext4, select_trial, os_vfs_open_trial_v1, os_vfs_clear_trial_v1, open_trial_disk
+    open_path_with_root, os_vfs_mount_data_v1,
+    open_ext4, select_trial, os_vfs_open_trial_v1, os_vfs_clear_trial_v1, open_trial_disk,
+    bind_trial_root, os_vfs_unbind_root_v1
 #else
-    NULL, NULL, NULL, NULL, NULL
+    os_vfs_open_path_v1, os_vfs_mount_data_v1,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL
 #endif
 };
 

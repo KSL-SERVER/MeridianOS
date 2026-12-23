@@ -117,6 +117,20 @@ struct os_vfs_module_v1 {
      * No device reference is retained; no mount, write or fallback. */
     int32_t (*open_trial_disk)(uint64_t owner, uint64_t trial, uint32_t flags,
                                const char *path, uint32_t path_len, struct os_vfs_opened_v1 *out);
+    /* Optional experimental single-root binding for trusted kernel clients.
+     * Default/unbound open_path is unchanged. A bound open_path serves only
+     * bounded ext4 files (no directories) from the chosen trial, clears out
+     * on error and never falls through. The old /mnt/data resolution is
+     * suspended and mount_data, select_trial and clear_trial are blocked.
+     * Explicit backend operations and existing snapshots are unaffected.
+     *
+     * bind revalidates both known files before publishing a separate
+     * never-reused binding token (zero on error). On media/identity
+     * failure or VFS stop, the binding remains fail-closed until its
+     * owner explicitly unbinds with that token, even after module restart.
+     * Unbind does not revoke existing snapshots or cancel the trial. */
+    int32_t (*bind_trial_root)(uint64_t owner, uint64_t trial, uint64_t *binding);
+    int32_t (*unbind_trial_root)(uint64_t owner, uint64_t binding);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.

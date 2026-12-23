@@ -5,6 +5,7 @@ const TRIAL_PATH_MAX: usize = 256;
 const MISMATCH: i32 = -17;
 const CONFLICT: i32 = -13;
 const UNVERIFIED: i32 = -16;
+const UNSUPPORTED: i32 = -14;
 const PARTUUID_LEN: usize = 36;
 const FS_UUID_LEN: usize = 16;
 
@@ -37,6 +38,18 @@ pub(super) struct Trial {
     fsuuid: [u8; FS_UUID_LEN],
 }
 
+pub(super) struct Binding {
+    owner: u64,
+    trial: u64,
+    token: u64,
+}
+
+impl Binding {
+    pub(super) const EMPTY: Self = Self { owner: 0, trial: 0, token: 0 };
+
+    pub(super) fn active(&self) -> bool { self.token != 0 }
+}
+
 impl Trial {
     pub(super) const EMPTY: Self = Self {
         owner: 0, token: 0, lengths: [0; 2],
@@ -63,7 +76,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 type Fill = unsafe extern "C" fn(*const Request, *mut Snapshot, *mut u8) -> i32;
-type DiskRead = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut Snapshot) -> i32;
+pub(super) type DiskRead = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut Snapshot) -> i32;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
@@ -89,6 +102,7 @@ pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
     if same(paths[0], paths[1]) { return INVALID; }
     let Some(fill) = fill else { return UNAVAILABLE; };
     with_state(|state| {
+        if state.binding.active() { return BUSY; }
         if state.trial.token != request.previous { return STALE; }
         if state.trial.token != 0 && state.trial.owner != request.owner { return OWNER; }
         let Some(next) = state.issued.checked_add(1) else { return FULL; };
@@ -143,7 +157,10 @@ pub unsafe extern "C" fn os_vfs_open_trial_v1(
 pub extern "C" fn os_vfs_clear_trial_v1(owner: u64, trial: u64) -> i32 {
     with_state(|state| {
         let status = state.trial.require(owner, trial);
-        if status == OK { state.trial = Trial::EMPTY; }
+        if status == OK {
+            if state.binding.active() { return BUSY; }
+            state.trial = Trial::EMPTY;
+        }
         status
     })
 }
@@ -162,19 +179,83 @@ pub unsafe extern "C" fn os_vfs_open_trial_disk_impl_v1(
     with_state(|state| {
         let status = state.trial.require(owner, trial);
         if status != OK { return status; }
+        disk_open(state, owner, path, out, read)
+    })
+}
+
+fn revoke_on_failure(trial: &mut Trial, status: i32) {
+    if matches!(status, UNVERIFIED | CONFLICT | IO | UNAVAILABLE | MISMATCH) {
+        trial.disk_ready = false;
+        trial.partuuid = [0; PARTUUID_LEN];
+        trial.fsuuid = [0; FS_UUID_LEN];
+    }
+}
+
+fn disk_open(state: &mut State, owner: u64, path: &[u8], out: *mut Opened, read: DiskRead) -> i32 {
+    if !state.trial.disk_ready { return UNVERIFIED; }
+    let partuuid = state.trial.partuuid.as_ptr();
+    let fsuuid = state.trial.fsuuid.as_ptr();
+    let status = publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |dst| unsafe {
+        read(partuuid, fsuuid, path.as_ptr(), path.len() as u32, dst)
+    });
+    revoke_on_failure(&mut state.trial, status);
+    status
+}
+
+pub(super) fn open_bound(state: &mut State, owner: u64, path: &[u8],
+                          out: *mut Opened, read: Option<DiskRead>) -> i32 {
+    if state.binding.trial != state.trial.token || !state.trial.disk_ready { return UNVERIFIED; }
+    // Directory objects are not provided by the bounded file profile.
+    if path == b"/" { return UNSUPPORTED; }
+    let Some(read) = read else { return UNAVAILABLE; };
+    disk_open(state, owner, path, out, read)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_bind_root_impl_v1(
+    owner: u64, trial: u64, out: *mut u64, read: Option<DiskRead>,
+) -> i32 {
+    if !valid_out(out) { return INVALID; }
+    unsafe { out.write(0); }
+    let Some(read) = read else { return UNAVAILABLE; };
+    with_state(|state| {
+        let status = state.trial.require(owner, trial);
+        if status != OK { return status; }
+        if state.binding.active() { return BUSY; }
         if !state.trial.disk_ready { return UNVERIFIED; }
-        let partuuid = state.trial.partuuid.as_ptr();
-        let fsuuid = state.trial.fsuuid.as_ptr();
-        let status = publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |dst| unsafe {
-            read(partuuid, fsuuid, path.as_ptr(), len, dst)
-        });
-        // A failed volume identity check is sticky for this generation.
-        // The immutable cached files and previously opened handles survive.
-        if matches!(status, UNVERIFIED | CONFLICT | IO | UNAVAILABLE) {
-            state.trial.disk_ready = false;
-            state.trial.partuuid = [0; PARTUUID_LEN];
-            state.trial.fsuuid = [0; FS_UUID_LEN];
+        let Some(next) = state.issued.checked_add(1) else { return FULL; };
+        // Revalidate identity and both known files immediately before the
+        // transition. These are two bounded visits, not a disk snapshot.
+        let mut verified = Snapshot::EMPTY;
+        for ((path, len), cached) in state.trial.paths.iter().zip(&state.trial.lengths).zip(&state.trial.files) {
+            let rc = unsafe { read(state.trial.partuuid.as_ptr(), state.trial.fsuuid.as_ptr(),
+                                  path.as_ptr(), *len as u32, &mut verified) };
+            let status = if rc != OK { rc } else {
+                match (verified.bytes.get(..verified.len as usize), cached.bytes.get(..cached.len as usize)) {
+                    (Some(actual), Some(expected)) if same(actual, expected) => OK,
+                    (Some(_), Some(_)) => MISMATCH,
+                    _ => IO,
+                }
+            };
+            if status != OK {
+                revoke_on_failure(&mut state.trial, status);
+                return status;
+            }
         }
-        status
+        state.binding = Binding { owner, trial, token: next };
+        state.issued = next;
+        unsafe { out.write(next); }
+        OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn os_vfs_unbind_root_v1(owner: u64, binding: u64) -> i32 {
+    if owner == 0 || binding == 0 { return INVALID; }
+    with_state(|state| {
+        if state.binding.token != binding { return STALE; }
+        if state.binding.owner != owner { return OWNER; }
+        state.binding = Binding::EMPTY;
+        OK
     })
 }

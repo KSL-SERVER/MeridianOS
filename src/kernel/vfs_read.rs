@@ -4,7 +4,7 @@ use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 #[allow(dead_code)]
 mod vfs_read_abi;
 mod vfs_trial;
-use vfs_trial::Trial;
+use vfs_trial::{Binding, DiskRead, Trial};
 use vfs_read_abi::*;
 
 const READ_ONLY: i32 = -2;
@@ -35,6 +35,7 @@ struct State {
     issued: u64,
     data_mounted: bool,
     trial: Trial,
+    binding: Binding,
     slots: [Slot; HANDLES],
 }
 
@@ -52,7 +53,8 @@ struct Cell(UnsafeCell<State>);
 // serialized context as the module registry and filesystem backends.
 unsafe impl Sync for Cell {}
 static STATE: Cell = Cell(UnsafeCell::new(State {
-    issued: 0, data_mounted: false, trial: Trial::EMPTY, slots: [const { Slot::EMPTY }; HANDLES],
+    issued: 0, data_mounted: false, trial: Trial::EMPTY, binding: Binding::EMPTY,
+    slots: [const { Slot::EMPTY }; HANDLES],
 }));
 static LOCK: AtomicBool = AtomicBool::new(false);
 
@@ -75,6 +77,8 @@ pub extern "C" fn os_vfs_reset_v1() {
     let _ = with_state(|state| {
         state.data_mounted = false;
         state.trial = Trial::EMPTY;
+        // An explicit binding is a namespace policy, not a descriptor.
+        // Leave it latched but dead after stop/restart until explicit unbind.
         for slot in &mut state.slots { *slot = Slot::EMPTY; }
         OK
     });
@@ -138,7 +142,6 @@ pub unsafe extern "C" fn os_vfs_open_ext4_impl_v1(
 
 const RAMFS: u32 = 1;
 const DATA: u32 = 2;
-const ANCHOR: &[u8] = b"/mnt";
 const DATA_PATH: &[u8] = b"/mnt/data";
 
 fn canonical(path: &[u8]) -> bool {
@@ -163,6 +166,7 @@ fn probe_data() -> i32 {
 pub extern "C" fn os_vfs_mount_data_v1(enable: u32) -> i32 {
     if enable > 1 { return INVALID; }
     with_state(|state| {
+        if state.binding.active() { return BUSY; }
         if enable == 0 {
             state.data_mounted = false;
             return OK;
@@ -177,14 +181,28 @@ pub extern "C" fn os_vfs_mount_data_v1(enable: u32) -> i32 {
 pub unsafe extern "C" fn os_vfs_open_path_v1(
     owner: u64, flags: u32, path: *const u8, len: u32, out: *mut Opened,
 ) -> i32 {
-    if owner == 0 || !valid_out(out) { return INVALID; }
-    if matches!(flags, 2 | 3) { return READ_ONLY; }
-    if flags != 1 { return INVALID; }
-    let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
-    if !canonical(path) { return INVALID; }
+    unsafe { os_vfs_open_path_impl_v1(owner, flags, path, len, out, None) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_open_path_impl_v1(
+    owner: u64, flags: u32, path: *const u8, len: u32, out: *mut Opened, read: Option<DiskRead>,
+) -> i32 {
+    if !valid_out(out) { return INVALID; }
     with_state(|state| {
+        if state.binding.active() {
+            unsafe { out.write(Opened { token: 0, size: 0, reserved: 0 }); }
+        }
+        if owner == 0 { return INVALID; }
+        if matches!(flags, 2 | 3) { return READ_ONLY; }
+        if flags != 1 { return INVALID; }
+        let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
+        if !canonical(path) { return INVALID; }
+        if state.binding.active() {
+            return vfs_trial::open_bound(state, owner, path, out, read);
+        }
         if !unsafe { os_vfs_root_ready_v1() } { return UNAVAILABLE; }
-        if path == ANCHOR { return IS_DIR; }
+        if matches!(path, [b'/', b'm', b'n', b't']) { return IS_DIR; }
         if let Some(suffix) = path.strip_prefix(DATA_PATH) {
             if suffix.is_empty() || suffix.first() == Some(&b'/') {
                 if !state.data_mounted { return UNAVAILABLE; }
