@@ -211,6 +211,29 @@ impl Fs {
         self.nodes.iter().skip(1).filter(move |n| n.kind != 0 && n.parent == id)
     }
 
+    fn write_complete(&mut self, mode: u32, path: &[u8], bytes: &[u8]) -> Result<()> {
+        let place = self.locate(ROOT, path, false)?;
+        if let Some(id) = place.id {
+            if self.get(id)?.kind != FILE { return Err(IsDir); }
+        }
+        self.writable(place.parent, place.name)?;
+        let id = match (mode, place.id) {
+            (vfs::WRITE_CREATE_ONLY, None) => self.free()?,
+            (vfs::WRITE_CREATE_ONLY, Some(_)) => return Err(Exists),
+            (vfs::WRITE_REPLACE_ONLY, Some(id)) => id,
+            (vfs::WRITE_REPLACE_ONLY, None) => return Err(Missing),
+            _ => return Err(Invalid),
+        };
+        // Assemble the entire fixed-size node before changing the tree.
+        // Replacement reuses its slot; no second file or allocation.
+        let mut staged = Node::EMPTY;
+        staged.kind = FILE;
+        staged.rename(place.parent, place.name);
+        staged.body.append(bytes);
+        *self.get_mut(id)? = staged;
+        Ok(())
+    }
+
     fn list(&self, id: usize, out: &Output) -> Result<()> {
         let entry = self.get(id)?;
         if entry.kind == FILE {
@@ -607,6 +630,37 @@ pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
             }
             Err(Missing) => vfs::NOT_FOUND,
             Err(NotDir) => vfs::NOT_DIR,
+            Err(_) => vfs::INVALID,
+        };
+        true
+    });
+    rc
+}
+
+/// # Safety
+/// The provider's trusted caller owns the readable path and data spans.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_atomic_write_v1(
+    mode: u32, path: *const u8, len: u32, bytes: *const u8, bytes_len: u32,
+) -> i32 {
+    if !matches!(mode, vfs::WRITE_CREATE_ONLY | vfs::WRITE_REPLACE_ONLY) { return vfs::INVALID; }
+    if bytes_len as usize > BLOCK { return vfs::RANGE; }
+    if bytes_len != 0 && bytes.is_null() { return vfs::INVALID; }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    if !vfs::canonical(path) { return vfs::INVALID; }
+    let bytes = if bytes_len == 0 { &[] } else {
+        unsafe { core::slice::from_raw_parts(bytes, bytes_len as usize) }
+    };
+    let mut rc = vfs::BUSY;
+    access(0, |fs, _| {
+        rc = match fs.write_complete(mode, path, bytes) {
+            Ok(()) => vfs::OK,
+            Err(Missing) => vfs::NOT_FOUND,
+            Err(NotDir) => vfs::NOT_DIR,
+            Err(IsDir) => vfs::IS_DIR,
+            Err(Busy) => vfs::BUSY,
+            Err(Full) => vfs::FULL,
+            Err(Exists) => vfs::EXISTS,
             Err(_) => vfs::INVALID,
         };
         true

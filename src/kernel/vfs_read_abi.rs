@@ -6,10 +6,15 @@ pub const NOT_FOUND: i32 = -4;
 pub const IS_DIR: i32 = -5;
 pub const NOT_DIR: i32 = -6;
 pub const IO: i32 = -7;
-pub const DIR_FULL: i32 = -9;
+pub const FULL: i32 = -9;
+pub const DIR_FULL: i32 = FULL;
 pub const BUSY: i32 = -12;
+pub const EXISTS: i32 = -18;
+pub const RANGE: i32 = -8;
 pub const BYTES_MAX: usize = 1024;
 pub const PATH_MAX: usize = 127;
+pub const WRITE_CREATE_ONLY: u32 = 1;
+pub const WRITE_REPLACE_ONLY: u32 = 2;
 
 #[repr(C)]
 pub struct Snapshot {
@@ -94,6 +99,13 @@ pub unsafe fn absolute_path<'a>(path: *const u8, len: u32) -> Option<&'a [u8]> {
     if path.is_null() || len == 0 || len as usize > PATH_MAX { return None; }
     let path = unsafe { core::slice::from_raw_parts(path, len as usize) };
     (path.first() == Some(&b'/') && path.iter().all(|b| (b'!'..=b'~').contains(b))).then_some(path)
+}
+
+pub fn canonical(path: &[u8]) -> bool {
+    if path == b"/" { return true; }
+    path.strip_prefix(b"/").is_some_and(|p|
+        p.split(|&b| b == b'/').all(|c|
+            !c.is_empty() && c != b"." && c != b".." && c.iter().all(|&b| b != b'\\')))
 }
 
 pub fn valid_out<T>(p: *mut T) -> bool { !p.is_null() && p.is_aligned() }

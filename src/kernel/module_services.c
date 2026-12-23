@@ -381,6 +381,7 @@ struct snapshot_files_v1 {
     struct os_files_module_v1 base;
     os_file_snapshot_read_v1 *snapshot;
     os_dir_snapshot_read_v1 *directory;
+    os_file_atomic_write_v1 *atomic_write;
 };
 #endif
 
@@ -388,7 +389,7 @@ struct snapshot_files_v1 {
 static const struct snapshot_files_v1 ram = {
     { ABI(snapshot_files_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
     os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1, os_ramfs_write_cwd_v1,
-      os_ramfs_remove_path_v1 }, os_ramfs_snapshot_v1, os_ramfs_dir_snapshot_v1
+      os_ramfs_remove_path_v1 }, os_ramfs_snapshot_v1, os_ramfs_dir_snapshot_v1, os_ramfs_atomic_write_v1
 };
 #endif
 
@@ -396,7 +397,7 @@ static const struct snapshot_files_v1 ram = {
 static const struct snapshot_files_v1 fat = {
     { ABI(snapshot_files_v1), true, os_fat32_open_v1, os_fat32_editing_v1,
     os_fat32_cancel_v1, os_fat32_command_v1, os_fat32_read_dir_v1, os_fat32_write_cwd_v1,
-      os_fat32_remove_path_v1 }, os_fat32_snapshot_v1, os_fat32_dir_snapshot_v1
+      os_fat32_remove_path_v1 }, os_fat32_snapshot_v1, os_fat32_dir_snapshot_v1, NULL
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -420,6 +421,8 @@ extern void os_vfs_reset_v1(void);
 extern int32_t os_vfs_open_path_v1(uint64_t, uint32_t, const char *, uint32_t,
                                    struct os_vfs_opened_v1 *);
 extern int32_t os_vfs_mount_data_v1(uint32_t);
+extern int32_t os_vfs_write_file_path_v1(uint64_t, uint32_t, const char *, uint32_t,
+                                        const uint8_t *, uint32_t);
 
 bool os_vfs_root_ready_v1(void) {
     return os_module_active_v1(OS_MOD_RAMFS);
@@ -663,7 +666,8 @@ static const struct os_vfs_module_v1 vfs = {
 #else
     os_vfs_open_dir_path_v1,
 #endif
-    os_vfs_read_dir_entry_v1, os_vfs_close_dir_v1
+    os_vfs_read_dir_entry_v1, os_vfs_close_dir_v1,
+    os_vfs_write_file_path_v1
 };
 
 static bool vfs_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
@@ -701,12 +705,26 @@ int32_t os_vfs_provider_directory_v1(uint32_t backend, const uint8_t *path, uint
     else if (backend == OS_VFS_DATA_V1) module = OS_MOD_FAT32;
     else return OS_VFS_INVALID;
     struct os_module_ref_v1 ref;
-    int rc = os_module_acquire_v1(module, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    int rc = os_module_acquire_v1(module, OS_MODULE_ABI_V1, offsetof(struct snapshot_files_v1, atomic_write), &ref);
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
     int32_t status = files->directory ? files->directory(path, len, out) : OS_VFS_UNAVAILABLE;
     return os_module_release_v1(ref.token) == OS_MODULE_OK ? status : OS_VFS_IO;
+}
+
+int32_t os_vfs_provider_atomic_write_v1(uint32_t mode, const uint8_t *path, uint32_t len,
+                                        const uint8_t *bytes, uint32_t bytes_len) {
+    struct os_module_ref_v1 ref;
+    int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    int32_t status = files->atomic_write ? files->atomic_write(mode, path, len, bytes, bytes_len) : OS_VFS_UNAVAILABLE;
+    /* A serialized call owns this valid ref until release. Never turn a
+     * completed publication into a reported mutation failure. */
+    (void)os_module_release_v1(ref.token);
+    return status;
 }
 #endif
 

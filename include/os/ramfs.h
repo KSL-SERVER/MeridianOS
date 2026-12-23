@@ -29,4 +29,5 @@ os_read_dir_v1 os_ramfs_read_dir_v1;
 os_write_cwd_v1 os_ramfs_write_cwd_v1;
 os_file_snapshot_read_v1 os_ramfs_snapshot_v1;
 os_dir_snapshot_read_v1 os_ramfs_dir_snapshot_v1;
+os_file_atomic_write_v1 os_ramfs_atomic_write_v1;
 #endif

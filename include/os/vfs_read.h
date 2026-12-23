@@ -10,6 +10,7 @@ enum {
     OS_VFS_PATH_MAX_V1 = 127, OS_VFS_BYTES_MAX_V1 = 1024, OS_VFS_HANDLES_MAX_V1 = 8,
     OS_VFS_DIR_HANDLES_MAX_V1 = 4, OS_VFS_DIR_ENTRIES_MAX_V1 = 32, OS_VFS_NAME_MAX_V1 = 31,
     OS_VFS_DIRENT_FILE_V1 = 1, OS_VFS_DIRENT_DIR_V1 = 2,
+    OS_VFS_WRITE_CREATE_ONLY_V1 = 1, OS_VFS_WRITE_REPLACE_ONLY_V1 = 2,
 };
 
 enum os_vfs_status_v1 {
@@ -19,7 +20,7 @@ enum os_vfs_status_v1 {
     OS_VFS_NOT_DIR = -6, OS_VFS_IO = -7, OS_VFS_RANGE = -8,
     OS_VFS_FULL = -9, OS_VFS_STALE = -10, OS_VFS_OWNER = -11, OS_VFS_BUSY = -12,
     OS_VFS_ID_CONFLICT = -13, OS_VFS_UNSUPPORTED = -14, OS_VFS_NOT_PUBLIC = -15,
-    OS_VFS_UNVERIFIED = -16, OS_VFS_MISMATCH = -17,
+    OS_VFS_UNVERIFIED = -16, OS_VFS_MISMATCH = -17, OS_VFS_EXISTS = -18,
 };
 
 struct os_vfs_opened_v1 { uint64_t token; uint32_t size, reserved; };
@@ -177,6 +178,21 @@ struct os_vfs_module_v1 {
     int32_t (*read_dir_entry)(uint64_t owner, uint64_t token, uint32_t index, struct os_vfs_dir_entry_v1 *);
     int32_t (*close_dir)(uint64_t owner, uint64_t token);
 
+    /* Optional trusted-kernel tail. Atomically publish the complete bytes
+     * of one regular file in volatile RAMFS, by canonical absolute path
+     * (existing parents, names <=31 bytes). No handle, append or durable
+     * write. Exactly one write mode: CREATE_ONLY requires a missing leaf
+     * (EXISTS for a regular file), REPLACE_ONLY requires a present file.
+     * An active editor reservation returns BUSY. A full provider rejects
+     * new leaves, but replacement needs no additional slot. Up to 1024
+     * arbitrary bytes; NULL bytes is allowed only for bytes_len=0.
+     * Validation and reservation precede publication. Earlier snapshots
+     * retain their original bytes and metadata. owner is a nonzero caller
+     * label, not a credential. No write is dispatched for a bound ext4
+     * root or enabled DATA route (READ_ONLY), even if that backend is
+     * unavailable. A disabled DATA route stays UNAVAILABLE; no fallback. */
+    int32_t (*write_file_path)(uint64_t owner, uint32_t mode, const char *path, uint32_t path_len,
+                               const uint8_t *bytes, uint32_t bytes_len);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -192,5 +208,7 @@ struct os_dir_capture_v1 {
 };
 typedef int32_t os_dir_snapshot_read_v1(const uint8_t *, uint32_t, struct os_dir_capture_v1 *);
 typedef int32_t os_file_snapshot_read_v1(const uint8_t *, uint32_t, struct os_file_snapshot_v1 *);
+typedef int32_t os_file_atomic_write_v1(uint32_t mode, const uint8_t *path, uint32_t path_len,
+                                        const uint8_t *bytes, uint32_t bytes_len);
 
 #endif

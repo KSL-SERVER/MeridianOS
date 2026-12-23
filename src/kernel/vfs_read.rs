@@ -9,8 +9,6 @@ use vfs_trial::{Binding, DiskRead, Trial};
 use vfs_read_abi::*;
 
 const READ_ONLY: i32 = -2;
-const RANGE: i32 = -8;
-const FULL: i32 = -9;
 const STALE: i32 = -10;
 const OWNER: i32 = -11;
 const HANDLES: usize = 8;
@@ -103,6 +101,8 @@ fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 {
 unsafe extern "C" {
     fn os_vfs_root_ready_v1() -> bool;
     fn os_vfs_provider_snapshot_v1(backend: u32, path: *const u8, len: u32, file: *mut Snapshot) -> i32;
+    fn os_vfs_provider_atomic_write_v1(mode: u32, path: *const u8, len: u32,
+                                       bytes: *const u8, bytes_len: u32) -> i32;
 }
 
 #[unsafe(no_mangle)]
@@ -182,13 +182,6 @@ const RAMFS: u32 = 1;
 const DATA: u32 = 2;
 const DATA_PATH: &[u8] = b"/mnt/data";
 
-fn canonical(path: &[u8]) -> bool {
-    if path == b"/" { return true; }
-    path.strip_prefix(b"/").is_some_and(|p|
-        p.split(|&b| b == b'/').all(|c|
-            !c.is_empty() && c != b"." && c != b".." && c.iter().all(|&b| b != b'\\')))
-}
-
 // The snapshot provider resolves "/" as a directory only when it is
 // accessible. No file bytes or media writes are needed for this probe.
 fn probe_data() -> i32 {
@@ -257,6 +250,34 @@ fn legacy_route<'a>(state: &State, path: &'a [u8]) -> Result<(u32, &'a [u8]), i3
         }
     }
     Ok((RAMFS, path))
+}
+
+/// # Safety
+/// A trusted serialized kernel caller supplies valid, nonoverlapping
+/// readable spans throughout the call and holds a VFS module reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_write_file_path_v1(
+    owner: u64, mode: u32, path: *const u8, len: u32,
+    bytes: *const u8, bytes_len: u32,
+) -> i32 {
+    if owner == 0 || !matches!(mode, WRITE_CREATE_ONLY | WRITE_REPLACE_ONLY) { return INVALID; }
+    if bytes_len as usize > BYTES_MAX { return RANGE; }
+    if bytes_len != 0 && bytes.is_null() { return INVALID; }
+    let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
+    if !canonical(path) { return INVALID; }
+    with_state(|state| {
+        // Even a revoked or stopped binding protects the namespace.
+        // Mutations must not inspect media or resurrect the RAMFS root.
+        if state.binding.active() { return READ_ONLY; }
+        match legacy_route(state, path) {
+            Ok((RAMFS, target)) => unsafe {
+                os_vfs_provider_atomic_write_v1(mode, target.as_ptr(), target.len() as u32,
+                                                 bytes, bytes_len)
+            },
+            Ok(_) => READ_ONLY,
+            Err(rc) => rc,
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
