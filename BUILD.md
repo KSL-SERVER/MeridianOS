@@ -36,6 +36,19 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 
 主仓目录：`src/boot/` 为 UEFI 与 Legacy BIOS 引导，`src/arch/x86_64/` 为平台实现，`src/kernel/` 为通用内核模块与当前控制台，`include/os/` 为内部接口。
 
+## 独立 SDK 字节库
+
+这不是可执行程序，也不是完整 libc。只需要 GNU Make、Clang 与支持确定性归档的 GNU ar（可用 `SDK_AR=llvm-ar`），不下载测试工具，不需要 Rust、NASM 或固件：
+
+```sh
+make sdk                       # 可另用 BUILD=build-sdk
+# 产物：build/sdk/include/meridian/bytes.h、build/sdk/lib/libmeridian_bytes_v1.a
+```
+
+对采用相同 x86-64 SysV C 调用约定的对象使用 `#include <meridian/bytes.h>`。交叉编译可指定 `clang --target=x86_64-unknown-none-elf -ffreestanding -Ibuild/sdk/include -c`；静态链接时把 `build/sdk/lib/libmeridian_bytes_v1.a` 放在引用它的对象之后。只想合并为另一个可重定位对象时用 `ld.lld -r`，不需要程序入口。C++ 头文件提供 C linkage；Rust 可按相同约定使用 `extern "C"`、`usize`、`c_int` 和相应裸指针声明，并将归档交给本地链接器。本阶段仅验证纯函数和宿主链接，不提供 Rust crate、CRT、sysroot 或程序链接脚本。
+
+库提供不重叠字节复制、字节填充、无符号字节比较、有上限的 NUL 查找。调用者负责有效缓冲区及长度；零长度不访问缓冲区。版本后缀和头中宏标识本次预览合同，不是稳定的系统 ABI。归档无系统调用、分配器、I/O 或额外运行库依赖；不会被默认构建或加入 PE、ISO、USB 或 NASM 早期样本，**未在 MeridianOS 用户态运行**。同一工具版本下可从洁净检出重复得到相同归档。
+
 ## 相关文档
 
 - [项目首页](README.md)

@@ -4,6 +4,7 @@ RUSTC ?= rustc
 HOST_CXX ?= c++
 HOST_CC ?= cc
 LLD_LINK ?= lld-link
+SDK_AR ?= ar
 NASM ?= nasm
 XORRISO ?= xorriso
 PYTHON ?= python3
@@ -102,6 +103,11 @@ CD_BOOT := $(BUILD)/bios-cd-boot.bin
 CD_STAGE2 := $(BUILD)/bios-cd-stage2.bin
 BIOS_LAYOUT := $(BUILD)/bios-kernel.inc
 VIRTIO_TEST := $(BUILD)/virtio-test.img
+# The separately requested SDK does not enter OBJECTS, early.img, or media.
+SDK := $(BUILD)/sdk
+SDK_TARGET := x86_64-unknown-none-elf
+SDK_BYTES_HEADER := $(SDK)/include/meridian/bytes.h
+SDK_BYTES_ARCHIVE := $(SDK)/lib/libmeridian_bytes_v1.a
 FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
           -fno-stack-protector -mno-stack-arg-probe -mno-red-zone \
           -mno-sse -mno-sse2 -mno-mmx -Wall -Wextra -Werror
@@ -342,8 +348,26 @@ HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
-.PHONY: all iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
+.PHONY: all sdk iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
+
+sdk: $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
+
+$(SDK_BYTES_HEADER): sdk/include/meridian/bytes.h
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK)/obj/bytes.o: sdk/src/bytes.c $(SDK_BYTES_HEADER) Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) --target=$(SDK_TARGET) -std=c17 -O2 -ffreestanding -fno-builtin \
+	    -fno-stack-protector -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
+	    -Wall -Wextra -Werror -I"$(SDK)/include" -c "$<" -o "$@"
+
+$(SDK_BYTES_ARCHIVE): $(SDK)/obj/bytes.o
+	@mkdir -p "$(@D)"
+	rm -f "$@.tmp"
+	$(SDK_AR) rcsD "$@.tmp" "$<"
+	mv -f "$@.tmp" "$@"
 
 # A bridge object must be rebuilt when either optional module is switched in
 # the same build directory. Keep the default Make target above these rules.
