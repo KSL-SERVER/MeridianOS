@@ -659,6 +659,45 @@ unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit) {
     return found;
 }
 
+#if OS_AHCI_STATE_DIAG
+static bool cached_pci_match(const struct os_pci_function *a, const struct os_pci_function *b) {
+    return a->bus == b->bus && a->device == b->device && a->function == b->function &&
+           a->vendor_id == b->vendor_id && a->device_id == b->device_id &&
+           a->class_code == b->class_code && a->subclass == b->subclass && a->prog_if == b->prog_if;
+}
+
+struct os_ahci_report_v1 os_ahci_report_v1(const struct os_pci_function *f) {
+    if (!f || f->class_code != 1 || f->subclass != 6 || f->prog_if != 1 ||
+        !f->vendor_id || f->vendor_id == UINT16_MAX || f->vendor_id == 0x1af4 ||
+        f->device_id == UINT16_MAX)
+        return (struct os_ahci_report_v1){.state = OS_AHCI_NOT_MATCH};
+    if (!os_iommu_query_v1()->direct)
+        return (struct os_ahci_report_v1){.state = OS_AHCI_DMA_SKIPPED};
+    if (found > OS_INSTALL_DISK_LIMIT)
+        return (struct os_ahci_report_v1){.state = OS_AHCI_LIMIT};
+    const struct hba *c = NULL;
+    for (unsigned i = 0; i < OS_INSTALL_DISK_LIMIT; ++i)
+        if (cached_pci_match(f, &controllers[i].pci)) {
+            c = &controllers[i];
+            break;
+        }
+    if (!c) return (struct os_ahci_report_v1){.state = OS_AHCI_UNOBSERVED};
+    struct os_ahci_report_v1 out = {.state = c->quarantined ? OS_AHCI_QUARANTINED :
+                                            c->surveyed ? OS_AHCI_SURVEYED : OS_AHCI_NOT_SURVEYED};
+    for (unsigned i = 0; i < found; ++i) {
+        const struct port *d = &ports[i];
+        if (d->disk.port >= 32 || !cached_pci_match(f, &d->disk.pci)) continue;
+        const uint32_t bit = UINT32_C(1) << d->disk.port;
+        out.recorded |= bit;
+        if (d->hba != c || !d->disk.sectors) continue;
+        out.identified |= bit;
+        if (d->online && !c->quarantined) out.online |= bit;
+        if (d->disk.supports_flush) out.flush |= bit;
+    }
+    return out;
+}
+#endif
+
 static struct port *get(unsigned index) {
     return index < found && index < OS_INSTALL_DISK_LIMIT && ports[index].online ?
            &ports[index] : NULL;

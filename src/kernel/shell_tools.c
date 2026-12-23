@@ -1,5 +1,8 @@
 #include <os_build_version.h>
 #include <os/clock.h>
+#if OS_AHCI_STATE_DIAG
+#include <os/ahci.h>
+#endif
 #if OS_CIVIL_TIME
 #include <os/civil_time.h>
 #endif
@@ -93,12 +96,43 @@ static void signal_rp(struct os_shell *s) {
 #endif
 
 // The pinned Shell fixture supplies os_pci_walk, not a configuration bus.
-#if OS_VIRTIO_STATE_DIAG
-struct pci_tree { struct os_shell *shell; bool virtio; };
+#if OS_VIRTIO_STATE_DIAG || OS_AHCI_STATE_DIAG
+struct pci_tree { struct os_shell *shell; bool virtio, ahci; };
+#endif
+
+#if OS_AHCI_STATE_DIAG
+static bool print_ahci_state(struct os_shell *s, const struct os_pci_function *f) {
+    static const char *const states[] = {
+        [OS_AHCI_UNOBSERVED] = "unobserved", [OS_AHCI_DMA_SKIPPED] = "skipped-direct-dma",
+        [OS_AHCI_LIMIT] = "inventory-limit", [OS_AHCI_NOT_SURVEYED] = "not-surveyed",
+        [OS_AHCI_SURVEYED] = "surveyed", [OS_AHCI_QUARANTINED] = "quarantined",
+    };
+    const struct os_ahci_report_v1 r = os_ahci_report_v1(f);
+    if (r.state == OS_AHCI_NOT_MATCH) return false;
+    put(s, " ahci="); put(s, states[r.state]);
+    if (!r.recorded) {
+        if (r.state == OS_AHCI_SURVEYED) put(s, " ata=none-recorded");
+        return true;
+    }
+    put(s, " ata=");
+    uint32_t mask = r.recorded;
+    while (mask) {
+        const unsigned port = (unsigned)__builtin_ctz(mask);
+        const uint32_t bit = UINT32_C(1) << port;
+        decimal(s, port); put(s, ":");
+        const char *state = !(r.identified & bit) ? "unconfirmed" :
+                            !(r.online & bit) ? "stopped" :
+                            (r.flush & bit) ? "online" : "online-no-flush";
+        put(s, state);
+        mask &= ~bit;
+        if (mask) put(s, ",");
+    }
+    return true;
+}
 #endif
 
 static void print_pci_tree(const struct os_pci_function *f, void *context) {
-#if OS_VIRTIO_STATE_DIAG
+#if OS_VIRTIO_STATE_DIAG || OS_AHCI_STATE_DIAG
     struct pci_tree *tree = context;
     struct os_shell *s = tree->shell;
 #else
@@ -130,6 +164,9 @@ static void print_pci_tree(const struct os_pci_function *f, void *context) {
         tree->virtio = true;
         put(s, " virtio-blk="); put(s, states[state]);
     }
+#endif
+#if OS_AHCI_STATE_DIAG
+    if (print_ahci_state(s, f)) tree->ahci = true;
 #endif
     put(s, "\n");
 }
@@ -691,11 +728,16 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         }
 #endif
     } else if (equal(line, "pci tree")) {
-#if OS_VIRTIO_STATE_DIAG
+#if OS_VIRTIO_STATE_DIAG || OS_AHCI_STATE_DIAG
         struct pci_tree tree = {.shell = s};
         const size_t count = os_pci_walk(print_pci_tree, &tree);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
+#if OS_VIRTIO_STATE_DIAG
         if (!tree.virtio) put(s, "virtio-blk: none in this PCI enumeration\n");
+#endif
+#if OS_AHCI_STATE_DIAG
+        if (!tree.ahci) put(s, "ahci: none in this PCI enumeration\n");
+#endif
 #else
         const size_t count = os_pci_walk(print_pci_tree, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");

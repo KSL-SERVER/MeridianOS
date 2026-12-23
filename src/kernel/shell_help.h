@@ -91,7 +91,21 @@ static const struct help_topic topics[] = {
      TR("Show page counts and the page table root address.",
         "显示内存页数和页表根地址。", "顯示記憶體頁數與頁表根位址。")},
     {"pci", H_RESOURCES, TR("[caps|ext|tree|iommu]", "[caps|ext|tree|iommu]", "[caps|ext|tree|iommu]"),
-#if OS_VIRTIO_STATE_DIAG
+#if OS_AHCI_STATE_DIAG && OS_VIRTIO_STATE_DIAG
+     TR("caps: capability IDs, offsets and MSI/MSI-X limits. ext: PCIe extended IDs, offsets and versions.\n"
+        "tree: boot parents, bound I/O windows and tracked Virtio-blk/AHCI state. iommu: boot DMA status.",
+        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。\n"
+        "tree: 显示开机时的上级设备和保留的 I/O 地址和记录的 Virtio-blk/AHCI 状态。 iommu: 显示开机时的 DMA 状态。",
+        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。\n"
+        "tree: 顯示開機時的上級裝置和保留的 I/O 位址和記錄的 Virtio-blk/AHCI 狀態。 iommu: 顯示開機時的 DMA 狀態。"),
+#elif OS_AHCI_STATE_DIAG
+     TR("caps: capability IDs, offsets and MSI/MSI-X limits. ext: PCIe extended IDs, offsets and versions.\n"
+        "tree: boot parents, bound I/O windows and tracked AHCI state. iommu: boot DMA status.",
+        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。\n"
+        "tree: 显示开机时的上级设备和保留的 I/O 地址和记录的 AHCI 状态。 iommu: 显示开机时的 DMA 状态。",
+        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。\n"
+        "tree: 顯示開機時的上級裝置和保留的 I/O 位址和記錄的 AHCI 狀態。 iommu: 顯示開機時的 DMA 狀態。"),
+#elif OS_VIRTIO_STATE_DIAG
      TR("caps: capability IDs, offsets and MSI/MSI-X limits. ext: PCIe extended IDs, offsets and versions.\n"
         "tree: boot parents, bound I/O windows and tracked Virtio-blk state. iommu: boot DMA status.",
         "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。\n"
