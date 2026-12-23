@@ -633,14 +633,19 @@ static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t
         return OS_VFS_UNAVAILABLE;
     }
 
-    struct os_ext4_file_v1 file;
+    struct os_ext4_file_v1 file = {0};
     enum os_ext4_status_v1 fs = OS_EXT4_IO;
     const enum os_partuuid_status_v1 partition =
         ext4->read_public_path((const char *)key, key_len, path, path_len, &fs, &file);
     if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
     int32_t status = ext4_vfs_status(partition, fs);
     if (status != OS_VFS_OK) return status;
-    if (file.size > sizeof(out->bytes)) return OS_VFS_IO;
+    /* The explicit public-file provider must return a nonempty ordinary
+     * file with other-read and no special/type bits. A successful status
+     * alone is not a valid snapshot; keep contract errors distinct from
+     * the provider's on-media NOT_PUBLIC and other diagnosis. */
+    if (file.size == 0 || file.size > sizeof(out->bytes) ||
+        (file.mode & ~0777u) != 0 || (file.mode & 0004u) == 0) return OS_VFS_IO;
     __builtin_memcpy(out->bytes, file.bytes, file.size);
     out->len = file.size;
     *meta = (struct os_vfs_unix_meta_v1){OS_VFS_STAT_UNIX_V1, file.uid, file.gid, file.mode};
