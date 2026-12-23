@@ -38,7 +38,9 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 
 ## 独立 SDK 字节库
 
-这不是可执行程序，也不是完整 libc。只需要 GNU Make、Clang 与支持确定性归档的 GNU ar（可用 `SDK_AR=llvm-ar`），不下载测试工具，不需要 Rust、NASM 或固件：
+当前 `make sdk` 和 `make sdk-dist` 只提供字节库及其配套文件。阶段 3 规划的 [C++ 与 Rust 图形 SDK](docs/design.md#显示与应用) 尚未发布，以下命令不会生成窗口客户端、控件库或用户态运行时。
+
+构建字节库只需要 GNU Make、Clang 与支持确定性归档的 GNU ar（可用 `SDK_AR=llvm-ar`）。该步骤不下载测试工具，也不需要 Rust、NASM 或固件。生成的静态归档不含程序入口或完整 libc。
 
 ```sh
 make sdk                       # 可另用 BUILD=build-sdk
