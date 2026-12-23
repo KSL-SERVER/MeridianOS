@@ -30,7 +30,11 @@ const SOURCE_PIPE_FD_WRITE: u32 = 8;
 const SOURCE_IPC: u32 = 9;
 #[cfg(os_ipc_writable)]
 const SOURCE_IPC_WRITE: u32 = 10;
-#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify, os_ipc_events))]
+#[cfg(os_mem_pressure_events)]
+const SOURCE_MEM_PRESSURE: u32 = 11;
+#[cfg(os_mem_pressure_events)]
+const PRESSURE_INTERVAL: u64 = 100_000_000;
+#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify, os_ipc_events, os_mem_pressure_events))]
 const PROVIDER_CLOSED: u32 = 8;
 
 const OK: u32 = 0;
@@ -64,6 +68,12 @@ extern "C" {
     fn os_clock_deadline_tick_v1(ns: u64, out: *mut u64) -> bool;
     fn os_timer_arm_v1(owner: *mut c_void, ns: u64, work: Option<TimerWork>) -> u64;
     fn os_timer_cancel_v1(owner: *mut c_void, token: u64) -> u32;
+    #[cfg(os_mem_pressure_events)]
+    fn os_pages_free() -> u64;
+    #[cfg(os_mem_pressure_events)]
+    fn os_pages_total() -> u64;
+    #[cfg(os_mem_pressure_events)]
+    fn os_clock_monotonic_ns_v1() -> u64;
     #[cfg(os_worker_events)]
     fn os_scheduler_worker_notice_arm_v1(thread: u64) -> u32;
     #[cfg(os_worker_events)]
@@ -205,11 +215,35 @@ struct WorkerWatch { set: u64, source: u64, thread: u64 }
 #[cfg(os_worker_events)]
 const NO_WORKER: WorkerWatch = WorkerWatch { set: 0, source: 0, thread: 0 };
 
+#[cfg(os_mem_pressure_events)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PressureSample { generation: u64, free_pages: u64, status: u32, pressure: u32 }
+
+#[cfg(os_mem_pressure_events)]
+impl PressureSample {
+    const fn empty(status: u32) -> Self {
+        Self { generation: 0, free_pages: 0, status, pressure: 0 }
+    }
+}
+
+#[cfg(os_mem_pressure_events)]
+#[derive(Clone, Copy)]
+struct PressureWatch { set: u64, source: u64, low: u64, high: u64, last: PressureSample }
+
+#[cfg(os_mem_pressure_events)]
+const NO_PRESSURE: PressureWatch =
+    PressureWatch { set: 0, source: 0, low: 0, high: 0, last: PressureSample::empty(OK) };
+#[cfg(os_mem_pressure_events)]
+const _: () = assert!(size_of::<PressureSample>() == 24);
+
 struct State {
     issued: u64,
     sets: [Set; SETS],
     #[cfg(os_worker_events)]
     worker: WorkerWatch,
+    #[cfg(os_mem_pressure_events)]
+    pressure: PressureWatch,
 }
 struct Service(UnsafeCell<State>);
 // SAFETY: only the guarded BSP scheduler thread borrows this state. The
@@ -220,6 +254,8 @@ static SERVICE: Service = Service(UnsafeCell::new(State {
     issued: 0, sets: [NO_SET; SETS],
     #[cfg(os_worker_events)]
     worker: NO_WORKER,
+    #[cfg(os_mem_pressure_events)]
+    pressure: NO_PRESSURE,
 }));
 
 // Timer infrastructure retains this opaque owner through callback return.
@@ -266,6 +302,13 @@ impl State {
         self.sets.iter_mut().find(|set| set.token == token).ok_or(STALE)
     }
 
+    #[cfg(os_mem_pressure_events)]
+    fn detach_pressure(&mut self, set: u64, source: Option<u64>) {
+        if self.pressure.set == set && source.is_none_or(|s| s == self.pressure.source) {
+            self.pressure = NO_PRESSURE;
+        }
+    }
+
     #[cfg(os_worker_events)]
     fn detach_worker(&mut self, set: u64, source: Option<u64>) {
         if self.worker.set == set && source.is_none_or(|s| s == self.worker.source) {
@@ -295,6 +338,8 @@ pub extern "C" fn os_event_close_v1(owner: u64, token: u64) -> u32 {
         *set = NO_SET;
         #[cfg(os_worker_events)]
         state.detach_worker(token, None);
+        #[cfg(os_mem_pressure_events)]
+        state.detach_pressure(token, None);
         Ok(())
     }))
 }
@@ -320,6 +365,8 @@ pub extern "C" fn os_event_remove_v1(owner: u64, token: u64, source: u64) -> u32
         set.purge(source);
         #[cfg(os_worker_events)]
         state.detach_worker(token, Some(source));
+        #[cfg(os_mem_pressure_events)]
+        state.detach_pressure(token, Some(source));
         Ok(())
     }))
 }
@@ -425,6 +472,86 @@ pub extern "C" fn os_event_timer_take_v1(owner: u64, set: u64, source: u64) -> u
         *source = NO_SOURCE;
         Ok(())
     }))
+}
+
+#[cfg(os_mem_pressure_events)]
+fn pressure_deadline() -> Result<u64, u32> {
+    unsafe { os_clock_monotonic_ns_v1() }.checked_add(PRESSURE_INTERVAL)
+        .filter(|&ns| ns != u64::MAX).ok_or(INVALID)
+}
+
+#[cfg(os_mem_pressure_events)]
+unsafe extern "C" fn pressure_sample(owner: *mut c_void, timer: u64) {
+    if owner != timer_owner() || !os_scheduler_service_context_v1() { return; }
+    let _ = guarded(timer, |state| {
+        let mut watch = state.pressure;
+        if watch.set == 0 { return Err(STALE); }
+        let set = state.set(watch.set)?;
+        let source = set.source(watch.source)?;
+        if source.kind != SOURCE_MEM_PRESSURE || source.timer != timer { return Err(STALE); }
+        let free = os_pages_free();
+        let now = if watch.last.pressure == 0 { free <= watch.low } else { free < watch.high };
+        let changed = now != (watch.last.pressure != 0);
+        let next = if changed && watch.last.generation == u64::MAX {
+            0
+        } else {
+            pressure_deadline().ok().map_or(0, |ns| {
+                os_timer_arm_v1(timer_owner(), ns, Some(pressure_sample))
+            })
+        };
+        source.timer = next;
+        if next == 0 {
+            source.ready.flags = PROVIDER_CLOSED;
+            set.wake(false);
+        } else if changed {
+            watch.last = PressureSample { generation: watch.last.generation + 1,
+                                          free_pages: free, status: OK, pressure: u32::from(now) };
+            source.ready.flags = READABLE;
+            set.wake(false);
+        }
+        state.pressure = watch;
+        Ok(())
+    });
+}
+
+#[cfg(os_mem_pressure_events)]
+#[no_mangle]
+pub extern "C" fn os_event_memory_watch_v1(owner: u64, set: u64, low: u64, high: u64) -> Token {
+    Token::from(guarded(owner, |state| {
+        if low >= high || high > unsafe { os_pages_total() } { return Err(INVALID); }
+        state.set(set)?.own(owner)?;
+        if state.pressure.set != 0 { return Err(BUSY); }
+        let token = state.issued.checked_add(1).ok_or(LIMIT)?;
+        let target = state.set(set)?.sources.iter_mut()
+            .find(|s| s.ready.source == 0).ok_or(LIMIT)?;
+        let deadline = pressure_deadline()?;
+        let timer = unsafe { os_timer_arm_v1(timer_owner(), deadline, Some(pressure_sample)) };
+        if timer == 0 { return Err(LIMIT); }
+        *target = Source { timer, kind: SOURCE_MEM_PRESSURE,
+                           ready: Ready { source: token, ..NOT_READY }, ..NO_SOURCE };
+        state.issued = token;
+        state.pressure = PressureWatch { set, source: token, low, high, ..NO_PRESSURE };
+        Ok(token)
+    }))
+}
+
+#[cfg(os_mem_pressure_events)]
+#[no_mangle]
+pub extern "C" fn os_event_memory_take_v1(owner: u64, set: u64, source: u64) -> PressureSample {
+    guarded(owner, |state| {
+        let watch = state.pressure;
+        let slot = state.set(set)?.own(owner)?.source(source)?;
+        if slot.kind != SOURCE_MEM_PRESSURE { return Err(INVALID); }
+        if watch.set != set || watch.source != source { return Err(STALE); }
+        if slot.ready.flags == PROVIDER_CLOSED {
+            *slot = NO_SOURCE;
+            state.pressure = NO_PRESSURE;
+            return Err(CLOSED);
+        }
+        if slot.ready.flags != READABLE { return Err(EMPTY); }
+        slot.ready.flags = 0;
+        Ok(watch.last)
+    }).unwrap_or_else(PressureSample::empty)
 }
 
 #[cfg(os_worker_events)]

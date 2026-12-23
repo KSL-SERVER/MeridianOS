@@ -333,7 +333,13 @@ OBJECTS += $(BUILD)/obj/src/kernel/event_set.rs.obj
 else ifneq ($(EVENT_SETS),0)
 $(error EVENT_SETS must be 0 or 1)
 endif
-SHELL_FLAGS += -DOS_EVENT_SETS=$(EVENT_SETS)
+MEM_PRESSURE_EVENTS ?= 0
+ifneq ($(MEM_PRESSURE_EVENTS),0)
+ifneq ($(MEM_PRESSURE_EVENTS)$(EVENT_SETS),11)
+$(error MEM_PRESSURE_EVENTS must be 0 or 1 and requires EVENT_SETS=1)
+endif
+endif
+SHELL_FLAGS += -DOS_EVENT_SETS=$(EVENT_SETS) -DOS_MEM_PRESSURE_EVENTS=$(MEM_PRESSURE_EVENTS)
 IPC_EVENTS ?= $(if $(filter 11,$(IPC_ENDPOINTS)$(EVENT_SETS)),1,0)
 ifeq ($(IPC_EVENTS),1)
 ifneq ($(IPC_ENDPOINTS)$(EVENT_SETS),11)
@@ -611,6 +617,9 @@ ifeq ($(PTY_WRITABLE),1)
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_writable
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/timer.rs.obj: $(SHELL_CONFIG)
+ifeq ($(MEM_PRESSURE_EVENTS),1)
+$(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_mem_pressure_events
+endif
 ifeq ($(WORKER_EVENTS),1)
 $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/timer.rs.obj: RUST_MODULE_FLAGS += --cfg os_worker_events
 endif

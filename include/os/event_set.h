@@ -123,4 +123,29 @@ struct os_event_worker_status_v1 { uint64_t thread; uint32_t status, completed; 
 struct os_event_token_v1 os_event_worker_watch_v1(uint64_t owner, uint64_t set, uint64_t thread);
 struct os_event_worker_status_v1 os_event_worker_query_v1(uint64_t owner, uint64_t set, uint64_t source);
 
+/* MEM_PRESSURE_EVENTS=1: one explicit trusted BSP watch across all sets.
+ * Count actual free managed physical pages, not a quota or a promise of
+ * contiguous/low RAM. Require 0 <= low < high <= total. Start normal;
+ * sample from the existing timer service no sooner than every 100 ms.
+ * Enter at free <= low, leave at free >= high. No extra IRQ/allocator work.
+ *
+ * Each observed transition advances generation (starting at 1) and leaves
+ * READABLE until take. Multiple unread transitions coalesce to the latest
+ * sample; a generation gap reports this and short unsampled excursions can
+ * disappear. No automatic reclamation, writeback or OOM policy. The owner
+ * alone takes the level; poll does not consume it. On timer/epoch exhaustion,
+ * SOURCE_CLOSED is reported until take (which returns CLOSED and retires the
+ * source) or explicit remove/close. Removing
+ * or closing cancels the timer and discards samples; no stale callback can
+ * publish into a replacement set or subscription. A failed watch leaves no
+ * timer/source slot. Other take errors zero all fields except status. */
+struct os_event_memory_sample_v1 {
+    uint64_t generation, free_pages;
+    uint32_t status, pressure; /* pressure: 0=normal, 1=pressure latched */
+};
+struct os_event_token_v1 os_event_memory_watch_v1(uint64_t owner, uint64_t set,
+                                                   uint64_t low, uint64_t high);
+struct os_event_memory_sample_v1 os_event_memory_take_v1(uint64_t owner, uint64_t set,
+                                                          uint64_t source);
+
 #endif
