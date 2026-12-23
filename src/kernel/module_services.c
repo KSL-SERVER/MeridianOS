@@ -381,6 +381,7 @@ extern int32_t os_vfs_open_v1(uint64_t, uint32_t, uint32_t, const char *,
                               uint32_t, struct os_vfs_opened_v1 *);
 extern int32_t os_vfs_read_v1(uint64_t, uint64_t, uint64_t, void *, uint32_t, uint32_t *);
 extern int32_t os_vfs_close_v1(uint64_t, uint64_t);
+extern int32_t os_vfs_stat_snapshot_v1(uint64_t, uint64_t, struct os_vfs_snapshot_stat_v1 *);
 extern void os_vfs_reset_v1(void);
 extern int32_t os_vfs_open_path_v1(uint64_t, uint32_t, const char *, uint32_t,
                                    struct os_vfs_opened_v1 *);
@@ -392,10 +393,12 @@ bool os_vfs_root_ready_v1(void) {
 
 _Static_assert(sizeof(struct os_vfs_opened_v1) == 16, "VFS open ABI");
 _Static_assert(sizeof(struct os_file_snapshot_v1) == 1028, "VFS snapshot ABI");
+_Static_assert(sizeof(struct os_vfs_snapshot_stat_v1) == 24 && sizeof(struct os_vfs_unix_meta_v1) == 16,
+               "VFS metadata ABI");
 
 #if OS_EXT4_PROBE
 typedef int32_t os_vfs_ext4_fill_v1(const uint8_t *, uint32_t, const uint8_t *,
-                                   uint32_t, struct os_file_snapshot_v1 *);
+                                   uint32_t, struct os_file_snapshot_v1 *, struct os_vfs_unix_meta_v1 *);
 extern int32_t os_vfs_open_ext4_impl_v1(uint64_t, uint32_t, const char *, uint32_t,
                                         const char *, uint32_t, struct os_vfs_opened_v1 *,
                                         os_vfs_ext4_fill_v1 *);
@@ -431,7 +434,7 @@ static int32_t ext4_vfs_status(enum os_partuuid_status_v1 partition, enum os_ext
 }
 
 static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t *path,
-                            uint32_t path_len, struct os_file_snapshot_v1 *out) {
+                            uint32_t path_len, struct os_file_snapshot_v1 *out, struct os_vfs_unix_meta_v1 *meta) {
     struct os_module_ref_v1 ref;
     int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
                                           offsetof(struct os_ext4_module_v1, read_public_pair), &ref);
@@ -454,6 +457,7 @@ static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t
     if (file.size > sizeof(out->bytes)) return OS_VFS_IO;
     __builtin_memcpy(out->bytes, file.bytes, file.size);
     out->len = file.size;
+    *meta = (struct os_vfs_unix_meta_v1){OS_VFS_STAT_UNIX_V1, file.uid, file.gid, file.mode};
     return OS_VFS_OK;
 }
 
@@ -462,7 +466,7 @@ static int32_t open_ext4(uint64_t owner, uint32_t flags, const char *key, uint32
     return os_vfs_open_ext4_impl_v1(owner, flags, key, key_len, path, path_len, out, ext4_snapshot);
 }
 typedef int32_t os_vfs_trial_fill_v1(const struct os_vfs_trial_request_v1 *,
-                                      struct os_file_snapshot_v1 [2], uint8_t uuid[16]);
+                                      struct os_file_snapshot_v1 [2], uint8_t uuid[16], struct os_vfs_unix_meta_v1 [2]);
 extern int32_t os_vfs_select_trial_impl_v1(const struct os_vfs_trial_request_v1 *, uint64_t *,
                                           os_vfs_trial_fill_v1 *);
 extern int32_t os_vfs_open_trial_v1(uint64_t, uint64_t, uint32_t, const char *, uint32_t,
@@ -473,7 +477,7 @@ _Static_assert(sizeof(struct os_vfs_trial_request_v1) == 80 &&
                offsetof(struct os_vfs_trial_request_v1, checks) == 32, "trial ABI");
 
 static int32_t trial_pair(const struct os_vfs_trial_request_v1 *req, struct os_file_snapshot_v1 out[2],
-                          uint8_t uuid[16]) {
+                          uint8_t uuid[16], struct os_vfs_unix_meta_v1 meta[2]) {
     struct os_module_ref_v1 ref;
     const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
                                                 offsetof(struct os_ext4_module_v1, read_public_bulk), &ref);
@@ -499,6 +503,7 @@ static int32_t trial_pair(const struct os_vfs_trial_request_v1 *req, struct os_f
     for (unsigned i = 0; i < 2; ++i) {
         __builtin_memcpy(out[i].bytes, files[i].bytes, files[i].size);
         out[i].len = files[i].size;
+        meta[i] = (struct os_vfs_unix_meta_v1){OS_VFS_STAT_UNIX_V1, files[i].uid, files[i].gid, files[i].mode};
     }
     __builtin_memcpy(uuid, files[0].uuid, sizeof(files[0].uuid));
     return OS_VFS_OK;
@@ -509,12 +514,12 @@ static int32_t select_trial(const struct os_vfs_trial_request_v1 *req, uint64_t 
 }
 
 typedef int32_t os_vfs_trial_disk_read_v1(const uint8_t *, const uint8_t *, const uint8_t *, uint32_t,
-                                          struct os_file_snapshot_v1 *);
+                                          struct os_file_snapshot_v1 *, struct os_vfs_unix_meta_v1 *);
 extern int32_t os_vfs_open_trial_disk_impl_v1(uint64_t, uint64_t, uint32_t, const char *,
     uint32_t, struct os_vfs_opened_v1 *, os_vfs_trial_disk_read_v1 *);
 
 static int32_t trial_disk_read(const uint8_t *key, const uint8_t *uuid, const uint8_t *path,
-                               uint32_t len, struct os_file_snapshot_v1 *file) {
+                               uint32_t len, struct os_file_snapshot_v1 *file, struct os_vfs_unix_meta_v1 *meta) {
     struct os_module_ref_v1 ref;
     const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
                                               sizeof(struct os_ext4_module_v1), &ref);
@@ -542,6 +547,7 @@ static int32_t trial_disk_read(const uint8_t *key, const uint8_t *uuid, const ui
     for (unsigned i = 0; i < sizeof(info.uuid); ++i)
         if (info.uuid[i] != uuid[i]) return OS_VFS_UNVERIFIED;
     file->len = info.size;
+    *meta = (struct os_vfs_unix_meta_v1){OS_VFS_STAT_UNIX_V1, info.uid, info.gid, info.mode};
     return OS_VFS_OK;
 }
 
@@ -570,11 +576,12 @@ static const struct os_vfs_module_v1 vfs = {
 #if OS_EXT4_PROBE
     open_path_with_root, os_vfs_mount_data_v1,
     open_ext4, select_trial, os_vfs_open_trial_v1, os_vfs_clear_trial_v1, open_trial_disk,
-    bind_trial_root, os_vfs_unbind_root_v1
+    bind_trial_root, os_vfs_unbind_root_v1,
 #else
     os_vfs_open_path_v1, os_vfs_mount_data_v1,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 #endif
+    os_vfs_stat_snapshot_v1
 };
 
 static bool vfs_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {

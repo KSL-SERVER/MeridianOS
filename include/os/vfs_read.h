@@ -5,6 +5,7 @@
 
 enum {
     OS_VFS_RAMFS_V1 = 1, OS_VFS_DATA_V1 = 2,
+    OS_VFS_EXT4_V1 = 3, /* metadata only, not an ordinary open() selector */
     OS_VFS_OPEN_READ_V1 = 1, OS_VFS_OPEN_WRITE_V1 = 2,
     OS_VFS_PATH_MAX_V1 = 127, OS_VFS_BYTES_MAX_V1 = 1024, OS_VFS_HANDLES_MAX_V1 = 8,
 };
@@ -19,6 +20,17 @@ enum os_vfs_status_v1 {
 };
 
 struct os_vfs_opened_v1 { uint64_t token; uint32_t size, reserved; };
+
+enum {
+    OS_VFS_STAT_UID_V1 = 1u, OS_VFS_STAT_GID_V1 = 2u, OS_VFS_STAT_MODE_V1 = 4u,
+    OS_VFS_STAT_UNIX_V1 = OS_VFS_STAT_UID_V1 | OS_VFS_STAT_GID_V1 | OS_VFS_STAT_MODE_V1,
+};
+struct os_vfs_snapshot_stat_v1 {
+    uint32_t size, backend; /* always returned on success */
+    uint32_t supported;    /* OS_VFS_STAT_*; absent fields are zero */
+    uint32_t uid, gid, mode; /* mode has no file-type bits */
+};
+
 
 struct os_vfs_trial_check_v1 {
     const char *path;
@@ -131,11 +143,21 @@ struct os_vfs_module_v1 {
      * Unbind does not revoke existing snapshots or cancel the trial. */
     int32_t (*bind_trial_root)(uint64_t owner, uint64_t trial, uint64_t *binding);
     int32_t (*unbind_trial_root)(uint64_t owner, uint64_t binding);
+
+    /* Optional tail: immutable metadata from the open, no disk access or
+     * authorization check. Holds the usual owner/token validity rules.
+     * RAMFS and DATA have no Unix ownership/mode; consult supported.
+     * Valid out is zeroed on any failure, including closed/stale tokens. */
+    int32_t (*stat_snapshot)(uint64_t owner, uint64_t token, struct os_vfs_snapshot_stat_v1 *);
+
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
  * The destination is temporary kernel storage and discarded on failure. */
 struct os_file_snapshot_v1 { uint32_t len; uint8_t bytes[OS_VFS_BYTES_MAX_V1]; };
+/* Private Rust/C extension for the trusted ext4 adapters. The legacy
+ * os_file_snapshot_v1 storage and provider ABI stay unchanged. */
+struct os_vfs_unix_meta_v1 { uint32_t supported, uid, gid, mode; };
 typedef int32_t os_file_snapshot_read_v1(const uint8_t *, uint32_t, struct os_file_snapshot_v1 *);
 
 #endif

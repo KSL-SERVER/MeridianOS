@@ -21,14 +21,46 @@ pub struct Opened {
     reserved: u32,
 }
 
+const EXT4: u32 = 3;
+const UNIX_FIELDS: u32 = 7;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UnixMeta {
+    supported: u32,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+impl UnixMeta {
+    const EMPTY: Self = Self { supported: 0, uid: 0, gid: 0, mode: 0 };
+
+    fn valid_ext4(&self) -> bool { self.supported == UNIX_FIELDS && self.mode <= 0o7777 }
+}
+
+#[repr(C)]
+pub struct Stat {
+    size: u32,
+    backend: u32,
+    unix: UnixMeta,
+}
+
+impl Stat {
+    const EMPTY: Self = Self { size: 0, backend: 0, unix: UnixMeta::EMPTY };
+}
+
 struct Slot {
     token: u64,
     owner: u64,
     file: Snapshot,
+    backend: u32,
+    unix: UnixMeta,
 }
 
 impl Slot {
-    const EMPTY: Self = Self { token: 0, owner: 0, file: Snapshot::EMPTY };
+    const EMPTY: Self = Self { token: 0, owner: 0, file: Snapshot::EMPTY,
+                              backend: 0, unix: UnixMeta::EMPTY };
 }
 
 struct State {
@@ -96,28 +128,30 @@ pub unsafe extern "C" fn os_vfs_open_v1(
 }
 
 fn snapshot_open(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut Opened) -> i32 {
-    publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |file| unsafe {
+    publish_snapshot(&mut state.slots, &mut state.issued, owner, backend, out, |file, _| unsafe {
         os_vfs_provider_snapshot_v1(backend, path.as_ptr(), path.len() as u32, file)
     })
 }
 
-fn publish_snapshot(slots: &mut [Slot; HANDLES], issued: &mut u64, owner: u64, out: *mut Opened,
-                    fill: impl FnOnce(&mut Snapshot) -> i32) -> i32 {
+fn publish_snapshot(slots: &mut [Slot; HANDLES], issued: &mut u64, owner: u64, backend: u32,
+                    out: *mut Opened, fill: impl FnOnce(&mut Snapshot, &mut UnixMeta) -> i32) -> i32 {
     let Some(slot) = slots.iter_mut().find(|s| s.token == 0) else { return FULL; };
     let Some(token) = issued.checked_add(1) else { return FULL; };
-    let rc = fill(&mut slot.file);
-    if rc != OK || slot.file.len as usize > BYTES_MAX {
-        slot.file = Snapshot::EMPTY;
+    let rc = fill(&mut slot.file, &mut slot.unix);
+    if rc != OK || slot.file.len as usize > BYTES_MAX || (backend == EXT4 && !slot.unix.valid_ext4()) {
+        *slot = Slot::EMPTY;
         return if rc == OK { IO } else { rc };
     }
     slot.owner = owner;
+    slot.backend = backend;
+    if backend != EXT4 { slot.unix = UnixMeta::EMPTY; }
     slot.token = token;
     *issued = token;
     unsafe { out.write(Opened { token, size: slot.file.len, reserved: 0 }); }
     OK
 }
 
-type Ext4Fill = unsafe extern "C" fn(*const u8, u32, *const u8, u32, *mut Snapshot) -> i32;
+type Ext4Fill = unsafe extern "C" fn(*const u8, u32, *const u8, u32, *mut Snapshot, *mut UnixMeta) -> i32;
 
 // The C adapter pins the optional ext4 provider and only copies a result
 // after the block service's partition identity recheck has succeeded.
@@ -135,8 +169,8 @@ pub unsafe extern "C" fn os_vfs_open_ext4_impl_v1(
     if flags != 1 || key.is_null() || key_len != 36 ||
         path.is_null() || !(2..=256).contains(&path_len) { return INVALID; }
     let Some(fill) = fill else { return UNAVAILABLE; };
-    with_state(|state| publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |file| unsafe {
-        fill(key, key_len, path, path_len, file)
+    with_state(|state| publish_snapshot(&mut state.slots, &mut state.issued, owner, EXT4, out, |file, meta| unsafe {
+        fill(key, key_len, path, path_len, file, meta)
     }))
 }
 
@@ -243,5 +277,16 @@ pub extern "C" fn os_vfs_close_v1(owner: u64, token: u64) -> i32 {
     with_state(|state| match state.find(owner, token) {
         Ok(slot) => { *slot = Slot::EMPTY; OK }
         Err(e) => e,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_stat_snapshot_v1(owner: u64, token: u64, out: *mut Stat) -> i32 {
+    if !valid_out(out) { return INVALID; }
+    unsafe { out.write(Stat::EMPTY); }
+    with_state(|state| {
+        let slot = match state.find(owner, token) { Ok(slot) => slot, Err(e) => return e };
+        unsafe { out.write(Stat { size: slot.file.len, backend: slot.backend, unix: slot.unix }); }
+        OK
     })
 }

@@ -33,6 +33,7 @@ pub(super) struct Trial {
     lengths: [usize; 2],
     paths: [[u8; TRIAL_PATH_MAX]; 2],
     files: [Snapshot; 2],
+    unix: [UnixMeta; 2],
     disk_ready: bool,
     partuuid: [u8; PARTUUID_LEN],
     fsuuid: [u8; FS_UUID_LEN],
@@ -53,7 +54,7 @@ impl Binding {
 impl Trial {
     pub(super) const EMPTY: Self = Self {
         owner: 0, token: 0, lengths: [0; 2],
-        paths: [[0; TRIAL_PATH_MAX]; 2], files: [const { Snapshot::EMPTY }; 2],
+        paths: [[0; TRIAL_PATH_MAX]; 2], files: [const { Snapshot::EMPTY }; 2], unix: [UnixMeta::EMPTY; 2],
         disk_ready: false, partuuid: [0; PARTUUID_LEN], fsuuid: [0; FS_UUID_LEN],
     };
 
@@ -75,8 +76,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
-type Fill = unsafe extern "C" fn(*const Request, *mut Snapshot, *mut u8) -> i32;
-pub(super) type DiskRead = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut Snapshot) -> i32;
+type Fill = unsafe extern "C" fn(*const Request, *mut Snapshot, *mut u8, *mut UnixMeta) -> i32;
+pub(super) type DiskRead = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut Snapshot, *mut UnixMeta) -> i32;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
@@ -107,8 +108,9 @@ pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
         if state.trial.token != 0 && state.trial.owner != request.owner { return OWNER; }
         let Some(next) = state.issued.checked_add(1) else { return FULL; };
         let mut candidate = Trial::EMPTY;
-        let status = unsafe { fill(req, candidate.files.as_mut_ptr(), candidate.fsuuid.as_mut_ptr()) };
+        let status = unsafe { fill(req, candidate.files.as_mut_ptr(), candidate.fsuuid.as_mut_ptr(), candidate.unix.as_mut_ptr()) };
         if status != OK { return status; }
+        if !candidate.unix.iter().all(UnixMeta::valid_ext4) { return IO; }
         for (((file, dst), used), (path, known)) in candidate.files.iter().zip(&mut candidate.paths)
             .zip(&mut candidate.lengths).zip(paths.into_iter().zip(expected)) {
             let Some(bytes) = file.bytes.get(..file.len as usize) else { return IO; };
@@ -145,11 +147,15 @@ pub unsafe extern "C" fn os_vfs_open_trial_v1(
     with_state(|state| {
         let status = state.trial.require(owner, trial);
         if status != OK { return status; }
-        let file = state.trial.paths.iter().zip(&state.trial.lengths).zip(&state.trial.files)
+        let file = state.trial.paths.iter().zip(&state.trial.lengths)
+            .zip(state.trial.files.iter().zip(&state.trial.unix))
             .find(|((p,n),_)| p.get(..**n).is_some_and(|cached| same(cached, path)));
-        let Some((_, file)) = file else { return NOT_FOUND; };
+        let Some((_, (file, unix))) = file else { return NOT_FOUND; };
         let Some(bytes) = file.bytes.get(..file.len as usize) else { return IO; };
-        publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |dst| dst.set(bytes))
+        publish_snapshot(&mut state.slots, &mut state.issued, owner, EXT4, out, |dst, meta| {
+            *meta = *unix;
+            dst.set(bytes)
+        })
     })
 }
 
@@ -195,8 +201,8 @@ fn disk_open(state: &mut State, owner: u64, path: &[u8], out: *mut Opened, read:
     if !state.trial.disk_ready { return UNVERIFIED; }
     let partuuid = state.trial.partuuid.as_ptr();
     let fsuuid = state.trial.fsuuid.as_ptr();
-    let status = publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |dst| unsafe {
-        read(partuuid, fsuuid, path.as_ptr(), path.len() as u32, dst)
+    let status = publish_snapshot(&mut state.slots, &mut state.issued, owner, EXT4, out, |dst, meta| unsafe {
+        read(partuuid, fsuuid, path.as_ptr(), path.len() as u32, dst, meta)
     });
     revoke_on_failure(&mut state.trial, status);
     status
@@ -228,8 +234,9 @@ pub unsafe extern "C" fn os_vfs_bind_root_impl_v1(
         // transition. These are two bounded visits, not a disk snapshot.
         let mut verified = Snapshot::EMPTY;
         for ((path, len), cached) in state.trial.paths.iter().zip(&state.trial.lengths).zip(&state.trial.files) {
+            let mut meta = UnixMeta::EMPTY;
             let rc = unsafe { read(state.trial.partuuid.as_ptr(), state.trial.fsuuid.as_ptr(),
-                                  path.as_ptr(), *len as u32, &mut verified) };
+                                  path.as_ptr(), *len as u32, &mut verified, &mut meta) };
             let status = if rc != OK { rc } else {
                 match (verified.bytes.get(..verified.len as usize), cached.bytes.get(..cached.len as usize)) {
                     (Some(actual), Some(expected)) if same(actual, expected) => OK,
