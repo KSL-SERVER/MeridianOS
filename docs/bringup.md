@@ -312,7 +312,7 @@ qemu-system-x86_64 -machine q35 -m 256M -boot strict=on \
 
 ## 构建与测试工具
 
-默认 Live ISO 和 USB 的安装器内嵌同一构建的普通 PE。为了给 Legacy BIOS 的固定暂存区留出余量，构建只对 Shell 交互前端 C 源使用按体积优化；不关闭默认组件，也不改引导、调度、存储和 Rust 的优化设置或 PE 链接选项。验收时必须直接构建默认 `make iso` 与 `make usb`，检查真实 Live PE 的大小并用两种固件启动；不能用裁剪镜像代替默认配置。
+默认 Live ISO 和 USB 的安装器内嵌同一构建的普通 PE。为了给 Legacy BIOS 的固定暂存区留出余量，构建只对原有六个 Shell 交互前端 C 对象使用更偏体积的 Clang `-Oz`；不关闭默认组件，也不改引导、调度、存储和 Rust 的优化设置或 PE 链接选项。验收时必须直接构建默认 `make iso` 与 `make usb`，检查真实 Live PE 的大小并用两种固件启动；不能用裁剪镜像代替默认配置。
 
 主仓保留 Makefile 与 CI 入口。构建脚本和测试只在公开的 [GitHub 存档仓](https://github.com/SDCOM-0415/MeridianOS-archive) 维护：
 
