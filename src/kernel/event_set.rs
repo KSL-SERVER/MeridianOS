@@ -6,6 +6,7 @@ use core::{cell::UnsafeCell, ffi::c_void, mem::size_of, ptr};
 const SETS: usize = 4;
 const SOURCES: usize = 8;
 const COMPLETIONS: usize = 8;
+const READABLE: u32 = 1;
 const READY_MASK: u32 = 3;
 
 const OK: u32 = 0;
@@ -25,6 +26,8 @@ const PARK_WAKE: u32 = 1;
 const PARK_TIMEOUT: u32 = 2;
 const PARK_CANCEL: u32 = 3;
 
+type TimerWork = unsafe extern "C" fn(*mut c_void, u64);
+
 extern "C" {
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
@@ -34,6 +37,9 @@ extern "C" {
     fn os_thread_can_park_v1() -> bool;
     fn os_thread_park_v1(queue: *const c_void, deadline: u64) -> u32;
     fn os_thread_wake_v1(thread: u64, queue: *const c_void, cancel: bool) -> bool;
+    fn os_clock_deadline_tick_v1(ns: u64, out: *mut u64) -> bool;
+    fn os_timer_arm_v1(owner: *mut c_void, ns: u64, work: Option<TimerWork>) -> u64;
+    fn os_timer_cancel_v1(owner: *mut c_void, token: u64) -> u32;
 }
 
 #[repr(C)]
@@ -74,8 +80,20 @@ impl Poll {
 }
 
 #[derive(Clone, Copy)]
-struct Source { producer: u64, ready: Ready }
-const NO_SOURCE: Source = Source { producer: 0, ready: NOT_READY };
+struct Source { producer: u64, timer: u64, ready: Ready }
+const NO_SOURCE: Source = Source { producer: 0, timer: 0, ready: NOT_READY };
+
+impl Source {
+    fn release(&mut self) {
+        // Cancellation is best effort if the timer is already running.
+        // The callback only pins the permanent service identity, not this
+        // slot; unlinking the token is enough to suppress late delivery.
+        if self.timer != 0 {
+            unsafe { os_timer_cancel_v1(timer_owner(), self.timer); }
+        }
+        *self = NO_SOURCE;
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Set {
@@ -158,6 +176,28 @@ struct Service(UnsafeCell<State>);
 unsafe impl Sync for Service {}
 static SERVICE: Service = Service(UnsafeCell::new(State { issued: 0, sets: [NO_SET; SETS] }));
 
+// Timer infrastructure retains this opaque owner through callback return.
+// Its storage and callback code remain live for the whole boot, even when
+// a binding is detached or replaced and cancellation loses to dispatch.
+fn timer_owner() -> *mut c_void { ptr::addr_of!(SERVICE).cast_mut().cast() }
+
+unsafe extern "C" fn timer_ready(owner: *mut c_void, timer: u64) {
+    if owner != timer_owner() || !os_scheduler_service_context_v1() { return; }
+    let _ = guarded(timer, |state| {
+        for set in &mut state.sets {
+            if let Some(source) = set.sources.iter_mut().find(|s| s.timer == timer) {
+                // No future callback for this binding can match now. The
+                // level remains readable until explicit take or removal.
+                source.timer = 0;
+                source.ready.flags = READABLE;
+                set.wake(false);
+                break;
+            }
+        }
+        Ok(())
+    });
+}
+
 fn with_guard<T>(identity: u64, f: impl FnOnce() -> Result<T, u32>) -> Result<T, u32> {
     if identity == 0 { return Err(INVALID); }
     unsafe {
@@ -196,6 +236,7 @@ pub extern "C" fn os_event_open_v1(owner: u64) -> Token {
 pub extern "C" fn os_event_close_v1(owner: u64, set: u64) -> u32 {
     status(guarded(owner, |state| {
         let set = state.set(set)?.own(owner)?;
+        for source in &mut set.sources { source.release(); }
         set.wake(true);
         *set = NO_SET;
         Ok(())
@@ -209,7 +250,7 @@ pub extern "C" fn os_event_add_v1(owner: u64, set: u64, producer: u64) -> Token 
         let token = state.issued.checked_add(1).ok_or(LIMIT)?;
         let set = state.set(set)?.own(owner)?;
         let s = set.sources.iter_mut().find(|s| s.ready.source == 0).ok_or(LIMIT)?;
-        *s = Source { producer, ready: Ready { source: token, ..NOT_READY } };
+        *s = Source { producer, ready: Ready { source: token, ..NOT_READY }, ..NO_SOURCE };
         state.issued = token;
         Ok(token)
     }))
@@ -219,7 +260,7 @@ pub extern "C" fn os_event_add_v1(owner: u64, set: u64, producer: u64) -> Token 
 pub extern "C" fn os_event_remove_v1(owner: u64, set: u64, source: u64) -> u32 {
     status(guarded(owner, |state| {
         let set = state.set(set)?.own(owner)?;
-        *set.source(source)? = NO_SOURCE;
+        set.source(source)?.release();
         set.purge(source);
         Ok(())
     }))
@@ -294,4 +335,36 @@ pub extern "C" fn os_event_wait_v1(owner: u64, token: u64, deadline: u64) -> Pol
             }
         }
     }).unwrap_or_else(Poll::empty)
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_timer_arm_v1(owner: u64, set: u64, deadline_ns: u64) -> Token {
+    Token::from(guarded(owner, |state| {
+        let token = state.issued.checked_add(1).ok_or(LIMIT)?;
+        let set = state.set(set)?.own(owner)?;
+        let source = set.sources.iter_mut().find(|s| s.ready.source == 0).ok_or(LIMIT)?;
+        let mut tick = 0;
+        if !unsafe { os_clock_deadline_tick_v1(deadline_ns, &mut tick) } { return Err(INVALID); }
+        // Arm uses a nested guard and never invokes its callback inline.
+        // The outer event guard publishes the binding before it can run.
+        let timer = unsafe { os_timer_arm_v1(timer_owner(), deadline_ns, Some(timer_ready)) };
+        if timer == 0 { return Err(LIMIT); }
+        *source = Source { timer, ready: Ready { source: token, ..NOT_READY }, ..NO_SOURCE };
+        state.issued = token;
+        Ok(token)
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_timer_take_v1(owner: u64, set: u64, source: u64) -> u32 {
+    status(guarded(owner, |state| {
+        let set = state.set(set)?.own(owner)?;
+        let source = set.source(source)?;
+        if source.producer != 0 { return Err(INVALID); }
+        if source.ready.flags == 0 { return Err(EMPTY); }
+        // The timer has fired; taking consumes the level and releases this
+        // one-shot source. It never had entries in the completion FIFO.
+        *source = NO_SOURCE;
+        Ok(())
+    }))
 }

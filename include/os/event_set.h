@@ -79,4 +79,22 @@ struct os_event_poll_v1 os_event_wait_v1(uint64_t owner, uint64_t set, uint64_t 
  * wait and no source/completion is withdrawn. A closed token returns STALE. */
 uint32_t os_event_cancel_wait_v1(uint64_t owner, uint64_t set);
 
+/* Bind one source slot to a one-shot absolute monotonic ns deadline
+ * (os_clock_monotonic_ns_v1, not a wait's absolute PIT tick). The existing
+ * service pump delivers it non-inline as a READABLE level for this source,
+ * never as OS_EVENT_TIMEOUT or a completion FIFO entry. INVALID signals an
+ * invalid/unrepresentable deadline or unavailable clock; LIMIT means no
+ * source/timer capacity or binding/token space. A past deadline remains
+ * asynchronous. No generic producer has authority to change a timer source.
+ *
+ * Remove this source or close the set to cancel and discard any unread
+ * expiry. A callback already dispatched stays pinned to permanent adapter
+ * storage and cannot publish into a removed or reused source/set. Removing
+ * a source does not cancel a worker's event wait; close/cancel_wait for that.
+ * The owner alone may take a timer: EMPTY while still pending; OK consumes
+ * its READABLE level and retires the source; INVALID for a generic source;
+ * STALE for a retired token. Poll/wait observations do not consume the level. */
+struct os_event_token_v1 os_event_timer_arm_v1(uint64_t owner, uint64_t set, uint64_t deadline_ns);
+uint32_t os_event_timer_take_v1(uint64_t owner, uint64_t set, uint64_t source);
+
 #endif
