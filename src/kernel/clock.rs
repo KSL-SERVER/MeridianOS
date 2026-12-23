@@ -3,6 +3,8 @@
 // S3-TIME-1. This module has no dependency on the CMOS layout, PIT reload,
 // CPU instruction set or a wall clock that may step in either direction.
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+mod calendar_math;
+use calendar_math::{leap, month_days};
 
 const SECOND: u64 = 1_000_000_000;
 const INVALID: u64 = u64::MAX;
@@ -110,19 +112,6 @@ pub struct Calendar {
     hour: u32,
     minute: u32,
     second: u32,
-}
-
-fn leap(year: u32) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
-
-fn month_days(year: u32, month: u32) -> u32 {
-    match month {
-        2 => 28 + u32::from(leap(year)),
-        4 | 6 | 9 | 11 => 30,
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        _ => 0,
-    }
 }
 
 // RTC and display operations only. Bounded Gregorian conversion instead of

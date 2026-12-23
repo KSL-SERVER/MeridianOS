@@ -180,6 +180,13 @@ RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C p
 RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
 OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.rs.obj
+CIVIL_TIME ?= 1
+ifeq ($(CIVIL_TIME),1)
+OBJECTS += $(BUILD)/obj/src/kernel/civil_time.rs.obj
+else ifneq ($(CIVIL_TIME),0)
+$(error CIVIL_TIME must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_CIVIL_TIME=$(CIVIL_TIME)
 CONFIG_SNAPSHOT ?= 1
 ifeq ($(CONFIG_SNAPSHOT),1)
 OBJECTS += $(BUILD)/obj/src/kernel/config.rs.obj
@@ -332,7 +339,9 @@ $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
 
-$(HOST_CLOCK): src/kernel/clock.rs include/os/clock.h rust-toolchain.toml Makefile
+$(BUILD)/obj/src/kernel/clock.rs.obj $(BUILD)/obj/src/kernel/civil_time.rs.obj: src/kernel/calendar_math.rs
+
+$(HOST_CLOCK): src/kernel/clock.rs include/os/clock.h rust-toolchain.toml Makefile src/kernel/calendar_math.rs
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
