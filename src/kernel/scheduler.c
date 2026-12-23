@@ -295,6 +295,17 @@ bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out) {
     return t != NULL;
 }
 
+#if OS_ANON_VIEWS
+bool os_thread_cooperative_live_v1(os_thread_id id) {
+    if (!id || !os_thread_current_v1()) return false;
+    os_interrupts_disable();
+    const struct thread *t = lookup(id);
+    const bool live = t && t->slot != IDLE && t->state != EXITED && !t->slice.priority;
+    os_arch_interrupts_enable_v1();
+    return live;
+}
+#endif
+
 void os_thread_yield(void) {
     require_switchable();
     os_interrupts_disable();

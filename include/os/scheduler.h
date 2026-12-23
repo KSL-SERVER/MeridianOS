@@ -55,6 +55,9 @@ struct os_thread_runtime_v1 {
 };
 bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out);
 os_thread_id os_thread_current_v1(void); /* zero before init or in an interrupt */
+/* Optional internal liveness query (ANON_VIEWS=1). Exact, never-reused
+ * thread ID. Reject idle, CPU-only, exited or absent threads. No pin. */
+bool os_thread_cooperative_live_v1(os_thread_id id);
 /* Cooperative console thread only, IRQs enabled, no outstanding guard. */
 bool os_scheduler_service_context_v1(void);
 

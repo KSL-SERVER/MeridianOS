@@ -17,7 +17,7 @@ struct os_anon_read_v1 { uint32_t status, count; struct os_anon_data_v1 data; };
  * Trusted BSP scheduler threads under the normal kernel address space
  * only. Not IRQ/NMI or userspace. A caller supplies its own nonzero
  * assigned owner identity, not one selected by a user. Keep that identity
- * valid until all its objects are closed. No credentials, transfer, grants,
+ * valid until all its objects are closed. No credentials, owner transfer,
  * mapping, executable address, blocking, or filesystem backing.
  *
  * Open 1..(OS_ANON_PAGES_V1 * OS_PAGE_SIZE) logical bytes. Exposes only a
@@ -40,5 +40,31 @@ struct os_anon_read_v1 os_anon_read_v1(uint64_t owner, uint64_t generation, uint
 uint32_t os_anon_write_v1(uint64_t owner, uint64_t generation, uint32_t offset, uint32_t count,
                           struct os_anon_data_v1 data);
 uint32_t os_anon_close_v1(uint64_t owner, uint64_t generation);
+
+/* Optional kernel thread-only read view (ANON_VIEWS=1). The logical object
+ * owner explicitly chooses one distinct, live cooperative scheduler
+ * thread ID and a nonempty subrange. Only one outstanding view per object;
+ * LIMIT never replaces it. A ticket cannot be used as an object generation.
+ * It identifies the window, not an address or an authorization transferable
+ * to another thread. These are trusted internal calls, not user credentials.
+ *
+ * Read checks the calling scheduler thread itself and uses offsets
+ * relative to the fixed view, not to the object. It returns by-value copies
+ * of current contents; it is not a snapshot, mapping, write or delegation.
+ * Count and zero-length rules match the object within the view. An already
+ * copied result is not erased by a later revoke.
+ *
+ * The designated thread can drop before exiting. The object owner alone
+ * can revoke a specific ticket or close the object (which always retires
+ * the view and scrubs/releases its backing). An exited thread ID is never
+ * reused: an undropped ticket cannot be used by its replacement, and the
+ * owner must explicitly revoke or close to reclaim the slot. The view
+ * never pins pages or keeps the object alive. No IPC or exit hooks. */
+struct os_anon_view_v1 { uint64_t ticket; uint32_t status, bytes; };
+struct os_anon_view_v1 os_anon_view_grant_v1(uint64_t owner, uint64_t generation, uint64_t reader_thread,
+                                           uint32_t start, uint32_t bytes);
+struct os_anon_read_v1 os_anon_view_read_v1(uint64_t ticket, uint32_t offset, uint32_t count);
+uint32_t os_anon_view_revoke_v1(uint64_t owner, uint64_t generation, uint64_t ticket);
+uint32_t os_anon_view_drop_v1(uint64_t ticket);
 
 #endif

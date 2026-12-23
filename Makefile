@@ -269,6 +269,15 @@ else ifneq ($(ANON_OBJECTS),0)
 $(error ANON_OBJECTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_ANON_OBJECTS=$(ANON_OBJECTS)
+ANON_VIEWS ?= $(ANON_OBJECTS)
+ifeq ($(ANON_VIEWS),1)
+ifneq ($(ANON_OBJECTS),1)
+$(error ANON_VIEWS=1 requires ANON_OBJECTS=1)
+endif
+else ifneq ($(ANON_VIEWS),0)
+$(error ANON_VIEWS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_ANON_VIEWS=$(ANON_VIEWS)
 EVENT_SETS ?= 1
 ifeq ($(EVENT_SETS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/event_set.rs.obj
@@ -414,6 +423,11 @@ ifeq ($(PIPE_FD_EVENTS),1)
 $(BUILD)/obj/src/kernel/pipe.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pipe_fd_events
 endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
+ifeq ($(ANON_VIEWS),1)
+$(BUILD)/obj/src/kernel/anon_object.rs.obj: RUST_MODULE_FLAGS += --cfg os_anon_views
+endif
+$(BUILD)/obj/src/kernel/anon_object.rs.obj: $(SHELL_CONFIG)
+
 ifeq ($(CONFIG_EVENTS),1)
 $(BUILD)/obj/src/kernel/config.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_config_events
 endif
