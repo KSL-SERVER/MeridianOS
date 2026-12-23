@@ -17,7 +17,9 @@ const SOURCE_PIPE_FD: u32 = 3;
 const PROVIDER_EOF: u32 = READABLE | 4;
 #[cfg(os_config_events)]
 const SOURCE_CONFIG: u32 = 4;
-#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events))]
+#[cfg(os_ramfs_notify)]
+const SOURCE_RAMFS: u32 = 5;
+#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify))]
 const PROVIDER_CLOSED: u32 = 8;
 
 const OK: u32 = 0;
@@ -383,7 +385,7 @@ pub extern "C" fn os_event_timer_take_v1(owner: u64, set: u64, source: u64) -> u
 // A typed provider checks its live handle and holds its own guard through
 // publication. This side independently checks set ownership and source kind,
 // never calls back into a provider, and never exposes generic producer rights.
-#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events))]
+#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify))]
 fn provider_level(flags: u32, kind: u32) -> bool {
     #[cfg(any(os_pty_events, os_pipe_fd_events))]
     if flags == PROVIDER_EOF {
@@ -397,7 +399,7 @@ fn provider_level(flags: u32, kind: u32) -> bool {
     matches!(flags, 0 | READABLE | PROVIDER_CLOSED)
 }
 
-#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events))]
+#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify))]
 fn provider_bind(owner: u64, token: u64, flags: u32, kind: u32) -> Token {
     Token::from(guarded(owner, |state| {
         if !provider_level(flags, kind) || flags == PROVIDER_CLOSED { return Err(INVALID); }
@@ -413,7 +415,7 @@ fn provider_bind(owner: u64, token: u64, flags: u32, kind: u32) -> Token {
     }))
 }
 
-#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events))]
+#[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify))]
 fn provider_update(owner: u64, token: u64, source: u64, flags: u32, kind: u32) -> u32 {
     status(guarded(owner, |state| {
         if !provider_level(flags, kind) { return Err(INVALID); }
@@ -462,4 +464,16 @@ pub extern "C" fn os_event_config_bind_v1(owner: u64, token: u64) -> Token {
 #[no_mangle]
 pub extern "C" fn os_event_config_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
     provider_update(owner, token, source, flags, SOURCE_CONFIG)
+}
+
+#[cfg(os_ramfs_notify)]
+#[no_mangle]
+pub extern "C" fn os_event_ramfs_bind_v1(owner: u64, token: u64) -> Token {
+    provider_bind(owner, token, 0, SOURCE_RAMFS)
+}
+
+#[cfg(os_ramfs_notify)]
+#[no_mangle]
+pub extern "C" fn os_event_ramfs_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
+    provider_update(owner, token, source, flags, SOURCE_RAMFS)
 }

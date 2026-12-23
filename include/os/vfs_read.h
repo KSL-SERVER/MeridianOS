@@ -2,6 +2,7 @@
 #define OS_VFS_READ_H
 
 #include <os/module.h>
+#include <os/event_set.h>
 #include <os/ramfs_fd.h>
 
 enum {
@@ -26,6 +27,7 @@ enum os_vfs_status_v1 {
 };
 
 struct os_vfs_opened_v1 { uint64_t token; uint32_t size, reserved; };
+struct os_vfs_watch_revision_v1 { uint64_t revision; uint32_t status, pending; };
 
 enum {
     OS_VFS_STAT_UID_V1 = 1u, OS_VFS_STAT_GID_V1 = 2u, OS_VFS_STAT_MODE_V1 = 4u,
@@ -236,6 +238,29 @@ struct os_vfs_module_v1 {
     struct os_ramfs_dir_fd_read_v1 (*ramfs_dir_fd_next)(
         uint64_t owner, struct os_ramfs_dir_fd_v1 fd, uint32_t name_capacity);
     int32_t (*ramfs_dir_fd_close)(uint64_t owner, struct os_ramfs_dir_fd_v1 fd);
+
+    /* Optional V1 tail: verify size and all three callbacks. One explicit
+     * RAMFS file-path watch, started empty. No change to VFS read/write
+     * rights. Real owner of the supplied event set, serialized trusted
+     * console service for callbacks; worker may wait without a VFS lease.
+     * Takes one exact canonical absolute RAMFS file path (may be missing
+     * at bind). Reserved DATA and /dev paths are excluded. Committed
+     * create/overwrite/replace/append via write_file_path alone notify;
+     * other writers, delete, rename, directory, ext4 and DATA do not.
+     *
+     * READABLE means re-read with a new normal RAMFS snapshot, not that
+     * the file necessarily still exists. Events carry no path, contents,
+     * revision or rights. Query revision before re-reading; ack only the
+     * observed revision after processing. Older acknowledgements are
+     * STALE and cannot clear a newer commit. Poll/wait never clears level.
+     * Revision is meaningful only for the specific source/set; changes
+     * may coalesce. No FIFO entries. Close of either provider or exhausted
+     * revision space leaves SOURCE_CLOSED; an already retired event set
+     * is silently detached. Remove the source or close the set to
+     * unsubscribe; no persistent provider reference. Results OS_EVENT_*. */
+    struct os_event_token_v1 (*watch_ramfs_file)(uint64_t owner, uint64_t set, const char *path, uint32_t len);
+    struct os_vfs_watch_revision_v1 (*ramfs_file_revision)(uint64_t owner, uint64_t set, uint64_t source);
+    uint32_t (*ack_ramfs_file)(uint64_t owner, uint64_t set, uint64_t source, uint64_t seen);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.

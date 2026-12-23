@@ -7,6 +7,8 @@ mod vfs_trial;
 mod vfs_dir;
 #[cfg(os_ramfs_fds)]
 mod ramfs_fd;
+#[cfg(os_ramfs_notify)]
+mod vfs_ramfs_watch;
 use vfs_trial::{Binding, DiskRead, Trial};
 use vfs_read_abi::*;
 
@@ -84,6 +86,8 @@ struct State {
     binding: Binding,
     dirs: [vfs_dir::Slot; vfs_dir::HANDLES],
     slots: [Slot; HANDLES],
+    #[cfg(os_ramfs_notify)]
+    watch: vfs_ramfs_watch::Watch,
 }
 
 impl State {
@@ -112,15 +116,19 @@ static STATE: Cell = Cell(UnsafeCell::new(State {
     issued: 0, data_mounted: false, trial: Trial::EMPTY, binding: Binding::EMPTY,
     slots: [const { Slot::EMPTY }; HANDLES],
     dirs: [const { vfs_dir::Slot::EMPTY }; vfs_dir::HANDLES],
+    #[cfg(os_ramfs_notify)]
+    watch: vfs_ramfs_watch::Watch::EMPTY,
 }));
 static LOCK: AtomicBool = AtomicBool::new(false);
 
-fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 {
-    if LOCK.swap(true, Ordering::Acquire) { return BUSY; }
+fn try_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
+    if LOCK.swap(true, Ordering::Acquire) { return None; }
     let rc = f(unsafe { &mut *STATE.0.get() });
     LOCK.store(false, Ordering::Release);
-    rc
+    Some(rc)
 }
+
+fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 { try_state(f).unwrap_or(BUSY) }
 
 unsafe extern "C" {
     fn os_vfs_root_ready_v1() -> bool;
@@ -299,19 +307,30 @@ pub unsafe extern "C" fn os_vfs_write_file_path_v1(
     if bytes_len != 0 && bytes.is_null() { return INVALID; }
     let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
     if !canonical(path) { return INVALID; }
-    with_state(|state| {
+    let write = || with_state(|state| {
         // Even a revoked or stopped binding protects the namespace.
         // Mutations must not inspect media or resurrect the RAMFS root.
         if state.binding.active() { return READ_ONLY; }
         match legacy_route(state, path) {
-            Ok((RAMFS, target)) => unsafe {
-                os_vfs_provider_atomic_write_v1(mode, target.as_ptr(), target.len() as u32,
-                                                 bytes, bytes_len)
+            Ok((RAMFS, target)) => {
+                let rc = unsafe {
+                    os_vfs_provider_atomic_write_v1(mode, target.as_ptr(), target.len() as u32,
+                                                     bytes, bytes_len)
+                };
+                #[cfg(os_ramfs_notify)]
+                if rc == OK { state.watch.committed(target); }
+                rc
             },
             Ok(_) => READ_ONLY,
             Err(rc) => rc,
         }
-    })
+    });
+    // On the supported serialized BSP path, keep dispatch held until the
+    // filesystem commit, notification and VFS lock release have all finished.
+    #[cfg(os_ramfs_notify)]
+    { vfs_ramfs_watch::guarded(write).unwrap_or(BUSY) }
+    #[cfg(not(os_ramfs_notify))]
+    { write() }
 }
 
 #[unsafe(no_mangle)]

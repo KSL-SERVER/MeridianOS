@@ -407,6 +407,18 @@ struct snapshot_files_v1 {
 };
 #endif
 
+#if OS_RAMFS_NOTIFY
+extern void os_vfs_ramfs_watch_stop_v1(void);
+static bool ramfs_watch_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx;
+    return count == 1 && deps && deps[0];
+}
+static void ramfs_watch_fini(void *ctx) {
+    (void)ctx;
+    os_vfs_ramfs_watch_stop_v1();
+}
+#endif
+
 #if OS_SHELL_RAMFS
 static const struct snapshot_files_v1 ram = {
     { ABI(snapshot_files_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
@@ -687,6 +699,13 @@ _Static_assert(sizeof(struct os_ramfs_dir_fd_v1) == 8 && sizeof(struct os_ramfs_
                sizeof(struct os_ramfs_dir_fd_read_v1) == 48, "RAMFS directory FD ABI");
 #endif
 
+#if OS_RAMFS_NOTIFY
+extern struct os_event_token_v1 os_vfs_watch_ramfs_file_v1(uint64_t, uint64_t, const char *, uint32_t);
+extern struct os_vfs_watch_revision_v1 os_vfs_ramfs_file_revision_v1(uint64_t, uint64_t, uint64_t);
+extern uint32_t os_vfs_ack_ramfs_file_v1(uint64_t, uint64_t, uint64_t, uint64_t);
+_Static_assert(sizeof(struct os_vfs_watch_revision_v1) == 16, "VFS watch revision ABI");
+#endif
+
 static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
 #if OS_EXT4_PROBE
@@ -712,7 +731,12 @@ static const struct os_vfs_module_v1 vfs = {
     NULL, NULL, NULL,
 #endif
 #if OS_RAMFS_DIR_FDS
-    os_ramfs_dir_fd_open_v1, os_ramfs_dir_fd_next_v1, os_ramfs_dir_fd_close_v1
+    os_ramfs_dir_fd_open_v1, os_ramfs_dir_fd_next_v1, os_ramfs_dir_fd_close_v1,
+#else
+    NULL, NULL, NULL,
+#endif
+#if OS_RAMFS_NOTIFY
+    os_vfs_watch_ramfs_file_v1, os_vfs_ramfs_file_revision_v1, os_vfs_ack_ramfs_file_v1
 #else
     NULL, NULL, NULL
 #endif
@@ -725,6 +749,9 @@ static bool vfs_init(void *ctx, const struct os_module_iface_v1 *const *deps, si
 
 static void vfs_fini(void *ctx) {
     (void)ctx;
+#if OS_RAMFS_NOTIFY
+    os_vfs_ramfs_watch_stop_v1();
+#endif
     os_vfs_reset_v1();
 }
 
@@ -968,7 +995,11 @@ static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_LOCALE, 0, tty_dep, COUNT(tty_dep), locale, locale_init, locale_fini, 0),
 #endif
 #if OS_SHELL_RAMFS
+#if OS_RAMFS_NOTIFY
+    DESC(OS_MOD_RAMFS, 0, tty_dep, COUNT(tty_dep), ram.base, ramfs_watch_init, ramfs_watch_fini, 0),
+#else
     DESC(OS_MOD_RAMFS, 0, tty_dep, COUNT(tty_dep), ram.base, 0, 0, 0),
+#endif
 #endif
 #if OS_SHELL_FAT32
     DESC(OS_MOD_FAT32, 0, block_deps, COUNT(block_deps), fat.base, fat_init, fat_fini, 0),

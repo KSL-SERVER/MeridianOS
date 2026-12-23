@@ -319,6 +319,15 @@ else ifneq ($(RAMFS_FDS),0)
 $(error RAMFS_FDS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_FDS=$(RAMFS_FDS)
+RAMFS_NOTIFY ?= $(if $(filter 11,$(RAMFS_FDS)$(EVENT_SETS)),1,0)
+ifeq ($(RAMFS_NOTIFY),1)
+ifneq ($(RAMFS_FDS)$(EVENT_SETS),11)
+$(error RAMFS_NOTIFY=1 requires RAMFS_FDS=1 and EVENT_SETS=1)
+endif
+else ifneq ($(RAMFS_NOTIFY),0)
+$(error RAMFS_NOTIFY must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_NOTIFY=$(RAMFS_NOTIFY)
 # Internal, explicit RAMFS-only import; no default path or boot action.
 CONFIG_IMPORT ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(RAMFS_FDS)),1,0)
 ifeq ($(CONFIG_IMPORT),1)
@@ -531,7 +540,10 @@ endif
 ifeq ($(RAMFS_DIR_FDS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_dir_fds
 endif
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
+ifeq ($(RAMFS_NOTIFY),1)
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_notify
+endif
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
 $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs
 
 $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/early_plan.rs
