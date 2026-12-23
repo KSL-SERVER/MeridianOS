@@ -31,6 +31,7 @@ impl Slot {
 
 struct State {
     issued: u64,
+    data_mounted: bool,
     slots: [Slot; HANDLES],
 }
 
@@ -47,7 +48,9 @@ struct Cell(UnsafeCell<State>);
 // LOCK owns the only access to this global. APIs still share the same
 // serialized context as the module registry and filesystem backends.
 unsafe impl Sync for Cell {}
-static STATE: Cell = Cell(UnsafeCell::new(State { issued: 0, slots: [const { Slot::EMPTY }; HANDLES] }));
+static STATE: Cell = Cell(UnsafeCell::new(State {
+    issued: 0, data_mounted: false, slots: [const { Slot::EMPTY }; HANDLES],
+}));
 static LOCK: AtomicBool = AtomicBool::new(false);
 
 fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 {
@@ -58,6 +61,7 @@ fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 {
 }
 
 unsafe extern "C" {
+    fn os_vfs_root_ready_v1() -> bool;
     fn os_vfs_provider_snapshot_v1(backend: u32, path: *const u8, len: u32, file: *mut Snapshot) -> i32;
 }
 
@@ -66,6 +70,7 @@ pub extern "C" fn os_vfs_reset_v1() {
     // Registry callbacks are serialized with all VFS callers. Keep the
     // issuance counter across stops; fail closed rather than wrap.
     let _ = with_state(|state| {
+        state.data_mounted = false;
         for slot in &mut state.slots { *slot = Slot::EMPTY; }
         OK
     });
@@ -75,22 +80,88 @@ pub extern "C" fn os_vfs_reset_v1() {
 pub unsafe extern "C" fn os_vfs_open_v1(
     owner: u64, backend: u32, flags: u32, path: *const u8, len: u32, out: *mut Opened,
 ) -> i32 {
-    if owner == 0 || !matches!(backend, 1 | 2) || !valid_out(out) { return INVALID; }
+    if owner == 0 || !matches!(backend, RAMFS | DATA) || !valid_out(out) { return INVALID; }
     if matches!(flags, 2 | 3) { return READ_ONLY; }
-    if flags != 1 || unsafe { absolute_path(path, len) }.is_none() { return INVALID; }
+    if flags != 1 { return INVALID; }
+    let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
+    with_state(|state| snapshot_open(state, owner, backend, path, out))
+}
+
+fn snapshot_open(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut Opened) -> i32 {
+    let Some(slot) = state.slots.iter_mut().find(|s| s.token == 0) else { return FULL; };
+    let Some(token) = state.issued.checked_add(1) else { return FULL; };
+    let rc = unsafe { os_vfs_provider_snapshot_v1(backend, path.as_ptr(), path.len() as u32, &mut slot.file) };
+    if rc != OK || slot.file.len as usize > BYTES_MAX {
+        slot.file = Snapshot::EMPTY;
+        return if rc == OK { IO } else { rc };
+    }
+    slot.owner = owner;
+    slot.token = token;
+    state.issued = token;
+    unsafe { out.write(Opened { token, size: slot.file.len, reserved: 0 }); }
+    OK
+}
+
+const RAMFS: u32 = 1;
+const DATA: u32 = 2;
+const ANCHOR: &[u8] = b"/mnt";
+const DATA_PATH: &[u8] = b"/mnt/data";
+
+fn canonical(path: &[u8]) -> bool {
+    if path == b"/" { return true; }
+    path.strip_prefix(b"/").is_some_and(|p|
+        p.split(|&b| b == b'/').all(|c|
+            !c.is_empty() && c != b"." && c != b".." && c.iter().all(|&b| b != b'\\')))
+}
+
+// The snapshot provider resolves "/" as a directory only when it is
+// accessible. No file bytes or media writes are needed for this probe.
+fn probe_data() -> i32 {
+    let mut unused = Snapshot::EMPTY;
+    match unsafe { os_vfs_provider_snapshot_v1(DATA, b"/".as_ptr(), 1, &mut unused) } {
+        IS_DIR => OK,
+        OK => IO, // The provider cannot legitimately return a file for its root.
+        rc => rc,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn os_vfs_mount_data_v1(enable: u32) -> i32 {
+    if enable > 1 { return INVALID; }
     with_state(|state| {
-        let Some(slot) = state.slots.iter_mut().find(|s| s.token == 0) else { return FULL; };
-        let Some(token) = state.issued.checked_add(1) else { return FULL; };
-        let rc = unsafe { os_vfs_provider_snapshot_v1(backend, path, len, &mut slot.file) };
-        if rc != OK || slot.file.len as usize > BYTES_MAX {
-            slot.file = Snapshot::EMPTY;
-            return if rc == OK { IO } else { rc };
+        if enable == 0 {
+            state.data_mounted = false;
+            return OK;
         }
-        slot.owner = owner;
-        slot.token = token;
-        state.issued = token;
-        unsafe { out.write(Opened { token, size: slot.file.len, reserved: 0 }); }
-        OK
+        let status = if unsafe { os_vfs_root_ready_v1() } { probe_data() } else { UNAVAILABLE };
+        state.data_mounted = status == OK;
+        status
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_open_path_v1(
+    owner: u64, flags: u32, path: *const u8, len: u32, out: *mut Opened,
+) -> i32 {
+    if owner == 0 || !valid_out(out) { return INVALID; }
+    if matches!(flags, 2 | 3) { return READ_ONLY; }
+    if flags != 1 { return INVALID; }
+    let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
+    if !canonical(path) { return INVALID; }
+    with_state(|state| {
+        if !unsafe { os_vfs_root_ready_v1() } { return UNAVAILABLE; }
+        if path == ANCHOR { return IS_DIR; }
+        if let Some(suffix) = path.strip_prefix(DATA_PATH) {
+            if suffix.is_empty() || suffix.first() == Some(&b'/') {
+                if !state.data_mounted { return UNAVAILABLE; }
+                return if suffix.is_empty() {
+                    match probe_data() { OK => IS_DIR, rc => rc }
+                } else {
+                    snapshot_open(state, owner, DATA, suffix, out)
+                };
+            }
+        }
+        snapshot_open(state, owner, RAMFS, path, out)
     })
 }
 

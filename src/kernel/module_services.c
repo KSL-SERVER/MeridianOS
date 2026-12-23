@@ -275,12 +275,20 @@ extern int32_t os_vfs_open_v1(uint64_t, uint32_t, uint32_t, const char *,
 extern int32_t os_vfs_read_v1(uint64_t, uint64_t, uint64_t, void *, uint32_t, uint32_t *);
 extern int32_t os_vfs_close_v1(uint64_t, uint64_t);
 extern void os_vfs_reset_v1(void);
+extern int32_t os_vfs_open_path_v1(uint64_t, uint32_t, const char *, uint32_t,
+                                   struct os_vfs_opened_v1 *);
+extern int32_t os_vfs_mount_data_v1(uint32_t);
+
+bool os_vfs_root_ready_v1(void) {
+    return os_module_active_v1(OS_MOD_RAMFS);
+}
 
 _Static_assert(sizeof(struct os_vfs_opened_v1) == 16, "VFS open ABI");
 _Static_assert(sizeof(struct os_file_snapshot_v1) == 1028, "VFS snapshot ABI");
 
 static const struct os_vfs_module_v1 vfs = {
-    ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1
+    ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
+    os_vfs_open_path_v1, os_vfs_mount_data_v1
 };
 
 static bool vfs_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {

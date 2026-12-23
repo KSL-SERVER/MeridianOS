@@ -46,6 +46,26 @@ struct os_vfs_module_v1 {
     int32_t (*read)(uint64_t owner, uint64_t token, uint64_t offset,
                     void *dst, uint32_t len, uint32_t *read);
     int32_t (*close)(uint64_t owner, uint64_t token);
+
+    /* Optional namespace tail: check abi.size (or acquire sizeof this table).
+     * Root is RAMFS; /mnt and /mnt/data are routing anchors, not allocated
+     * directories. /mnt/data is unavailable until explicitly enabled on an
+     * already-online DATA provider. It never falls back. Other names, e.g.
+     * /mnt/data2, are still RAMFS. Case-sensitive route matching.
+     *
+     * Namespace paths require a canonical absolute spelling: no empty, "."
+     * or ".." components, trailing slash except "/", or backslashes; no
+     * symlinks. Lower layers enforce the existing backend name rules.
+     *
+     * mount_data(1) checks readiness only; it does not start the backend,
+     * attach a disk, write, or create a directory. Failed enable leaves the
+     * route disabled. mount_data(0) disables the route. VFS stop resets it.
+     * Routing changes do not invalidate existing immutable snapshots.
+     * The route never pins the backend; once enabled it targets only that
+     * service and returns errors if it becomes unavailable. */
+    int32_t (*open_path)(uint64_t owner, uint32_t flags, const char *path,
+                         uint32_t len, struct os_vfs_opened_v1 *out);
+    int32_t (*mount_data)(uint32_t enable);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
