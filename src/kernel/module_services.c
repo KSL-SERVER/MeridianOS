@@ -357,7 +357,8 @@ static const struct os_module_dep_v1 block_deps[] = {
 
 #if OS_SHELL_TOOLS
 static const struct os_tools_module_v1 tools = {
-    ABI(os_tools_module_v1), os_shell_tools_record_v1, os_shell_tools_command_v1
+    ABI(os_tools_module_v1), os_shell_tools_record_v1, os_shell_tools_command_v1,
+    os_shell_tools_echo_expand_v1
 };
 #endif
 

@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include "shell_help.h"
 #include "shell_output.h"
+#include "shell_text.h"
 
 static bool equal(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
@@ -98,35 +99,18 @@ static const char *echo_argument(const char *line) {
     return line + 4 + (line[4] == ' ');
 }
 
-/* Unlike other maintenance commands, echo may carry UTF-8 data. Reject
- * invalid scalars and ASCII/C1 controls without changing TTY input rules. */
-static bool echo_text_valid(const char *text) {
-    const unsigned char *p = (const unsigned char *)text;
-    while (*p) {
-        const unsigned lead = *p++;
-        if (lead >= ' ' && lead <= '~') continue;
-        unsigned count, lo = 0x80, hi = 0xbf;
-        if (lead >= 0xc2 && lead <= 0xdf) {
-            count = 1;
-            if (lead == 0xc2) lo = 0xa0; /* reject C1 controls */
-        } else if (lead >= 0xe0 && lead <= 0xef) {
-            count = 2;
-            if (lead == 0xe0) lo = 0xa0; /* no overlong encoding */
-            if (lead == 0xed) hi = 0x9f; /* no surrogate code points */
-        } else if (lead >= 0xf0 && lead <= 0xf4) {
-            count = 3;
-            if (lead == 0xf0) lo = 0x90;
-            if (lead == 0xf4) hi = 0x8f; /* at most U+10FFFF */
-        } else return false;
-        while (count--) {
-            if (*p < lo || *p > hi) return false;
-            ++p;
-            lo = 0x80;
-            hi = 0xbf;
-        }
+#if OS_SHELL_TOOLS
+/* The only other UTF-8 input path is an explicit env NAME=value tail.
+ * The provider still verifies the exact assignment and its length. */
+static const char *env_value_tail(const char *line) {
+    const char *arg = argument(line, "env");
+    if (!arg) return 0;
+    while ((unsigned char)*arg >= ' ' && (unsigned char)*arg <= '~') {
+        if (*arg++ == '=') return arg;
     }
-    return true;
+    return 0;
 }
+#endif
 
 static void echo_command(struct os_shell *s, const char *line, const char *text, struct os_termios attrs) {
     const bool on = equal(line, "echo on");
@@ -139,8 +123,29 @@ static void echo_command(struct os_shell *s, const char *line, const char *text,
             msg(s, "TTY busy: settings unchanged.\n");
         return;
     }
-    if (text[0] == '-' && text[1] == '-' && (!text[2] || text[2] == ' '))
+    if (text[0] == '-' && text[1] == '-' && (!text[2] || text[2] == ' ')) {
         text += 2 + (text[2] == ' ');
+    } else if (text[0] == '-' && text[1] == 'v' && (!text[2] || text[2] == ' ')) {
+#if OS_SHELL_TOOLS
+        text += 2 + (text[2] == ' ');
+#ifdef OS_SHELL_HOST_TEST
+        os_shell_tools_echo_expand_v1(s, text);
+        return;
+#else
+        struct os_module_ref_v1 ref;
+        if (os_module_acquire_v1(OS_MOD_TOOLS, OS_MODULE_ABI_V1,
+                                 sizeof(struct os_tools_module_v1), &ref) == OS_MODULE_OK) {
+            const struct os_tools_module_v1 *tools = (const struct os_tools_module_v1 *)ref.iface;
+            const bool available = tools->echo_expand != 0;
+            if (available) tools->echo_expand(s, text);
+            (void)os_module_release_v1(ref.token);
+            if (available) return;
+        }
+#endif
+#endif
+        msg(s, "Echo expansion unavailable.\n");
+        return;
+    }
     put(s, text);
     put(s, "\n");
 }
@@ -910,7 +915,7 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 #else
         struct os_module_ref_v1 ref;
         if (os_module_acquire_v1(OS_MOD_TOOLS, OS_MODULE_ABI_V1,
-                                 sizeof(struct os_tools_module_v1), &ref) == OS_MODULE_OK) {
+                                 offsetof(struct os_tools_module_v1, echo_expand), &ref) == OS_MODULE_OK) {
             ((const struct os_tools_module_v1 *)ref.iface)->record(s, line);
             (void)os_module_release_v1(ref.token);
         }
@@ -952,7 +957,7 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 #else
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_TOOLS, OS_MODULE_ABI_V1,
-                             sizeof(struct os_tools_module_v1), &ref) == OS_MODULE_OK) {
+                             offsetof(struct os_tools_module_v1, echo_expand), &ref) == OS_MODULE_OK) {
         const bool handled = ((const struct os_tools_module_v1 *)ref.iface)->command(s, line);
         (void)os_module_release_v1(ref.token);
         if (handled) return;
@@ -1039,6 +1044,7 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
 #endif
 #if OS_SHELL_TOOLS
     s->history_head = s->history_count = s->history_depth = 0;
+    for (unsigned i = 0; i < OS_SHELL_ENV_SLOTS; ++i) s->env[i] = (struct os_shell_variable){0};
 #endif
     s->install_mode = 0;
 #if OS_SHELL_INSTALLER
@@ -1139,7 +1145,10 @@ static bool consume_event(struct os_shell *s) {
                     const char *start = input;
                     while (*start == ' ') ++start;
                     const char *text = echo_argument(start);
-                    valid = !s->install_mode && text && echo_text_valid(text);
+#if OS_SHELL_TOOLS
+                    if (!text) text = env_value_tail(start);
+#endif
+                    valid = !s->install_mode && text && shell_text_valid(text);
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
                     if (os_shell_files_editing_v1(s->index)) valid = false;
 #endif

@@ -29,6 +29,8 @@ struct os_tools_module_v1 {
     struct os_module_iface_v1 abi;
     void (*record)(struct os_shell *, const char *);
     bool (*command)(struct os_shell *, const char *);
+    /* Optional v1 tail: text output only; never dispatch the expanded result. */
+    void (*echo_expand)(struct os_shell *, const char *);
 };
 
 struct os_locale_module_v1 {

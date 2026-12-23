@@ -58,6 +58,16 @@ static const struct message {
     {"System clock unavailable.\n", "系统时钟不可用。\n", "系統時鐘無法使用。\n"},
     {"RTC clock unavailable.\n", "实时时钟不可用。\n", "即時時鐘無法使用。\n"},
     {"Unknown command. Type help.\n", "未知命令。请输入 help。\n", "未知指令。請輸入 help。\n"},
+    {"Echo expansion unavailable.\n", "不能展开设置项。\n", "不能展開變量。\n"},
+#if OS_SHELL_TOOLS
+    {"Invalid variable name or arguments.\n", "名称或参数无效。\n", "變量名或參數無效。\n"},
+    {"Variable not set.\n", "未设置此项。\n", "未設定變量。\n"},
+    {"Built-in variable is read-only.\n", "内置项只读。\n", "內建變量唯讀。\n"},
+    {"Invalid variable value or more than 64 bytes.\n", "内容无效或超过 64 字节。\n", "變量內容無效或超過 64 位元組。\n"},
+    {"Terminal variable table is full.\n", "当前终端的设置项已满。\n", "目前終端變量已滿。\n"},
+    {"Invalid variable reference.\n", "展开格式无效。\n", "變量格式無效。\n"},
+    {"Expanded text exceeds 256 bytes.\n", "展开的文本超过 256 字节。\n", "展開的文字超過 256 位元組。\n"},
+#endif
     {"No wildcard match; keeping literal: ",
      "通配符没有匹配项，保留原路径: ", "萬用字元沒有符合項目，保留原路徑: "},
     {"Wildcard result is too large. Nothing was run.\n",

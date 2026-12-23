@@ -54,9 +54,14 @@ static const struct help_topic topics[] = {
         "显示固定的 Shell 身份，不代表登录账号。", "顯示固定的 Shell 身分，不代表登入帳號。")},
     {"hostname", H_SYSTEM, NO_ARGS,
      TR("Show the built-in host name.", "显示内置主机名。", "顯示內建主機名稱。")},
-    {"env", H_SYSTEM, NO_ARGS,
-     TR("Show the host, user, language and terminal.",
-        "显示主机、用户、语言和终端。", "顯示主機、使用者、語言與終端。")},
+    {"env", H_SYSTEM, TR("[NAME[=value] | -u NAME]", "[NAME[=内容] | -u NAME]", "[NAME[=內容] | -u NAME]"),
+     TR("Show or change this terminal's variables.", "显示或设置当前终端的设置项。", "顯示或設定目前終端變量。"),
+     TR("List variables, show NAME, set NAME=value or remove with -u NAME.\n"
+        "HOSTNAME, USER, LANG and TTY are read-only. Up to 8 variables; names 16 bytes, values 64 bytes.",
+        "列出设置项，查看 NAME，用 NAME=内容 设置，或用 -u NAME 删除。\n"
+        "HOSTNAME、USER、LANG、TTY 只读。最多 8 项，名称 16 字节，内容 64 字节。",
+        "列出變量，查看 NAME，用 NAME=內容 設定，或用 -u NAME 刪除。\n"
+        "HOSTNAME、USER、LANG、TTY 唯讀。最多 8 個變量，名稱 16 位元組，內容 64 位元組。")},
     {"history", H_SYSTEM, NO_ARGS,
      TR("List up to 12 recent commands on this terminal.",
         "列出当前终端最近的 12 条命令。", "列出目前終端最近的 12 筆指令。")},
@@ -226,6 +231,17 @@ static const struct help_topic topics[] = {
     {"tty", H_TERMINAL, NO_ARGS,
      TR("Show terminal number, input mode, echo and interrupt settings.",
         "显示终端编号、输入模式、回显和中断设置。", "顯示終端編號、輸入模式、回顯與中斷設定。")},
+#if OS_SHELL_TOOLS
+    {"echo", H_TERMINAL, TR("[--|-v] [text]", "[--|-v] [文本]", "[--|-v] [文字]"),
+     TR("Print text or set input echo.",
+        "输出文本或设置输入回显。", "輸出文字或設定輸入回顯。"),
+     TR("echo on/off toggles input echo; echo -- always prints literally. Plain echo also prints literally.\n"
+        "echo -v expands $NAME or ${NAME} into output only; $$ prints $. No quote or command parsing.",
+        "echo on/off 切换输入回显；echo -- 按原文输出。\n"
+        "echo -v 展开 $NAME 或 ${NAME} 后只输出；$$ 输出 $。保留符号，不执行命令。",
+        "echo on/off 切換輸入回顯；echo -- 按原文輸出。\n"
+        "echo -v 展開 $NAME 或 ${NAME} 後只輸出；$$ 輸出 $。保留符號，不執行指令。")},
+#else
     {"echo", H_TERMINAL, TR("[--] [text]", "[--] [文本]", "[--] [文字]"),
      TR("Print text or set input echo.",
         "输出文本或设置输入回显。", "輸出文字或設定輸入回顯。"),
@@ -235,6 +251,7 @@ static const struct help_topic topics[] = {
         "空格和符号按原文输出。",
         "輸出文字並換行。echo on/off 切換輸入回顯；echo -- on 輸出 on。\n"
         "空格與符號按原文輸出。")},
+#endif
     {"raw", H_TERMINAL, NO_ARGS,
      TR("Read a raw byte, print its hex value and restore input mode.",
         "读取一个原始字节，显示十六进制值后恢复输入模式。",

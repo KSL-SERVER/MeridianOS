@@ -17,6 +17,7 @@
 #include <os/shell_tools.h>
 #include <os/virtio_blk.h>
 #include "shell_output.h"
+#include "shell_text.h"
 
 static bool equal(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
@@ -161,7 +162,172 @@ static void print_thread(const struct os_thread_info *t, void *context) {
     put(s, " runs="); decimal(s, t->dispatches); put(s, "\n");
 }
 
+static bool env_first(char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_';
+}
+
+static bool env_char(char ch) { return env_first(ch) || (ch >= '0' && ch <= '9'); }
+
+static bool env_name(const char *name, size_t n) {
+    if (!n || n > OS_SHELL_ENV_NAME || !env_first(*name)) return false;
+    for (size_t i = 1; i < n; ++i) if (!env_char(name[i])) return false;
+    return true;
+}
+
+static bool env_equal(const char *span, size_t n, const char *key) {
+    while (n && *key && *span == *key) { ++span; ++key; --n; }
+    return n == 0 && *key == 0;
+}
+
+/* An exact command word, not a prefix and not a standalone assignment. */
+static const char *env_args(const char *line) {
+    if (line[0] != 'e' || line[1] != 'n' || line[2] != 'v' ||
+        (line[3] && line[3] != ' ')) return 0;
+    line += 3;
+    while (*line == ' ') ++line;
+    return line;
+}
+
+enum env_builtin { HOST_VAR, USER_VAR, LANG_VAR, TTY_VAR, BUILTIN_COUNT };
+static const char *const builtin_names[BUILTIN_COUNT] = {"HOSTNAME", "USER", "LANG", "TTY"};
+
+static const char *env_builtin_value(const struct os_shell *s, enum env_builtin id) {
+    switch (id) {
+    case HOST_VAR: return "meridian";
+    case USER_VAR: return "kernel-shell";
+    case LANG_VAR: return os_shell_language_v1();
+    case TTY_VAR: return s->index == 0 ? "TTY1" : s->index == 1 ? "TTY2" : "?";
+    default: return "";
+    }
+}
+
+static enum env_builtin env_builtin_find(const char *key, size_t n) {
+    for (unsigned i = 0; i < BUILTIN_COUNT; ++i)
+        if (env_equal(key, n, builtin_names[i])) return (enum env_builtin)i;
+    return BUILTIN_COUNT;
+}
+
+static const char *env_lookup(const struct os_shell *s, const char *key, size_t n) {
+    const enum env_builtin builtin = env_builtin_find(key, n);
+    if (builtin != BUILTIN_COUNT) return env_builtin_value(s, builtin);
+    for (unsigned i = 0; i < OS_SHELL_ENV_SLOTS; ++i)
+        if (env_equal(key, n, s->env[i].name)) return s->env[i].value;
+    return 0;
+}
+
+static void env_row(struct os_shell *s, const char *name, size_t n, const char *value) {
+    (void)os_chardev_write(&s->device, name, n);
+    put(s, "="); put(s, value); put(s, "\n");
+}
+
+static size_t env_length(const char *str) {
+    size_t len = 0;
+    while (str[len]) ++len;
+    return len;
+}
+
+static void env_command(struct os_shell *s, const char *arg) {
+    if (!*arg) {
+        for (unsigned i = 0; i < BUILTIN_COUNT; ++i)
+            env_row(s, builtin_names[i], env_length(builtin_names[i]), env_builtin_value(s, (enum env_builtin)i));
+        for (unsigned i = 0; i < OS_SHELL_ENV_SLOTS; ++i)
+            if (s->env[i].name[0]) env_row(s, s->env[i].name, env_length(s->env[i].name), s->env[i].value);
+        return;
+    }
+
+    const bool unset = arg[0] == '-' && arg[1] == 'u' && arg[2] == ' ';
+    if (unset) {
+        arg += 3;
+        while (*arg == ' ') ++arg;
+    }
+    const char *tail = arg;
+    while (*tail && *tail != '=') ++tail;
+    const size_t n = (size_t)(tail - arg);
+    if (!env_name(arg, n) || (unset && *tail)) {
+        msg(s, "Invalid variable name or arguments.\n");
+        return;
+    }
+    const bool assign = *tail == '=';
+    if (!assign && !unset) {
+        const char *value = env_lookup(s, arg, n);
+        if (value) env_row(s, arg, n, value);
+        else msg(s, "Variable not set.\n");
+        return;
+    }
+    if (env_builtin_find(arg, n) != BUILTIN_COUNT) {
+        msg(s, "Built-in variable is read-only.\n");
+        return;
+    }
+
+    /* Nothing changes until both the value and the target slot are known. */
+    size_t value_len = 0;
+    if (assign) {
+        ++tail;
+        value_len = env_length(tail);
+        if (value_len > OS_SHELL_ENV_VALUE || !shell_text_valid(tail)) {
+            msg(s, "Invalid variable value or more than 64 bytes.\n");
+            return;
+        }
+    }
+    struct os_shell_variable *slot = 0, *free = 0;
+    for (unsigned i = 0; i < OS_SHELL_ENV_SLOTS; ++i) {
+        if (env_equal(arg, n, s->env[i].name)) { slot = &s->env[i]; break; }
+        if (!free && !s->env[i].name[0]) free = &s->env[i];
+    }
+    if (unset) {
+        if (slot) *slot = (struct os_shell_variable){0};
+        else msg(s, "Variable not set.\n");
+        return;
+    }
+    if (!slot) slot = free;
+    if (!slot) { msg(s, "Terminal variable table is full.\n"); return; }
+    struct os_shell_variable change = {0};
+    for (size_t i = 0; i < n; ++i) change.name[i] = arg[i];
+    for (size_t i = 0; i < value_len; ++i) change.value[i] = tail[i];
+    *slot = change;
+}
+
+void os_shell_tools_echo_expand_v1(struct os_shell *s, const char *text) {
+    /* Stage before writing. Even a late syntax/length error cannot emit a
+     * prefix, and the rendered bytes never enter command dispatch. */
+    char rendered[256];
+    size_t used = 0;
+    while (*text) {
+        if (*text == '$' && (text[1] == '{' || env_first(text[1]))) {
+            const bool braces = text[1] == '{';
+            const char *key = text + (braces ? 2 : 1);
+            text = key;
+            while (env_char(*text)) ++text;
+            const size_t n = (size_t)(text - key);
+            if (!env_name(key, n) || (braces && *text != '}')) {
+                msg(s, "Invalid variable reference.\n");
+                return;
+            }
+            if (braces) ++text;
+            const char *value = env_lookup(s, key, n);
+            if (!value) continue;
+            while (*value) {
+                if (used == sizeof rendered) goto too_long;
+                rendered[used++] = *value++;
+            }
+        } else {
+            if (text[0] == '$' && text[1] == '$') ++text;
+            if (used == sizeof rendered) goto too_long;
+            rendered[used++] = *text++;
+        }
+    }
+    (void)os_chardev_write(&s->device, rendered, used);
+    put(s, "\n");
+    return;
+too_long:
+    msg(s, "Expanded text exceeds 256 bytes.\n");
+}
+
 void os_shell_tools_record_v1(struct os_shell *s, const char *line) {
+    /* An unset value should not survive on the history ring. Redact even
+     * rejected assignments; these are session data, not secret storage. */
+    const char *arg = env_args(line);
+    if (arg) for (; *arg; ++arg) if (*arg == '=') return;
     unsigned i = s->history_head;
     size_t n = 0;
     do { s->history[i][n] = line[n]; } while (line[n++] && n < OS_TTY_LINE_MAX);
@@ -319,7 +485,10 @@ static bool diagnostic_only(const struct os_install_disk_v1 *disks, uint32_t cou
 #endif
 
 bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
-    if (equal(line, "version")) {
+    const char *env = env_args(line);
+    if (env) {
+        env_command(s, env);
+    } else if (equal(line, "version")) {
         put(s, "Meridian OS " OS_BUILD_VERSION " (TTY ABI v1)\n");
     } else if (equal(line, "clear")) {
         if (!os_tty_clear(&s->device)) put(s, "\033[2J\033[H");
@@ -337,9 +506,6 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, "kernel-shell\n");
     } else if (equal(line, "hostname")) {
         put(s, "meridian\n");
-    } else if (equal(line, "env")) {
-        put(s, "HOSTNAME=meridian\nUSER=kernel-shell\nLANG=");
-        put(s, os_shell_language_v1()); put(s, "\nTTY="); tty_name(s); put(s, "\n");
     } else if (equal(line, "history")) {
         show_history(s);
     } else if (equal(line, "free")) {

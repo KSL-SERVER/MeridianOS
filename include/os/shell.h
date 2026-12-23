@@ -17,6 +17,15 @@
  * while it is in the background. Neither the input source nor the display
  * needs to be known by the command loop. */
 #define OS_SHELL_HISTORY 12u
+#if OS_SHELL_TOOLS
+#define OS_SHELL_ENV_SLOTS 8u
+#define OS_SHELL_ENV_NAME 16u
+#define OS_SHELL_ENV_VALUE 64u
+struct os_shell_variable {
+    char name[OS_SHELL_ENV_NAME + 1];
+    char value[OS_SHELL_ENV_VALUE + 1];
+};
+#endif
 struct os_shell {
     struct os_chardev device;
     unsigned index;
@@ -32,6 +41,7 @@ struct os_shell {
     unsigned history_head, history_count, history_depth;
     struct os_tty_line_v1 draft;
     char history[OS_SHELL_HISTORY][OS_TTY_LINE_MAX];
+    struct os_shell_variable env[OS_SHELL_ENV_SLOTS];
 #endif
     unsigned install_mode; /* 0 idle; otherwise a confirmation step. */
 #if OS_SHELL_INSTALLER
