@@ -5,6 +5,7 @@
 // links: every non-root node has exactly one parent.
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
+mod edit_text;
 mod remove_args;
 #[allow(dead_code)]
 mod vfs_read_abi;
@@ -77,7 +78,7 @@ struct Fs {
 #[derive(Clone, Copy)]
 enum Message {
     Syntax, Missing, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
-    Full, TooLong, TooLarge, Cycle, Editor, Saved, Cancelled, Empty, Capacity,
+    Full, TooLong, Cycle, Saved, Cancelled, Empty, Capacity,
 }
 
 use Message::*;
@@ -96,11 +97,7 @@ impl Message {
             NotEmpty => ("Directory not empty.\n", "目录非空。\n", "目錄非空。\n"),
             Full => ("RAMFS full.\n", "内存盘已满。\n", "記憶體磁碟已滿。\n"),
             TooLong => ("Name exceeds 31 bytes.\n", "名称超过 31 字节。\n", "名稱超過 31 位元組。\n"),
-            TooLarge => ("File exceeds 1024 bytes. Line rejected.\n", "文件超过 1024 字节，本行未写入。\n", "檔案超過 1024 位元組，本行未寫入。\n"),
             Cycle => ("Cannot move a directory into itself.\n", "不能移到自身目录内。\n", "不能移到自身目錄內。\n"),
-            Editor => ("Append lines | :p print  :d drop last  :clear erase  :wq save  :q cancel\n",
-                       "追加行 | :p 查看  :d 删除末行  :clear 清空  :wq 保存  :q 取消\n",
-                       "追加行 | :p 查看  :d 刪除末行  :clear 清空  :wq 儲存  :q 取消\n"),
             Saved => ("Saved in RAM.\n", "已保存到内存。\n", "已儲存到記憶體。\n"),
             Cancelled => ("Edit cancelled.\n", "已取消编辑。\n", "已取消編輯。\n"),
             Empty => ("(empty)\n", "（空）\n", "（空）\n"),
@@ -347,18 +344,7 @@ impl Fs {
                 out.message(Saved);
             }
             b":p" => out.write(body.bytes()),
-            b":clear" => body.used = 0,
-            b":d" => {
-                body.used = body.bytes().iter().rev().skip(1)
-                    .position(|&b| b == b'\n').map_or(0, |n| body.used - n - 1);
-            }
-            _ => {
-                // Prefix a command with an extra ':' to store it literally.
-                let text = match line { [b':', rest @ ..] if rest.first() == Some(&b':') => rest, _ => line };
-                if body.used + text.len() + 1 > BLOCK { return Err(TooLarge); }
-                body.append(text);
-                body.append(b"\n");
-            }
+            _ => edit_text::command(&mut body.data, &mut body.used, line, out.lang, |bytes| out.write(bytes)),
         }
         Ok(())
     }
@@ -432,7 +418,7 @@ impl Fs {
                         draft.rename(parent, name);
                     }
                     out.write(draft.body.bytes());
-                    out.message(Editor);
+                    out.write(edit_text::help(out.lang));
                 } else {
                     let index = match id { Some(i) => i, None => self.free()? };
                     let entry = self.get_mut(index)?;

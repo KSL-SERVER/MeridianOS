@@ -341,7 +341,7 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
 
-$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/edit_text.rs src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
 $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs
 
@@ -363,7 +363,7 @@ $(HOST_TTY): $(RUST_TTY) include/os/tty_input.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
-$(HOST_RAMFS): $(RUST_RAMFS) src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs include/os/ramfs.h rust-toolchain.toml Makefile
+$(HOST_RAMFS): $(RUST_RAMFS) src/kernel/edit_text.rs src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs include/os/ramfs.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 

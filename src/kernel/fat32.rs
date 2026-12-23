@@ -5,6 +5,7 @@
 // one installer- or disk-manager-created DATA partition, with verified bounds.
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
+mod edit_text;
 mod remove_args;
 #[allow(dead_code)]
 mod vfs_read_abi;
@@ -576,15 +577,7 @@ impl State {
                 return Ok(());
             }
             b":p" => out.text(draft.text.bytes()),
-            b":clear" => draft.text.len=0,
-            b":d" => {
-                draft.text.len=draft.text.bytes().iter().rev().skip(1)
-                    .position(|&b|b==b'\n').map_or(0,|n|draft.text.len-n-1);
-            }
-            _ => {
-                let text=match line {[b':',rest @ ..] if rest.first()==Some(&b':')=>rest,_=>line};
-                draft.text.line(text)?;
-            }
+            _ => edit_text::command(&mut draft.text.data, &mut draft.text.len, line, out.lang, |bytes| out.write(bytes)),
         }
         self.sessions.get_mut(i).ok_or(Input)?.draft=Some(draft);
         Ok(())
@@ -596,9 +589,7 @@ impl State {
         if !text.bytes().iter().all(|&c| c==b'\n' || (b' '..=b'~').contains(&c)) { return Err(Input); }
         out.text(text.bytes());
         self.sessions.get_mut(i).ok_or(Input)?.draft=Some(Draft{parent:p.parent,name,old:p.slot,text});
-        out.tr("Append lines | :p print  :d drop last  :clear erase  :wq save  :q cancel\n",
-               "追加行 | :p 查看  :d 删除末行  :clear 清空  :wq 保存  :q 取消\n",
-               "追加行 | :p 查看  :d 刪除末行  :clear 清空  :wq 儲存  :q 取消\n");
+        out.write(edit_text::help(out.lang));
         Ok(())
     }
     #[inline(never)]

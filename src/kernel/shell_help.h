@@ -186,9 +186,12 @@ static const struct help_topic topics[] = {
         "文件不存在时创建空文件，不更新时间戳。", "檔案不存在時建立空檔，不更新時間戳記。")},
     {"edit", H_FILES, TR("<file>", "<文件>", "<檔案>"),
      TR("New or existing text file.", "新建或已有的文本文件。", "新建或現有的文字檔案。"),
-     TR("Add lines: :p view, :d drop last, :clear erase, :wq save, :q cancel.",
-        "追加行。:p 预览 :d 删除末行 :clear 清空 :wq 保存退出 :q 放弃退出",
-        "追加行。:p 預覽 :d 刪除末行 :clear 清空 :wq 儲存離開 :q 放棄離開")},
+     TR(":n numbers rows from 1; :r N [text] replaces, :i N [text] inserts before N, :d [N] deletes (last by default).\n"
+        "Enter text to append. :p print, :clear erase, :wq save, :q or Ctrl+C cancel. Start with :: to store a colon.",
+        ":n 从 1 显示行号；:r N [文本] 改第 N 行，:i N [文本] 在第 N 行前加一行，:d [N] 删除（默认末行）。\n"
+        "输入文本追加。:p 查看，:clear 清空，:wq 保存，:q 或 Ctrl+C 取消。输入 :: 可保存 :。",
+        ":n 從 1 顯示行號；:r N [文字] 改第 N 行，:i N [文字] 在第 N 行前加一行，:d [N] 刪除（預設末行）。\n"
+        "輸入文字追加。:p 查看，:clear 清空，:wq 儲存，:q 或 Ctrl+C 取消。輸入 :: 可儲存 :。")},
     {"df", H_FILES, NO_ARGS,
      TR("Show the current file system, usage and limits.",
         "显示当前文件系统的用量和限制。", "顯示目前檔案系統的用量與限制。")},
