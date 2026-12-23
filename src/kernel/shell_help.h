@@ -63,8 +63,12 @@ static const struct help_topic topics[] = {
         "列出變量，查看 NAME，用 NAME=內容 設定，或用 -u NAME 刪除。\n"
         "HOSTNAME、USER、LANG、TTY 唯讀。最多 8 個變量，名稱 16 位元組，內容 64 位元組。")},
     {"history", H_SYSTEM, NO_ARGS,
-     TR("List up to 12 recent commands on this terminal.",
-        "列出当前终端最近的 12 条命令。", "列出目前終端最近的 12 筆指令。")},
+     TR("List up to 32 recent commands on this terminal.\n"
+        "Up/Down browse; Down past the newest restores the pending line and cursor.",
+        "列出当前终端最近的 32 条命令。\n"
+        "用 Up/Down 查看；在最新一条再按 Down 可恢复原输入和输入位置。",
+        "列出目前終端最近的 32 筆指令。\n"
+        "用 Up/Down 查看；在最新一筆再按 Down 可恢復原輸入與輸入位置。")},
     {"ps", H_RESOURCES, NO_ARGS,
      TR("List kernel threads and their states, like threads.",
         "列出内核线程及其状态，与 threads 相同。", "列出核心執行緒及狀態，與 threads 相同。")},

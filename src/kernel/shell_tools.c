@@ -324,13 +324,20 @@ too_long:
 }
 
 void os_shell_tools_record_v1(struct os_shell *s, const char *line) {
-    /* An unset value should not survive on the history ring. Redact even
-     * rejected assignments; these are session data, not secret storage. */
+    /* Require a complete replayable line before replacing a slot. The
+     * authorized caller supplies a NUL-terminated input command. */
+    if (!line) return;
+    size_t n = 0;
+    while (n < OS_TTY_LINE_MAX && line[n]) {
+        if ((unsigned char)line[n] < ' ' || (unsigned char)line[n] > '~') return;
+        ++n;
+    }
+    if (!n || n == OS_TTY_LINE_MAX) return;
+    /* Redact assignment lines, including rejected attempts. */
     const char *arg = env_args(line);
     if (arg) for (; *arg; ++arg) if (*arg == '=') return;
     unsigned i = s->history_head;
-    size_t n = 0;
-    do { s->history[i][n] = line[n]; } while (line[n++] && n < OS_TTY_LINE_MAX);
+    for (size_t j = 0; j <= n; ++j) s->history[i][j] = line[j];
     s->history_head = (i + 1) % OS_SHELL_HISTORY;
     if (s->history_count < OS_SHELL_HISTORY) ++s->history_count;
 }

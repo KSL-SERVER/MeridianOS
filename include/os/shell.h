@@ -16,7 +16,7 @@
 /* A Shell is a client of one TTY. Keep one session per terminal, including
  * while it is in the background. Neither the input source nor the display
  * needs to be known by the command loop. */
-#define OS_SHELL_HISTORY 12u
+#define OS_SHELL_HISTORY 32u /* 4 KiB per statically allocated VT; no history on the stack */
 #if OS_SHELL_TOOLS
 #define OS_SHELL_ENV_SLOTS 8u
 #define OS_SHELL_ENV_NAME 16u
