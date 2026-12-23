@@ -338,6 +338,15 @@ else ifneq ($(RAMFS_NOTIFY),0)
 $(error RAMFS_NOTIFY must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_NOTIFY=$(RAMFS_NOTIFY)
+RAMFS_RENAME ?= $(SHELL_RAMFS)
+ifeq ($(RAMFS_RENAME),1)
+ifneq ($(SHELL_RAMFS),1)
+$(error RAMFS_RENAME=1 requires SHELL_RAMFS=1)
+endif
+else ifneq ($(RAMFS_RENAME),0)
+$(error RAMFS_RENAME must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_RENAME=$(RAMFS_RENAME)
 # Internal, explicit RAMFS-only import; no default path or boot action.
 CONFIG_IMPORT ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(RAMFS_FDS)),1,0)
 ifeq ($(CONFIG_IMPORT),1)
@@ -557,6 +566,9 @@ ifeq ($(RAMFS_NOTIFY),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/ramfs.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_notify
 endif
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
+ifeq ($(RAMFS_RENAME),1)
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_rename
+endif
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: $(SHELL_CONFIG)
 $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs
 

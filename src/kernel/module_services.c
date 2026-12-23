@@ -408,6 +408,7 @@ struct snapshot_files_v1 {
     os_file_atomic_write_result_v1 *atomic_write_result;
     os_file_probe_directory_v1 *probe_directory;
 #endif
+    os_file_rename_noreplace_v1 *rename_noreplace;
 };
 #endif
 
@@ -431,6 +432,11 @@ static const struct snapshot_files_v1 ram = {
 #if OS_RAMFS_NOTIFY
     os_ramfs_atomic_write_result_v1, os_ramfs_probe_directory_v1,
 #endif
+#if OS_RAMFS_RENAME
+    os_ramfs_rename_noreplace_v1,
+#else
+    NULL,
+#endif
 };
 #endif
 
@@ -442,6 +448,7 @@ static const struct snapshot_files_v1 fat = {
 #if OS_RAMFS_NOTIFY
     NULL, NULL,
 #endif
+    NULL,
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -720,6 +727,10 @@ _Static_assert(sizeof(struct os_vfs_watch_revision_v1) == 16 && sizeof(struct os
                "VFS watch and write result ABI");
 #endif
 
+#if OS_RAMFS_RENAME
+extern int32_t os_vfs_rename_ramfs_noreplace_v1(uint64_t, const char *, uint32_t, const char *, uint32_t);
+#endif
+
 static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
 #if OS_EXT4_PROBE
@@ -754,6 +765,11 @@ static const struct os_vfs_module_v1 vfs = {
     os_vfs_watch_ramfs_directory_v1, os_vfs_ramfs_directory_revision_v1, os_vfs_ack_ramfs_directory_v1,
 #else
     NULL, NULL, NULL, NULL, NULL, NULL,
+#endif
+#if OS_RAMFS_RENAME
+    os_vfs_rename_ramfs_noreplace_v1,
+#else
+    NULL,
 #endif
 };
 
@@ -823,7 +839,8 @@ struct os_file_write_result_v1 os_vfs_provider_atomic_write_result_v1(
 
 int32_t os_vfs_provider_probe_ramfs_dir_v1(const uint8_t *path, uint32_t len) {
     struct os_module_ref_v1 ref;
-    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                       offsetof(struct snapshot_files_v1, rename_noreplace), &ref);
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
@@ -834,13 +851,30 @@ int32_t os_vfs_provider_probe_ramfs_dir_v1(const uint8_t *path, uint32_t len) {
 int32_t os_vfs_provider_atomic_write_v1(uint32_t mode, const uint8_t *path, uint32_t len,
                                         const uint8_t *bytes, uint32_t bytes_len) {
     struct os_module_ref_v1 ref;
-    int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                  offsetof(struct snapshot_files_v1, rename_noreplace), &ref);
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
     int32_t status = files->atomic_write ? files->atomic_write(mode, path, len, bytes, bytes_len) : OS_VFS_UNAVAILABLE;
     /* A serialized call owns this valid ref until release. Never turn a
      * completed publication into a reported mutation failure. */
+    (void)os_module_release_v1(ref.token);
+    return status;
+}
+#endif
+
+#if OS_RAMFS_RENAME
+int32_t os_vfs_provider_rename_noreplace_v1(const uint8_t *from, uint32_t from_len,
+                                            const uint8_t *to, uint32_t to_len) {
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    const int32_t status = files->rename_noreplace
+        ? files->rename_noreplace(from, from_len, to, to_len) : OS_VFS_UNAVAILABLE;
+    /* As for atomic write, never report failure after publication. */
     (void)os_module_release_v1(ref.token);
     return status;
 }

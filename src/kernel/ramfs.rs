@@ -238,6 +238,22 @@ impl Fs {
         Ok(place.id.is_none())
     }
 
+    #[cfg(os_ramfs_rename)]
+    fn rename_noreplace(&mut self, from: &[u8], to: &[u8]) -> Result<()> {
+        let source = self.locate(ROOT, from, false)?;
+        let id = source.id.ok_or(Missing)?;
+        if self.get(id)?.kind != FILE { return Err(IsDir); }
+        let dest = self.locate(ROOT, to, false)?;
+        self.writable(source.parent, source.name)?;
+        self.writable(dest.parent, dest.name)?;
+        if dest.id.is_some() { return Err(Exists); }
+        // Unlike Shell mv, a directory destination is never shorthand.
+        // Both resolved parents belong to this Fs. Rename only this node;
+        // no body copy, allocation, second publication, or follow-up I/O.
+        self.get_mut(id)?.rename(dest.parent, dest.name);
+        Ok(())
+    }
+
     fn list(&self, id: usize, out: &Output) -> Result<()> {
         let entry = self.get(id)?;
         if entry.kind == FILE {
@@ -628,6 +644,35 @@ pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
         true
     });
     rc
+}
+
+/// # Safety
+/// The trusted provider caller holds valid readable spans for both paths.
+#[cfg(os_ramfs_rename)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_rename_noreplace_v1(
+    from: *const u8, from_len: u32, to: *const u8, to_len: u32,
+) -> i32 {
+    let Some(from) = (unsafe { vfs::absolute_path(from, from_len) }) else { return vfs::INVALID; };
+    let Some(to) = (unsafe { vfs::absolute_path(to, to_len) }) else { return vfs::INVALID; };
+    for path in [from, to] {
+        let status = vfs::ramfs_rename_path(path);
+        if status != vfs::OK { return status; }
+    }
+    let mut status = vfs::BUSY;
+    access(0, |fs, _| {
+        status = match fs.rename_noreplace(from, to) {
+            Ok(()) => vfs::OK,
+            Err(Missing) => vfs::NOT_FOUND,
+            Err(NotDir) => vfs::NOT_DIR,
+            Err(IsDir) => vfs::IS_DIR,
+            Err(Busy) => vfs::BUSY,
+            Err(Exists) => vfs::EXISTS,
+            Err(_) => vfs::INVALID,
+        };
+        true
+    });
+    status
 }
 
 /// # Safety

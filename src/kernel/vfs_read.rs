@@ -12,7 +12,6 @@ mod vfs_ramfs_watch;
 use vfs_trial::{Binding, DiskRead, Trial};
 use vfs_read_abi::*;
 
-const READ_ONLY: i32 = -2;
 const STALE: i32 = -10;
 const OWNER: i32 = -11;
 const HANDLES: usize = 8;
@@ -132,6 +131,11 @@ fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 { try_state(f).unwrap_or
 
 unsafe extern "C" {
     fn os_vfs_root_ready_v1() -> bool;
+    #[cfg(os_ramfs_rename)]
+    fn os_scheduler_service_context_v1() -> bool;
+    #[cfg(os_ramfs_rename)]
+    fn os_vfs_provider_rename_noreplace_v1(from: *const u8, from_len: u32,
+                                           to: *const u8, to_len: u32) -> i32;
     fn os_vfs_provider_snapshot_v1(backend: u32, path: *const u8, len: u32, file: *mut Snapshot) -> i32;
     #[cfg(not(os_ramfs_notify))]
     fn os_vfs_provider_atomic_write_v1(mode: u32, path: *const u8, len: u32,
@@ -344,6 +348,30 @@ pub unsafe extern "C" fn os_vfs_write_file_path_v1(
     { vfs_ramfs_watch::guarded(write).unwrap_or(BUSY) }
     #[cfg(not(os_ramfs_notify))]
     { write() }
+}
+
+/// # Safety
+/// The trusted console service holds a VFS module reference and both path
+/// spans are valid and immutable for this call.
+#[cfg(os_ramfs_rename)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_rename_ramfs_noreplace_v1(
+    owner: u64, from: *const u8, from_len: u32, to: *const u8, to_len: u32,
+) -> i32 {
+    if owner == 0 || !unsafe { os_scheduler_service_context_v1() } { return INVALID; }
+    let Some(from) = (unsafe { absolute_path(from, from_len) }) else { return INVALID; };
+    let Some(to) = (unsafe { absolute_path(to, to_len) }) else { return INVALID; };
+    for path in [from, to] {
+        let status = ramfs_rename_path(path);
+        if status != OK { return status; }
+    }
+    with_state(|state| {
+        // A latched trial root protects the namespace even after its
+        // provider/lease dies. Do not resolve through it or try another FS.
+        if state.binding.active() { return READ_ONLY; }
+        if !unsafe { os_vfs_root_ready_v1() } { return UNAVAILABLE; }
+        unsafe { os_vfs_provider_rename_noreplace_v1(from.as_ptr(), from_len, to.as_ptr(), to_len) }
+    })
 }
 
 #[unsafe(no_mangle)]

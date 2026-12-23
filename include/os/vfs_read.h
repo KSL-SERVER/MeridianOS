@@ -275,6 +275,21 @@ struct os_vfs_module_v1 {
     struct os_event_token_v1 (*watch_ramfs_directory)(uint64_t owner, uint64_t set, const char *path, uint32_t len);
     struct os_vfs_watch_revision_v1 (*ramfs_directory_revision)(uint64_t owner, uint64_t set, uint64_t source);
     uint32_t (*ack_ramfs_directory)(uint64_t owner, uint64_t set, uint64_t source, uint64_t seen);
+
+    /* Optional v1 tail, RAMFS_RENAME=1. Verify size and non-null pointer.
+     * Trusted console service only, owns a VFS reference and supplies two
+     * immutable canonical absolute ASCII paths (1..127 bytes, components
+     * 1..31). Source must be a regular file, destination a missing leaf
+     * under an existing RAMFS directory (can be a different RAMFS parent).
+     * Neither active edit draft may be associated with these exact names.
+     * Any existing target, including the source itself or a directory,
+     * is never replaced. No directory-source rename, allocation or copy.
+     * Reserved namespaces (/mnt, /dev, /proc, /sys, /boot, each subtree)
+     * and any latched trial root are read-only, never fallback candidates.
+     * One lock-protected commit; unchanged file/dir snapshots stay valid.
+     * No watch notification; no persistent I/O or permission changes. */
+    int32_t (*rename_ramfs_noreplace)(uint64_t owner, const char *from, uint32_t from_len,
+                                       const char *to, uint32_t to_len);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -298,5 +313,7 @@ struct os_file_write_result_v1 { int32_t status; uint32_t created; };
 typedef struct os_file_write_result_v1 os_file_atomic_write_result_v1(
     uint32_t mode, const uint8_t *path, uint32_t path_len, const uint8_t *bytes, uint32_t bytes_len);
 typedef int32_t os_file_probe_directory_v1(const uint8_t *path, uint32_t path_len);
+typedef int32_t os_file_rename_noreplace_v1(const uint8_t *from, uint32_t from_len,
+                                            const uint8_t *to, uint32_t to_len);
 
 #endif

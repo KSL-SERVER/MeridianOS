@@ -1,6 +1,7 @@
 // Keep in sync with include/os/vfs_read.h.
 pub const OK: i32 = 0;
 pub const INVALID: i32 = -1;
+pub const READ_ONLY: i32 = -2;
 pub const UNAVAILABLE: i32 = -3;
 pub const NOT_FOUND: i32 = -4;
 pub const IS_DIR: i32 = -5;
@@ -117,6 +118,20 @@ pub fn canonical(path: &[u8]) -> bool {
 // The two sequential RAMFS adapters explicitly bypass namespace routing.
 pub fn ramfs_fd_path(path: &[u8]) -> bool {
     canonical(path) && !matches!(path, b"/mnt" | b"/mnt/data") && !path.starts_with(b"/mnt/data/")
+}
+
+#[cfg(os_ramfs_rename)]
+pub fn ramfs_rename_path(path: &[u8]) -> i32 {
+    if !canonical(path) || path == b"/" ||
+       !path.get(1..).is_some_and(|tail| tail.split(|&c| c == b'/').all(valid_name)) { return INVALID; }
+    // Deny even when these namespaces have no mounted provider. Do not
+    // mistake similarly named RAMFS siblings for reserved components.
+    for prefix in [b"/mnt".as_slice(), b"/dev", b"/proc", b"/sys", b"/boot"] {
+        if path.strip_prefix(prefix).is_some_and(|p| p.is_empty() || p.first() == Some(&b'/')) {
+            return READ_ONLY;
+        }
+    }
+    OK
 }
 
 pub fn valid_out<T>(p: *mut T) -> bool { !p.is_null() && p.is_aligned() }
