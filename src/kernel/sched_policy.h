@@ -18,5 +18,10 @@ uint32_t os_sched_pick_v1(uint32_t ready, uint32_t current);
  * recipient has a writable ledger. Do not borrow across park or unguard. */
 uintptr_t *os_thread_mutex_slots_v1(uint64_t id, const void *handoff, size_t capacity);
 _Noreturn void os_thread_mutex_fault_v1(void);
+bool os_thread_repair_cooperative_v1(void);
+/* Private terminal-worker path with IRQs masked, after all fatal checks and
+ * before publishing exit. No call into caller-owned storage or code. */
+bool os_thread_repair_wake_locked_v1(uint64_t id, const void *queue);
+void os_repair_mutex_depart_locked_v1(uint64_t id);
 
 #endif

@@ -31,7 +31,7 @@ typedef void (*os_thread_entry)(void *argument);
 
 /* Zero means creation failed. The name is copied; the argument must outlive
  * the entry function. Returning from entry is equivalent to os_thread_exit().
- * Release all mutexes before either form of exit; violation is fatal.
+ * Release all ordinary mutexes before either form of exit; violation is fatal.
  * Each successful creation requires a single join to reclaim the stack. */
 os_thread_id os_thread_create(const char *name, os_thread_entry entry, void *argument);
 /* A cooperative thread may request a larger stack. Counts are in pages,

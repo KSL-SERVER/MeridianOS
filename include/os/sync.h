@@ -14,7 +14,7 @@ enum os_sync_result_v1 {
  * initialized object at one address until its users (including waiters) have
  * returned. A deadline is an absolute PIT tick; UINT64_MAX waits forever.
  * Do not start blocking operations inside a caller-owned preemption guard.
- * Never edit the fields or use a queue as a raw park/wake key. Mutexes
+ * Never edit the fields or use a queue as a raw park/wake key. Ordinary mutexes
  * are nonrecursive. Both explicit exit and return with a mutex held are
  * fatal; no automatic unlock. Acquire multiple locks in a
  * fixed order, unlock in reverse and hold only the associated mutex when
@@ -53,6 +53,34 @@ bool os_mutex_init_v1(struct os_mutex_v1 *m);
 enum os_sync_result_v1 os_mutex_lock_v1(struct os_mutex_v1 *m, uint64_t deadline);
 bool os_mutex_unlock_v1(struct os_mutex_v1 *m);
 bool os_mutex_cancel_v1(struct os_mutex_v1 *m, os_thread_id waiter);
+
+/* Independent, opt-in trusted cooperative BSP repair lock (not CPU
+ * preemptible workers). A nonzero selector addresses
+ * a kernel-owned object, not caller storage or a user permission. Capture
+ * and keep the protected data alive independently until all users are gone.
+ * No condition binding; at most one repair lock owned per thread. Ordinary
+ * lock ownership still makes exiting fatal, including mixed ownership. */
+enum { OS_REPAIR_MUTEX_LIMIT_V1 = 8 };
+typedef uint64_t os_repair_mutex_v1;
+enum os_repair_result_v1 {
+    OS_REPAIR_OK, OS_REPAIR_TIMEOUT, OS_REPAIR_CANCELLED, OS_REPAIR_FULL,
+    OS_REPAIR_INVALID, OS_REPAIR_OWNER_DEAD, OS_REPAIR_NOT_RECOVERABLE
+};
+os_repair_mutex_v1 os_repair_mutex_create_v1(void);
+/* Destroy only with no owner and all outstanding wait calls returned; never
+ * reuse a selector. Callers serialize object lifetime and must reinitialize
+ * protected data before associating it with another object. */
+bool os_repair_mutex_destroy_v1(os_repair_mutex_v1 lock);
+/* Only OK and OWNER_DEAD grant ownership. OWNER_DEAD permits repair only;
+ * do not use the protected data normally before marking it consistent.
+ * A deadline bounds waiting, not immediate acquisition. A returning/exiting
+ * worker may abandon this lock; panic/CPU/stack faults are not recovered. */
+enum os_repair_result_v1 os_repair_mutex_lock_v1(os_repair_mutex_v1 lock, uint64_t deadline);
+bool os_repair_mutex_mark_consistent_v1(os_repair_mutex_v1 lock);
+/* Unlock before marking consistent poisons the object and grants no ownership
+ * to any waiter. Only the current owner may mark consistent or unlock. */
+bool os_repair_mutex_unlock_v1(os_repair_mutex_v1 lock);
+bool os_repair_mutex_cancel_v1(os_repair_mutex_v1 lock, os_thread_id waiter);
 
 /* Bind to one initialized mutex for the entire condition lifetime. Use
  * separate storage; keep both objects alive through every return, not just

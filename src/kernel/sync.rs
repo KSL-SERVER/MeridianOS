@@ -103,6 +103,10 @@ impl Queue {
     }
 
     unsafe fn grant(q: *mut Self) -> u64 {
+        Self::grant_with(q, |id| os_thread_wake_v1(id, q, false))
+    }
+
+    unsafe fn grant_with(q: *mut Self, mut wake: impl FnMut(u64) -> bool) -> u64 {
         loop {
             let queue = q.read();
             if queue.count == 0 || queue.count as usize > CAPACITY {
@@ -110,7 +114,7 @@ impl Queue {
             }
             let id = queue.ids[0];
             Self::remove(q, 0);
-            if os_thread_wake_v1(id, q, false) {
+            if wake(id) {
                 return id;
             }
         }
@@ -339,7 +343,7 @@ unsafe fn wait_locked(c: *mut Condition, m: *mut Mutex, deadline: u64) -> SyncRe
     }
 
     let held = os_thread_mutex_slots_v1(id, core::ptr::null(), HELD);
-    if (*held).iter().any(|&key| key != 0 && key != m.addr()) {
+    if (*held).iter().any(|&key| key != 0 && key != m.addr()) || repair_owned(id).is_some() {
         return SyncResult::Invalid;
     }
     let condition = addr_of_mut!((*c).queue);
@@ -416,4 +420,186 @@ pub unsafe extern "C" fn os_condition_broadcast_v1(c: *mut Condition) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn os_condition_cancel_v1(c: *mut Condition, waiter: u64) -> bool {
     binding(c).is_some() && Queue::cancel(addr_of_mut!((*c).queue), waiter)
+}
+
+// Opt-in only. The owner may have returned from its entry point (and lost
+// its locals), so recovery uses only live kernel-owned registry storage.
+const REPAIR_LOCKS: usize = 8;
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum Consistency { Clean, NeedsRepair, Unrecoverable }
+
+struct RepairMutex {
+    queue: Queue,
+    token: u64,
+    owner: u64,
+    pending: u8, // includes woken callers that have yet to leave lock()
+    state: Consistency,
+}
+impl RepairMutex {
+    const EMPTY: Self = Self {
+        queue: Queue::EMPTY, token: 0, owner: 0, pending: 0, state: Consistency::Clean,
+    };
+}
+static mut REPAIRS: [RepairMutex; REPAIR_LOCKS] = [const { RepairMutex::EMPTY }; REPAIR_LOCKS];
+static mut NEXT_REPAIR: u64 = 1;
+
+#[repr(C)]
+pub enum RepairResult {
+    Ok, Timeout, Cancelled, Full, Invalid, OwnerDead, NotRecoverable,
+}
+
+extern "C" {
+    fn os_thread_repair_cooperative_v1() -> bool;
+    fn os_thread_repair_wake_locked_v1(id: u64, queue: *const Queue) -> bool;
+}
+
+unsafe fn repair_find(token: u64) -> Option<*mut RepairMutex> {
+    (token != 0).then_some(())?;
+    let first = addr_of_mut!(REPAIRS).cast::<RepairMutex>();
+    (0..REPAIR_LOCKS).map(|i| first.add(i)).find(|&m| addr_of!((*m).token).read() == token)
+}
+
+unsafe fn repair_owned(owner: u64) -> Option<*mut RepairMutex> {
+    let first = addr_of_mut!(REPAIRS).cast::<RepairMutex>();
+    (0..REPAIR_LOCKS).map(|i| first.add(i)).find(|&m| addr_of!((*m).owner).read() == owner)
+}
+
+unsafe fn repair_guard<T>(token: u64, failed: T, op: impl FnOnce(*mut RepairMutex) -> T) -> T {
+    if token == 0 || !os_thread_repair_cooperative_v1() || !os_preempt_disable_v1() {
+        return failed;
+    }
+    let result = repair_find(token).map_or(failed, op);
+    os_preempt_enable_v1();
+    result
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_repair_mutex_create_v1() -> u64 {
+    if !os_thread_repair_cooperative_v1() || !os_preempt_disable_v1() {
+        return 0;
+    }
+    let first = addr_of_mut!(REPAIRS).cast::<RepairMutex>();
+    let next = addr_of_mut!(NEXT_REPAIR);
+    let mut token = next.read();
+    if token != 0 {
+        if let Some(m) = (0..REPAIR_LOCKS).map(|i| first.add(i))
+            .find(|&m| addr_of!((*m).token).read() == 0)
+        {
+            m.write(RepairMutex { token, ..RepairMutex::EMPTY });
+            next.write(token.wrapping_add(1)); // zero means exhausted, never wrap back
+        } else {
+            token = 0;
+        }
+    }
+    os_preempt_enable_v1();
+    token
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_repair_mutex_destroy_v1(token: u64) -> bool {
+    repair_guard(token, false, |m| {
+        if addr_of!((*m).owner).read() != 0 || addr_of!((*m).pending).read() != 0 {
+            return false;
+        }
+        if addr_of!((*m).queue.count).read() != 0 {
+            os_thread_mutex_fault_v1();
+        }
+        m.write(RepairMutex::EMPTY);
+        true
+    })
+}
+
+unsafe fn repair_result(m: *mut RepairMutex, me: u64) -> RepairResult {
+    let state = addr_of!((*m).state).read();
+    if !matches!(state, Consistency::Unrecoverable) && addr_of!((*m).owner).read() != me {
+        os_thread_mutex_fault_v1();
+    }
+    match state {
+        Consistency::Clean => RepairResult::Ok,
+        Consistency::NeedsRepair => RepairResult::OwnerDead,
+        Consistency::Unrecoverable => RepairResult::NotRecoverable,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_repair_mutex_lock_v1(token: u64, deadline: u64) -> RepairResult {
+    repair_guard(token, RepairResult::Invalid, |m| {
+        let me = os_thread_current_v1();
+        let owner = addr_of_mut!((*m).owner);
+        if !os_thread_can_park_v1() || me == 0 || repair_owned(me).is_some() {
+            return RepairResult::Invalid;
+        }
+        if matches!(addr_of!((*m).state).read(), Consistency::Unrecoverable) {
+            return RepairResult::NotRecoverable;
+        }
+        if owner.read() == 0 {
+            owner.write(me);
+            return repair_result(m, me);
+        }
+        let pending = addr_of_mut!((*m).pending);
+        let q = addr_of_mut!((*m).queue);
+        if pending.read() as usize >= CAPACITY || !Queue::enqueue(q, me, false) {
+            return RepairResult::Full;
+        }
+        pending.write(pending.read() + 1);
+        let outcome = Queue::park(q, me, deadline);
+        pending.write(pending.read() - 1);
+        match outcome {
+            SyncResult::Ok => repair_result(m, me),
+            SyncResult::Timeout => RepairResult::Timeout,
+            SyncResult::Cancelled => RepairResult::Cancelled,
+            _ => RepairResult::Invalid,
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_repair_mutex_mark_consistent_v1(token: u64) -> bool {
+    repair_guard(token, false, |m| {
+        let state = addr_of_mut!((*m).state);
+        if addr_of!((*m).owner).read() != os_thread_current_v1() ||
+            !matches!(state.read(), Consistency::NeedsRepair)
+        {
+            return false;
+        }
+        state.write(Consistency::Clean);
+        true
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_repair_mutex_unlock_v1(token: u64) -> bool {
+    repair_guard(token, false, |m| {
+        let owner = addr_of_mut!((*m).owner);
+        if owner.read() != os_thread_current_v1() {
+            return false;
+        }
+        let q = addr_of_mut!((*m).queue);
+        let state = addr_of_mut!((*m).state);
+        if matches!(state.read(), Consistency::NeedsRepair) {
+            state.write(Consistency::Unrecoverable);
+            owner.write(0);
+            // Same wake reason, but terminal state never grants ownership.
+            while Queue::grant(q) != 0 {}
+        } else {
+            owner.write(Queue::grant(q));
+        }
+        true
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_repair_mutex_cancel_v1(token: u64, waiter: u64) -> bool {
+    repair_guard(token, false, |m| Queue::cancel(addr_of_mut!((*m).queue), waiter))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_repair_mutex_depart_locked_v1(id: u64) {
+    let Some(m) = repair_owned(id) else { return };
+    let state = addr_of_mut!((*m).state);
+    let q = addr_of_mut!((*m).queue);
+    let owner = addr_of_mut!((*m).owner);
+    state.write(Consistency::NeedsRepair);
+    owner.write(Queue::grant_with(q, |waiter| os_thread_repair_wake_locked_v1(waiter, q)));
 }

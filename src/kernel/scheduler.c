@@ -303,9 +303,7 @@ enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline) {
     return result;
 }
 
-bool os_thread_wake_v1(os_thread_id id, const void *queue, bool cancel) {
-    if (!queue || !os_thread_current_v1() || !current->slice.depth) return false;
-    os_interrupts_disable();
+static bool wake_locked(os_thread_id id, const void *queue, bool cancel) {
     struct thread *t = lookup(id);
     bool match = t && t->state == PARKED && t->queue == queue &&
                  !expire_locked(t, os_ticks());
@@ -313,8 +311,29 @@ bool os_thread_wake_v1(os_thread_id id, const void *queue, bool cancel) {
         t->state = READY;
         t->result = cancel ? OS_PARK_CANCEL : OS_PARK_WAKE;
     }
-    os_arch_interrupts_enable_v1();
     return match;
+}
+
+bool os_thread_wake_v1(os_thread_id id, const void *queue, bool cancel) {
+    if (!queue || !os_thread_current_v1() || !current->slice.depth) return false;
+    os_interrupts_disable();
+    bool woke = wake_locked(id, queue, cancel);
+    os_arch_interrupts_enable_v1();
+    return woke;
+}
+
+bool os_thread_repair_cooperative_v1(void) {
+    /* A CPU worker could be descheduled by its final guard release before
+     * a wait call returns; v1 promises to pin the object until that return. */
+    return os_thread_current_v1() != 0 && !current->slice.priority;
+}
+
+bool os_thread_repair_wake_locked_v1(os_thread_id id, const void *queue) {
+    /* Private exit-path handoff, never entered by a hardware IRQ. */
+    if (!queue || !current || current->slot < FIRST_WORKER ||
+        current->slice.depth || os_arch_interrupts_enabled())
+        os_thread_mutex_fault_v1();
+    return wake_locked(id, queue, false);
 }
 
 static void idle(void *unused) {
@@ -501,6 +520,8 @@ _Noreturn void os_thread_exit(void) {
     require_no_mutexes(current);
     if (current->slot < FIRST_WORKER) os_panic("system thread exited");
     if (current->slice.depth) os_panic("blocking with preemption disabled");
+    check_stack(current);
+    os_repair_mutex_depart_locked_v1(current->id);
 #if OS_WORKER_EVENTS
     /* Just latch the exact ID's departure here. Actual event publication
      * runs later with IRQs enabled, after this stack cannot resume. */
