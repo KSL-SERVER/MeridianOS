@@ -6,7 +6,7 @@
 #include <os/early_proc.h>
 #include "interrupt_frame.h"
 
-/* One trusted sample at a time under the boot-only ledger. */
+/* One trusted sample at a time: early ledger or explicit disk-copy diagnostic. */
 enum { BUDGET = 4, PRIVILEGE_PAGES = 4 };
 static struct early_launch {
     uintptr_t saved, top;

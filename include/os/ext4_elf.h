@@ -6,7 +6,8 @@
 enum os_ext4_elf_status_v1 {
     OS_EXT4_ELF_OK, OS_EXT4_ELF_INVALID, OS_EXT4_ELF_UNAVAILABLE,
     OS_EXT4_ELF_STORAGE, OS_EXT4_ELF_REJECTED,
-    OS_EXT4_ELF_NO_SAMPLE, OS_EXT4_ELF_DIFFERENT, OS_EXT4_ELF_MAP_FAILED
+    OS_EXT4_ELF_NO_SAMPLE, OS_EXT4_ELF_DIFFERENT, OS_EXT4_ELF_MAP_FAILED,
+    OS_EXT4_ELF_RUN_UNAVAILABLE, OS_EXT4_ELF_ALREADY_RUN
 };
 
 /* No bytes, entry address, or reusable load plan escape this API. Storage
@@ -47,5 +48,22 @@ struct os_boot_info;
 struct os_ext4_elf_report_v1 os_ext4_elf_map_sample_v1(const struct os_boot_info *boot,
     const char *key, uint32_t length, const uint8_t expected_uuid[16],
     const struct os_ext4_path_v1 *path, struct os_ext4_elf_workspace_v1 *workspace);
+
+#if OS_EXT4_RUN_SAMPLE
+#include <os/early_proc.h>
+struct os_ext4_elf_run_report_v1 {
+    struct os_ext4_elf_report_v1 image;
+    struct os_early_result_v1 result;
+};
+
+/* Trusted, explicitly invoked BSP console diagnostic only, after storage
+ * and module startup. Same identity/path requirements as map_sample. The
+ * function owns all scratch, and only an exact copy of this boot's checked
+ * early sample can reach a first execution attempt. Returns no capability,
+ * buffer or address; never installs a namespace, writes or opens a user ABI. */
+struct os_ext4_elf_run_report_v1 os_ext4_elf_run_sample_v1(const struct os_boot_info *boot,
+    const char *key, uint32_t length, const uint8_t expected_uuid[16],
+    const struct os_ext4_path_v1 *path);
+#endif
 
 #endif

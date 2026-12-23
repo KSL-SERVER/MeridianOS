@@ -162,6 +162,16 @@ ifeq ($(EARLY_RUN)$(EARLY_ELF),10)
 $(error EARLY_RUN=1 requires EARLY_ELF=1)
 endif
 SHELL_FLAGS += -DOS_EARLY_ELF=$(EARLY_ELF) -DOS_EARLY_RUN=$(EARLY_RUN)
+# Explicit harness-only execution of a disk copy of this boot's built-in ELF.
+EXT4_RUN_SAMPLE ?= 0
+ifeq ($(EXT4_RUN_SAMPLE),1)
+ifneq ($(EXT4_PROBE)$(EARLY_ELF)$(EARLY_RUN),111)
+$(error EXT4_RUN_SAMPLE=1 requires EXT4_PROBE=1 EARLY_ELF=1 EARLY_RUN=1)
+endif
+else ifneq ($(EXT4_RUN_SAMPLE),0)
+$(error EXT4_RUN_SAMPLE must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_EXT4_RUN_SAMPLE=$(EXT4_RUN_SAMPLE)
 PIXEL_CPP := src/ui/pixel_codec.cpp
 OBJECTS += $(BUILD)/obj/$(PIXEL_CPP).obj
 RUST_TTY := src/kernel/tty_input.rs
