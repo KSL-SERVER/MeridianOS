@@ -53,7 +53,8 @@ static const struct help_topic topics[] = {
      TR("Show the fixed shell identity, not a login account.",
         "显示固定的 Shell 身份，不代表登录账号。", "顯示固定的 Shell 身分，不代表登入帳號。")},
     {"hostname", H_SYSTEM, NO_ARGS,
-     TR("Show the built-in host name.", "显示内置主机名。", "顯示內建主機名稱。")},
+     TR("Show the system host name (read-only).",
+        "显示当前系统主机名（只读）。", "顯示目前系統主機名稱（唯讀）。")},
     {"env", H_SYSTEM, TR("[NAME[=value] | -u NAME]", "[NAME[=内容] | -u NAME]", "[NAME[=內容] | -u NAME]"),
      TR("Show or change this terminal's variables.", "显示或设置当前终端的设置项。", "顯示或設定目前終端變量。"),
      TR("List variables, show NAME, set NAME=value or remove with -u NAME.\n"

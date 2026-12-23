@@ -1,5 +1,6 @@
 #include <os_build_version.h>
 #include <os/clock.h>
+#include <os/config.h>
 #include <os/edu_msi.h>
 #include <os/rp_msix.h>
 #include <os/module_services.h>
@@ -191,9 +192,57 @@ static const char *env_args(const char *line) {
 enum env_builtin { HOST_VAR, USER_VAR, LANG_VAR, TTY_VAR, BUILTIN_COUNT };
 static const char *const builtin_names[BUILTIN_COUNT] = {"HOSTNAME", "USER", "LANG", "TTY"};
 
-static const char *env_builtin_value(const struct os_shell *s, enum env_builtin id) {
+/* A command owns the detached copy; no provider pointer or value is cached
+ * across commands or VTs. Use one value for repeated HOSTNAME expansion. */
+struct shell_hostname {
+    const char *value;
+    char name[OS_CONFIG_HOST_BYTES];
+};
+
+#if OS_CONFIG_SNAPSHOT
+static size_t hostname_length(const uint8_t name[OS_CONFIG_HOST_BYTES]) {
+    size_t n = 0;
+    while (n < OS_CONFIG_HOST_BYTES && name[n]) {
+        const uint8_t c = name[n++];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return 0;
+    }
+    if (!n || n == OS_CONFIG_HOST_BYTES || name[0] == '-' || name[n - 1] == '-') return 0;
+    for (size_t i = n + 1; i < OS_CONFIG_HOST_BYTES; ++i)
+        if (name[i]) return 0;
+    return n;
+}
+#endif
+
+static const char *shell_hostname(struct shell_hostname *host) {
+    if (host->value) return host->value;
+    host->value = "meridian";
+#if OS_CONFIG_SNAPSHOT
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_CONFIG, OS_MODULE_ABI_V1,
+                                       sizeof(struct os_config_module_v1), &ref);
+    if (rc == OS_MODULE_MISSING || rc == OS_MODULE_NOT_ACTIVE) return host->value;
+    /* Do not make a version, registry or snapshot error look like a valid
+     * setting, or send an unbounded provider value to the output routines. */
+    host->value = "?";
+    if (rc != OS_MODULE_OK) return host->value;
+    const struct os_config_module_v1 *config = (const struct os_config_module_v1 *)ref.iface;
+    const struct os_config_snapshot_v1 snapshot =
+        config->snapshot ? config->snapshot(OS_CONFIG_SYSTEM_LOCALE) :
+                           (struct os_config_snapshot_v1){0};
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK ||
+        snapshot.status != OS_CONFIG_OK || !snapshot.generation) return host->value;
+    const size_t n = hostname_length(snapshot.hostname);
+    if (!n) return host->value;
+    for (size_t i = 0; i <= n; ++i) host->name[i] = (char)snapshot.hostname[i];
+    host->value = host->name;
+#endif
+    return host->value;
+}
+
+static const char *env_builtin_value(const struct os_shell *s, enum env_builtin id,
+                                     struct shell_hostname *host) {
     switch (id) {
-    case HOST_VAR: return "meridian";
+    case HOST_VAR: return shell_hostname(host);
     case USER_VAR: return "kernel-shell";
     case LANG_VAR: return os_shell_language_v1();
     case TTY_VAR: return s->index == 0 ? "TTY1" : s->index == 1 ? "TTY2" : "?";
@@ -207,9 +256,10 @@ static enum env_builtin env_builtin_find(const char *key, size_t n) {
     return BUILTIN_COUNT;
 }
 
-static const char *env_lookup(const struct os_shell *s, const char *key, size_t n) {
+static const char *env_lookup(const struct os_shell *s, const char *key, size_t n,
+                              struct shell_hostname *host) {
     const enum env_builtin builtin = env_builtin_find(key, n);
-    if (builtin != BUILTIN_COUNT) return env_builtin_value(s, builtin);
+    if (builtin != BUILTIN_COUNT) return env_builtin_value(s, builtin, host);
     for (unsigned i = 0; i < OS_SHELL_ENV_SLOTS; ++i)
         if (env_equal(key, n, s->env[i].name)) return s->env[i].value;
     return 0;
@@ -227,9 +277,10 @@ static size_t env_length(const char *str) {
 }
 
 static void env_command(struct os_shell *s, const char *arg) {
+    struct shell_hostname host = {0};
     if (!*arg) {
         for (unsigned i = 0; i < BUILTIN_COUNT; ++i)
-            env_row(s, builtin_names[i], env_length(builtin_names[i]), env_builtin_value(s, (enum env_builtin)i));
+            env_row(s, builtin_names[i], env_length(builtin_names[i]), env_builtin_value(s, (enum env_builtin)i, &host));
         for (unsigned i = 0; i < OS_SHELL_ENV_SLOTS; ++i)
             if (s->env[i].name[0]) env_row(s, s->env[i].name, env_length(s->env[i].name), s->env[i].value);
         return;
@@ -249,7 +300,7 @@ static void env_command(struct os_shell *s, const char *arg) {
     }
     const bool assign = *tail == '=';
     if (!assign && !unset) {
-        const char *value = env_lookup(s, arg, n);
+        const char *value = env_lookup(s, arg, n, &host);
         if (value) env_row(s, arg, n, value);
         else msg(s, "Variable not set.\n");
         return;
@@ -290,6 +341,7 @@ static void env_command(struct os_shell *s, const char *arg) {
 void os_shell_tools_echo_expand_v1(struct os_shell *s, const char *text) {
     /* Stage before writing. Even a late syntax/length error cannot emit a
      * prefix, and the rendered bytes never enter command dispatch. */
+    struct shell_hostname host = {0};
     char rendered[256];
     size_t used = 0;
     while (*text) {
@@ -304,7 +356,7 @@ void os_shell_tools_echo_expand_v1(struct os_shell *s, const char *text) {
                 return;
             }
             if (braces) ++text;
-            const char *value = env_lookup(s, key, n);
+            const char *value = env_lookup(s, key, n, &host);
             if (!value) continue;
             while (*value) {
                 if (used == sizeof rendered) goto too_long;
@@ -512,7 +564,8 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     } else if (equal(line, "whoami")) {
         put(s, "kernel-shell\n");
     } else if (equal(line, "hostname")) {
-        put(s, "meridian\n");
+        struct shell_hostname host = {0};
+        put(s, shell_hostname(&host)); put(s, "\n");
     } else if (equal(line, "history")) {
         show_history(s);
     } else if (equal(line, "free")) {
