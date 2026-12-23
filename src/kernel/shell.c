@@ -417,6 +417,14 @@ static void show_help(struct os_shell *s, const char *query) {
         put(s, help_text(&t->arguments, lang)); put(s, "\n");
         put(s, help_text(&description_label, lang));
         put(s, help_text(&t->description, lang)); put(s, "\n");
+#if OS_MBR_CHAIN_DIAG
+        if (equal(t->name, "disk") && help_available(t->group)) {
+            put(s, "disk mbr <1..4>: ");
+            put(s, lang == 2 ? "只读检查所选磁盘的 MBR/EBR。\n" :
+                   lang == 3 ? "唯讀檢查所選磁碟的 MBR/EBR。\n" :
+                               "read-only MBR/EBR on the selected disk.\n");
+        }
+#endif
         if (!help_available(t->group)) {
             put(s, help_text(&unavailable, lang)); put(s, "\n");
         }

@@ -857,15 +857,26 @@ LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUI
 ifeq ($(MBR_CHAIN_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/arch/x86_64/mbr_chain.c.obj
 endif
-ifeq ($(FAT32_DIR_DIAG),1)
-# Include this explicit diagnostic only in Live, not in the installed image
-# embedded inside Live, and keep the default product free of the extra code.
+ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG)),)
+# Optional diagnostic tails belong only to Live, not its embedded system.
+
 $(LIVE)/module_services.obj: src/kernel/module_services.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(LIVE_STORAGE_DIAG_FLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 DEPS += $(LIVE)/module_services.d
 LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/kernel/module_services.c.obj,$(LIVE_OBJECTS)) \
-    $(LIVE)/module_services.obj $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
+    $(LIVE)/module_services.obj
+endif
+ifeq ($(FAT32_DIR_DIAG),1)
+LIVE_OBJECTS += $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
+endif
+ifeq ($(MBR_CHAIN_DIAG),1)
+$(LIVE)/mbr-%.obj: src/kernel/%.c Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
+	@mkdir -p $(@D)
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -Oz -DOS_MBR_CHAIN_DIAG=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+DEPS += $(LIVE)/mbr-shell.d $(LIVE)/mbr-shell_tools.d
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell.c.obj,$(LIVE)/mbr-shell.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell_tools.c.obj,$(LIVE)/mbr-shell_tools.obj,$(LIVE_OBJECTS))
 endif
 
 # Embed the ordinary system, not another copy of the Live policy.

@@ -27,4 +27,8 @@ struct os_mbr_report_v1 {
 enum os_mbr_status_v1 os_disk_mbr_inspect_v1(const struct os_install_disk_v1 *selected,
                                              struct os_mbr_report_v1 *out);
 
+/* Optional storage-module client. Resolve a single current inventory
+ * ordinal while holding the provider; never enter the legacy disk menu. */
+enum os_mbr_status_v1 os_storage_mbr_v1(uint32_t ordinal, struct os_mbr_report_v1 *out);
+
 #endif

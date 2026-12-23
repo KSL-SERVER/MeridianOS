@@ -20,6 +20,9 @@
 #include <os/install_io.h>
 #include <os/partuuid.h>
 #include <os/ext4_probe.h>
+#if OS_MBR_CHAIN_DIAG
+#include <os/mbr_diag.h>
+#endif
 #if OS_TRUST_RDSEED
 #include "random.h"
 #endif
@@ -61,6 +64,9 @@ struct storage_module_v1 {
     enum os_fat32_diag_status_v1 (*fat32_root_diag)(const char *, uint32_t, uint32_t,
                                                    struct os_fat32_diag_snapshot_v1 *);
 #endif
+#if OS_MBR_CHAIN_DIAG
+    enum os_mbr_status_v1 (*mbr)(const struct os_install_disk_v1 *, struct os_mbr_report_v1 *);
+#endif
 };
 
 static const struct storage_module_v1 storage = {
@@ -86,6 +92,9 @@ static const struct storage_module_v1 storage = {
     .geometry = os_disk_geometry_v1,
 #if OS_FAT32_DIR_DIAG
     .fat32_root_diag = os_disk_fat32_root_diag_v1,
+#endif
+#if OS_MBR_CHAIN_DIAG
+    .mbr = os_disk_mbr_inspect_v1,
 #endif
 };
 
@@ -139,6 +148,40 @@ enum os_fat32_diag_status_v1 os_storage_fat32_root_diag_v1(
         return OS_FAT32_DIAG_UNAVAILABLE;
     }
     return status;
+}
+#endif
+
+#if OS_MBR_CHAIN_DIAG
+enum os_mbr_status_v1 os_storage_mbr_v1(uint32_t ordinal, struct os_mbr_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_mbr_report_v1)) return OS_MBR_INVALID_V1;
+    *out = (struct os_mbr_report_v1){0};
+    if (!ordinal || ordinal > OS_INSTALL_DISK_LIMIT) return OS_MBR_INVALID_V1;
+
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
+                             offsetof(struct storage_module_v1, mbr) + sizeof(storage.mbr),
+                             &ref) != OS_MODULE_OK) return OS_MBR_UNAVAILABLE_V1;
+
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
+    struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
+    enum os_mbr_status_v1 result = OS_MBR_UNAVAILABLE_V1;
+    if (blk->mbr) {
+        // List is a cached descriptor snapshot, not disk probing or the
+        // legacy disk action menu. Only the explicitly selected row is read.
+        const uint32_t count = os_disk_list_v1(disks, OS_INSTALL_DISK_LIMIT);
+        if (ordinal <= count && count <= OS_INSTALL_DISK_LIMIT &&
+            disks[ordinal - 1].ordinal == ordinal) {
+            const struct os_install_disk_v1 *disk = &disks[ordinal - 1];
+            result = blk->mbr(disk, out);
+            if (result == OS_MBR_OK_V1 &&
+                (out->ordinal != ordinal || out->transport != disk->type ||
+                 out->sectors != disk->sectors || !out->count || out->count > OS_MBR_ROWS_V1))
+                result = OS_MBR_IDENTITY_V1;
+        }
+    }
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) result = OS_MBR_UNAVAILABLE_V1;
+    if (result != OS_MBR_OK_V1) *out = (struct os_mbr_report_v1){0};
+    return result;
 }
 #endif
 

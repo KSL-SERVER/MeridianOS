@@ -17,6 +17,9 @@
 #include <os/memory.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#if OS_MBR_CHAIN_DIAG
+#include <os/mbr_diag.h>
+#endif
 #include <os/ext4_probe.h>
 #include <os/platform.h>
 #include <os/scheduler.h>
@@ -583,6 +586,49 @@ static bool ext4_probe(struct os_shell *s, const char *line) {
 }
 #endif
 
+#if OS_MBR_CHAIN_DIAG
+static bool mbr_diag(struct os_shell *s, const char *line) {
+    const char *prefix = "disk mbr";
+    while (*prefix && *line == *prefix) { ++line; ++prefix; }
+    if (*prefix || (*line && *line != ' ')) return false;
+    _Static_assert(OS_INSTALL_DISK_LIMIT == 4, "disk mbr single digit syntax");
+    if (*line != ' ' || line[1] < '1' || line[1] > '4' || line[2]) {
+        put(s, "Usage: disk mbr <1..4>\n");
+        return true;
+    }
+
+    struct os_mbr_report_v1 report;
+    const enum os_mbr_status_v1 rc = os_storage_mbr_v1((uint32_t)(line[1] - '0'), &report);
+    if (rc != OS_MBR_OK_V1) {
+        const char *why;
+        switch (rc) {
+        case OS_MBR_INVALID_V1: why = "invalid disk number"; break;
+        case OS_MBR_IDENTITY_V1: why = "disk identity changed"; break;
+        case OS_MBR_IO_V1: why = "partition table read failed"; break;
+        case OS_MBR_NO_TABLE_V1: why = "no MBR entries; disk emptiness not verified"; break;
+        case OS_MBR_UNSUPPORTED_V1: why = "unsupported table; for GPT see disk partuuid"; break;
+        case OS_MBR_BAD_TABLE_V1: why = "invalid MBR or EBR chain"; break;
+        case OS_MBR_LIMIT_V1: why = "EBR chain exceeds 16 entries"; break;
+        default: why = "selected disk unavailable"; break;
+        }
+        put(s, "MBR: "); put(s, why); put(s, ".\n");
+        return true;
+    }
+
+    put(s, "MBR: read-only disk "); decimal(s, report.ordinal); put(s, " LBA [first,end)\n");
+    for (unsigned i = 0; i < report.count; ++i) {
+        const struct os_mbr_row_v1 *p = &report.rows[i];
+        decimal(s, p->number);
+        put(s, p->kind == OS_MBR_LOGICAL_V1 ? " logical" :
+               p->kind == OS_MBR_CONTAINER_V1 ? " container" : " primary");
+        put(s, " type=0x"); number(s, p->type, 16, 2);
+        put(s, " ["); decimal(s, p->first); put(s, ",");
+        decimal(s, (uint64_t)p->first + p->sectors); put(s, ")\n");
+    }
+    return true;
+}
+#endif
+
 static bool partuuid(struct os_shell *s, const char *line) {
     const char *prefix = "disk partuuid";
     while (*prefix && *line == *prefix) { ++line; ++prefix; }
@@ -781,6 +827,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
 #ifndef OS_SHELL_HOST_TEST
 #if OS_EXT4_PROBE
     } else if (ext4_probe(s, line)) {
+        return true;
+#endif
+#if OS_MBR_CHAIN_DIAG
+    } else if (mbr_diag(s, line)) {
         return true;
 #endif
     } else if (partuuid(s, line)) {
