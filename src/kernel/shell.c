@@ -428,6 +428,10 @@ static void show_help(struct os_shell *s, const char *query) {
                                "read-only MBR/EBR on the selected disk.\n");
         }
 #endif
+#if OS_DISK_INFO
+        if (equal(t->name, "disk") && help_available(t->group))
+            put(s, "disk info <1..4>: cached disk facts only; no install or change authorization.\n");
+#endif
 #if OS_EXT4_DIR_DIAG
         if (equal(t->name, "disk") && help_available(t->group))
             put(s, "disk ext4-dir PARTUUID FSUUID /DIR: read-only data directory.\n");

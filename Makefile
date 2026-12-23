@@ -32,6 +32,12 @@ ifneq ($(MBR_CHAIN_DIAG)$(SHELL_TOOLS),11)
 $(error MBR_CHAIN_DIAG must be 0 or 1 and requires SHELL_TOOLS=1)
 endif
 endif
+DISK_INFO ?= 0
+ifneq ($(DISK_INFO),0)
+ifneq ($(DISK_INFO)$(SHELL_TOOLS),11)
+$(error DISK_INFO must be 0 or 1 and requires SHELL_TOOLS=1)
+endif
+endif
 GPT_COPY_DIAG ?= 0
 ifneq ($(GPT_COPY_DIAG),0)
 ifneq ($(GPT_COPY_DIAG)$(SHELL_TOOLS),11)
@@ -110,6 +116,9 @@ SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 LIVE_STORAGE_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG) -DOS_MBR_CHAIN_DIAG=$(MBR_CHAIN_DIAG) -DOS_GPT_COPY_DIAG=$(GPT_COPY_DIAG)
 ifeq ($(EXT4_DIR_DIAG),1)
 LIVE_STORAGE_DIAG_FLAGS += -DOS_EXT4_DIR_DIAG=1
+endif
+ifeq ($(DISK_INFO),1)
+LIVE_STORAGE_DIAG_FLAGS += -DOS_DISK_INFO=1
 endif
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
 # Pass literal input to the recipe as data, never as Make or shell source.
@@ -953,7 +962,7 @@ endif
 ifeq ($(FAT32_DIR_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
 endif
-ifneq ($(filter 1,$(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG)),)
+ifneq ($(filter 1,$(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(DISK_INFO)),)
 $(LIVE)/disk-diag-%.obj: src/kernel/%.c Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -Oz $(LIVE_STORAGE_DIAG_FLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@

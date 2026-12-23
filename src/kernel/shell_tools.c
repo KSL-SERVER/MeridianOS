@@ -773,6 +773,99 @@ static bool partuuid(struct os_shell *s, const char *line) {
     return true;
 }
 
+#if OS_DISK_INFO
+static const char *disk_info_state(uint32_t state) {
+    switch (state) {
+    case OS_INSTALL_DISK_CANDIDATE: return "candidate";
+    case OS_INSTALL_DISK_PROTECTED: return "protected";
+    case OS_INSTALL_DISK_READONLY: return "read-only";
+    case OS_INSTALL_DISK_UNSUPPORTED: return "unsupported";
+    case OS_INSTALL_DISK_ERROR: return "unavailable";
+    default: return "unknown";
+    }
+}
+static void disk_info_value(struct os_shell *s,bool known,uint64_t value) {
+    if (known) decimal(s,value);
+    else put(s,"unknown");
+}
+static const char *disk_info_cap(const struct os_block_geometry_v1 *g,uint32_t field) {
+    return !(g->known & field) ? "unknown" : (g->capabilities & field) ? "yes" : "no";
+}
+static bool disk_info(struct os_shell *s,const char *line) {
+    const char *prefix="disk info";
+    if (!env_equal(line,9,prefix) || (line[9] && line[9]!=' ')) return false;
+    _Static_assert(OS_INSTALL_DISK_LIMIT==4,"disk info ordinal syntax");
+    if (line[9]!=' ' || line[10]<'1' || line[10]>'4' || line[11]) {
+        put(s,"Usage: disk info <1..4>\n");
+        return true;
+    }
+    if (!os_disk_live_v1()) {
+        put(s,"Disk info: Live only.\n");return true;
+    }
+    const unsigned ordinal=(unsigned)(line[10]-'0');
+    struct os_block_geometry_v1 g={0};
+    const enum os_block_geometry_status_v1 status=os_storage_geometry_v1(ordinal,&g);
+    if (status==OS_BLOCK_GEOMETRY_INCOMPLETE) {
+        put(s,"Disk info: incomplete boot inventory; no report.\n");return true;
+    }
+    if (status==OS_BLOCK_GEOMETRY_BUSY) {
+        put(s,"Disk info: cache busy; no report.\n");return true;
+    }
+    if (status!=OS_BLOCK_GEOMETRY_OK && status!=OS_BLOCK_GEOMETRY_UNSUPPORTED &&
+        status!=OS_BLOCK_GEOMETRY_NO_SLOT) {
+        put(s,"Disk info: cache unavailable; no report.\n");return true;
+    }
+    struct os_install_disk_v1 list[OS_INSTALL_DISK_LIMIT];
+    const unsigned count=os_disk_list_v1(list,OS_INSTALL_DISK_LIMIT);
+    if (count>OS_INSTALL_DISK_LIMIT) {
+        put(s,"Disk info: incomplete boot inventory; no report.\n");return true;
+    }
+    if (status==OS_BLOCK_GEOMETRY_NO_SLOT && ordinal>count) {
+        put(s,count?"Disk info: no such boot slot.\n":"Disk info: no disks in the boot inventory.\n");
+        return true;
+    }
+    if (ordinal>count || status==OS_BLOCK_GEOMETRY_NO_SLOT) {
+        put(s,"Disk info: cache mismatch; no report.\n");return true;
+    }
+    const struct os_install_disk_v1 *d=&list[ordinal-1];
+    if (d->ordinal!=ordinal || (status==OS_BLOCK_GEOMETRY_OK &&
+        (g.ordinal!=ordinal || g.reported_units!=d->sectors || g.bus!=d->bus ||
+         g.device!=d->device || g.function!=d->function ||
+         !((d->type==OS_INSTALL_DISK_AHCI && g.source==OS_BLOCK_FROM_ATA_IDENTIFY_V1 && g.port==d->port) ||
+           (d->type==OS_INSTALL_DISK_VIRTIO && g.source==OS_BLOCK_FROM_VIRTIO_LEGACY_V1))))) {
+        put(s,"Disk info: cache mismatch; no report.\n");return true;
+    }
+    if (status!=OS_BLOCK_GEOMETRY_OK) g=(struct os_block_geometry_v1){0};
+    put(s,"Disk ");decimal(s,ordinal);
+    put(s," [boot cache; not rechecked] ");
+    put(s,d->type==OS_INSTALL_DISK_AHCI?"SATA/AHCI":d->type==OS_INSTALL_DISK_VIRTIO?"Virtio legacy":
+          d->type==OS_INSTALL_DISK_VIRTIO_MODERN?"Virtio modern":"unknown controller");
+    put(s," PCI ");number(s,d->bus,16,2);put(s,":");number(s,d->device,16,2);
+    put(s,".");number(s,d->function,16,1);
+    if (d->type==OS_INSTALL_DISK_AHCI) {put(s," port ");decimal(s,d->port);}
+    put(s,"\nSource: ");
+    put(s,g.source==OS_BLOCK_FROM_ATA_IDENTIFY_V1?"ATA IDENTIFY":g.source==OS_BLOCK_FROM_VIRTIO_LEGACY_V1?
+          "legacy Virtio configuration":"not verified");
+    put(s,"; capacity bytes=");
+    disk_info_value(s,(g.known & OS_BLOCK_KNOWN_BYTES_V1)!=0,g.capacity_bytes);
+    put(s,"\nDriver request bytes=");
+    disk_info_value(s,status==OS_BLOCK_GEOMETRY_OK,g.request_unit_bytes);
+    const bool log=(g.known & OS_BLOCK_KNOWN_LOGICAL_V1)!=0;
+    const bool phy=(g.known & OS_BLOCK_KNOWN_PHYSICAL_V1)!=0;
+    put(s,"; logical bytes=");disk_info_value(s,log,g.logical_bytes);
+    put(s,"; physical bytes=");disk_info_value(s,phy,g.physical_bytes);
+    if (log && phy && g.logical_bytes==512) {
+        if (g.physical_bytes==512) put(s," (512n)");
+        else if (g.physical_bytes==4096) put(s," (512e)");
+    }
+    put(s,"\nFLUSH=");put(s,disk_info_cap(&g,OS_BLOCK_CAP_FLUSH_V1));
+    put(s,"; media read-only=");put(s,disk_info_cap(&g,OS_BLOCK_CAP_READ_ONLY_V1));
+    put(s,"; boot state=");put(s,disk_info_state(d->state));
+    put(s,"\n4Kn not verified; install/change authorization not evaluated.\n");
+    return true;
+}
+#endif
+
 /* QEMU presents its boot disk alongside the marked diagnostic fixture.
  * A protected install target may also be a writable data disk, so inspect
  * its capabilities: "protected" alone is not enough to skip the menu.
@@ -975,6 +1068,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         return true;
 #endif
     } else if (partuuid(s, line)) {
+        return true;
+#endif
+#if OS_DISK_INFO && !defined(OS_SHELL_HOST_TEST)
+    } else if (disk_info(s,line)) {
         return true;
 #endif
     } else if (equal(line, "disk")) {
