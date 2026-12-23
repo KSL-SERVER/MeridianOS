@@ -3,6 +3,10 @@ use super::*;
 
 const TRIAL_PATH_MAX: usize = 256;
 const MISMATCH: i32 = -17;
+const CONFLICT: i32 = -13;
+const UNVERIFIED: i32 = -16;
+const PARTUUID_LEN: usize = 36;
+const FS_UUID_LEN: usize = 16;
 
 #[repr(C)]
 pub struct Check {
@@ -28,12 +32,16 @@ pub(super) struct Trial {
     lengths: [usize; 2],
     paths: [[u8; TRIAL_PATH_MAX]; 2],
     files: [Snapshot; 2],
+    disk_ready: bool,
+    partuuid: [u8; PARTUUID_LEN],
+    fsuuid: [u8; FS_UUID_LEN],
 }
 
 impl Trial {
     pub(super) const EMPTY: Self = Self {
         owner: 0, token: 0, lengths: [0; 2],
         paths: [[0; TRIAL_PATH_MAX]; 2], files: [const { Snapshot::EMPTY }; 2],
+        disk_ready: false, partuuid: [0; PARTUUID_LEN], fsuuid: [0; FS_UUID_LEN],
     };
 
     fn require(&self, owner: u64, token: u64) -> i32 {
@@ -54,7 +62,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
-type Fill = unsafe extern "C" fn(*const Request, *mut Snapshot) -> i32;
+type Fill = unsafe extern "C" fn(*const Request, *mut Snapshot, *mut u8) -> i32;
+type DiskRead = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut Snapshot) -> i32;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
@@ -65,7 +74,7 @@ pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
     if !valid_out(req.cast_mut()) { return INVALID; }
     let request = unsafe { &*req };
     if request.owner == 0 || request.reserved != 0 ||
-        request.partuuid.is_null() || request.partuuid_len != 36 { return INVALID; }
+        request.partuuid.is_null() || request.partuuid_len != PARTUUID_LEN as u32 { return INVALID; }
     let mut paths = [&[][..]; 2];
     let mut expected = [&[][..]; 2];
     for ((path, contents), check) in paths.iter_mut().zip(expected.iter_mut()).zip(&request.checks) {
@@ -84,7 +93,7 @@ pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
         if state.trial.token != 0 && state.trial.owner != request.owner { return OWNER; }
         let Some(next) = state.issued.checked_add(1) else { return FULL; };
         let mut candidate = Trial::EMPTY;
-        let status = unsafe { fill(req, candidate.files.as_mut_ptr()) };
+        let status = unsafe { fill(req, candidate.files.as_mut_ptr(), candidate.fsuuid.as_mut_ptr()) };
         if status != OK { return status; }
         for (((file, dst), used), (path, known)) in candidate.files.iter().zip(&mut candidate.paths)
             .zip(&mut candidate.lengths).zip(paths.into_iter().zip(expected)) {
@@ -94,6 +103,13 @@ pub unsafe extern "C" fn os_vfs_select_trial_impl_v1(
             target.copy_from_slice(path);
             *used = path.len();
         }
+        if candidate.fsuuid.iter().all(|&b| b == 0) || candidate.fsuuid.iter().all(|&b| b == 255) {
+            return UNVERIFIED;
+        }
+        candidate.partuuid.copy_from_slice(unsafe {
+            core::slice::from_raw_parts(request.partuuid, PARTUUID_LEN)
+        });
+        candidate.disk_ready = true;
         candidate.owner = request.owner;
         candidate.token = next;
         state.trial = candidate;
@@ -128,6 +144,37 @@ pub extern "C" fn os_vfs_clear_trial_v1(owner: u64, trial: u64) -> i32 {
     with_state(|state| {
         let status = state.trial.require(owner, trial);
         if status == OK { state.trial = Trial::EMPTY; }
+        status
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_open_trial_disk_impl_v1(
+    owner: u64, trial: u64, flags: u32, path: *const u8, len: u32,
+    out: *mut Opened, read: Option<DiskRead>,
+) -> i32 {
+    if !valid_out(out) { return INVALID; }
+    unsafe { out.write(Opened { token: 0, size: 0, reserved: 0 }); }
+    if matches!(flags, 2 | 3) { return READ_ONLY; }
+    if flags != 1 { return INVALID; }
+    let Some(path) = (unsafe { path_bytes(path, len) }) else { return INVALID; };
+    let Some(read) = read else { return UNAVAILABLE; };
+    with_state(|state| {
+        let status = state.trial.require(owner, trial);
+        if status != OK { return status; }
+        if !state.trial.disk_ready { return UNVERIFIED; }
+        let partuuid = state.trial.partuuid.as_ptr();
+        let fsuuid = state.trial.fsuuid.as_ptr();
+        let status = publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |dst| unsafe {
+            read(partuuid, fsuuid, path.as_ptr(), len, dst)
+        });
+        // A failed volume identity check is sticky for this generation.
+        // The immutable cached files and previously opened handles survive.
+        if matches!(status, UNVERIFIED | CONFLICT | IO | UNAVAILABLE) {
+            state.trial.disk_ready = false;
+            state.trial.partuuid = [0; PARTUUID_LEN];
+            state.trial.fsuuid = [0; FS_UUID_LEN];
+        }
         status
     })
 }

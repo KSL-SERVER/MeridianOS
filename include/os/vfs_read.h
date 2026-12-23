@@ -98,7 +98,7 @@ struct os_vfs_module_v1 {
      * Validate both checks before replacing an active candidate. Failure
      * clears token and preserves the previous candidate. This is not a
      * mount, on-disk manifest, boot authentication or production root.
-     * Only the two checked immutable files are available through the trial;
+     * The cached trial entry opens only the two checked immutable files;
      * no media I/O or fallback occurs when opening either afterward.
      * Replacing/clearing invalidates the trial token, not already opened
      * snapshots. Explicit RAMFS recovery remains independent. */
@@ -106,6 +106,17 @@ struct os_vfs_module_v1 {
     int32_t (*open_trial)(uint64_t owner, uint64_t trial, uint32_t flags, const char *,
                           uint32_t path_len, struct os_vfs_opened_v1 *);
     int32_t (*clear_trial)(uint64_t owner, uint64_t trial);
+
+    /* Optional independent live-disk entry. Requires the same owner and
+     * active trial token; unlike open_trial it reads a NEW bounded public
+     * absolute path from the selected ext4 profile, revalidating GPT
+     * PARTUUID and FS UUID on every open. A valid out is cleared on error.
+     * Identity or I/O failure revokes this entry for the current trial;
+     * it does not revoke the cached entry or existing snapshots. The
+     * UUIDs identify a logical volume, not hardware or authenticity.
+     * No device reference is retained; no mount, write or fallback. */
+    int32_t (*open_trial_disk)(uint64_t owner, uint64_t trial, uint32_t flags,
+                               const char *path, uint32_t path_len, struct os_vfs_opened_v1 *out);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
