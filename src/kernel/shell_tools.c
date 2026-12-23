@@ -228,7 +228,7 @@ static bool ext4_probe(struct os_shell *s, const char *line) {
     if (length != 36) { msg(s, "Usage: disk ext4 PARTUUID\n"); return true; }
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
-                             sizeof(struct os_ext4_module_v1), &ref) != OS_MODULE_OK) {
+                             offsetof(struct os_ext4_module_v1, read_public_file), &ref) != OS_MODULE_OK) {
         msg(s, "ext4: unavailable.\n");
         return true;
     }

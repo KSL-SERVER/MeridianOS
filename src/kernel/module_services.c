@@ -99,7 +99,8 @@ enum os_partuuid_status_v1 os_storage_partuuid_v1(const char *key, uint32_t leng
 #endif
 
 #if OS_EXT4_PROBE
-_Static_assert(sizeof(struct os_partition_view_v1) == 24 && sizeof(struct os_ext4_report_v1) == 32,
+_Static_assert(sizeof(struct os_partition_view_v1) == 24 && sizeof(struct os_ext4_report_v1) == 32 &&
+               offsetof(struct os_ext4_file_v1, bytes) == 36 && sizeof(struct os_ext4_file_v1) == 1060,
                "ext4 probe ABI");
 static const struct os_module_dep_v1 probe_deps[] = {
     {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)}
@@ -146,7 +147,42 @@ static enum os_partuuid_status_v1 inspect_ext4(const char *key, uint32_t length,
     return rc;
 }
 
-static const struct os_ext4_module_v1 probe = {ABI(os_ext4_module_v1), inspect_ext4};
+struct file_result {
+    const uint8_t *path;
+    uint32_t length;
+    enum os_ext4_status_v1 status;
+    struct os_ext4_file_v1 file;
+};
+
+static void visit_ext4_file(const struct os_partition_view_v1 *view, void *context) {
+    struct file_result *result = context;
+    result->status = os_ext4_read_public_file_v1(view, result->path, result->length, &result->file);
+}
+
+static enum os_partuuid_status_v1 read_public_ext4_file(const char *key, uint32_t length,
+                                                      const uint8_t *path, uint32_t path_length,
+                                                      enum os_ext4_status_v1 *status,
+                                                      struct os_ext4_file_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ext4_file_v1)) return OS_PARTUUID_INVALID;
+    *out = (struct os_ext4_file_v1){0};
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_INVALID;
+    if (!os_ext4_public_path_v1(path, path_length)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_IO;
+    if (!probe_storage) return OS_PARTUUID_INCOMPLETE;
+    struct file_result tmp = {.path = path, .length = path_length, .status = OS_EXT4_IO};
+    const enum os_partuuid_status_v1 rc =
+        probe_storage->inspect(key, length, visit_ext4_file, &tmp);
+    if (rc == OS_PARTUUID_OK) {
+        *status = tmp.status;
+        if (tmp.status == OS_EXT4_OK) *out = tmp.file;
+    }
+    return rc;
+}
+
+static const struct os_ext4_module_v1 probe = {
+    ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file
+};
 #endif
 
 static bool storage_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
