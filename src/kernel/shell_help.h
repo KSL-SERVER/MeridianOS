@@ -92,6 +92,9 @@ static const struct help_topic topics[] = {
         "核对 QEMU 专用空根端口 00:06.0 的待决位和中断投递。",
         "核對 QEMU 專用空根連接埠 00:06.0 的待決位和中斷投遞。")},
 #endif
+    {"rng", H_RESOURCES, NO_ARGS,
+     TR("Show RNG status only. No random bytes are printed.",
+        "显示 RNG 状态，不输出数据。", "顯示 RNG 狀態，不輸出資料。")},
     {"ticks", H_RESOURCES, NO_ARGS,
      TR("Show PIT ticks since boot.", "显示开机以来的 PIT 计时次数。", "顯示開機以來的 PIT 計時次數。")},
     {"threads", H_RESOURCES, NO_ARGS,

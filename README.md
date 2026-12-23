@@ -46,6 +46,7 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 - UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。`help` 按系统、资源、文件、控制分组。128 MiB 磁盘安装后文件命令使用独立 FAT32 数据分区，无合格数据卷时使用易失 RAMFS；`lang` 切换简体中文、繁体中文与英文；`install` 在 Live ISO/USB 中经两次确认，可在合格的 Virtio 或 AHCI/SATA 文件磁盘上重新分区并安装；VMware 与真机需另行实测。参见[命令与安装用法](docs/bringup.md#shell-命令与安装)。
 - Live 会话默认使用易失 RAMFS，不替硬盘上的系统保存语言或文件；明确挂载可写卷后除外。新版 Live 光盘可用 `upgrade` 升级受支持的旧安装，保留 DATA 和磁盘语言设置，见[升级与限制](docs/bringup.md#用-live-光盘升级现有系统)。
 - [`pci iommu`](docs/bringup.md#只读-iommu-清单) 显示直接 DMA 是否可用。仅受控 Q35 TCG 支持只读确认 VT-d 转换状态，尚未实现硬件隔离。无法核实已声明的重映射器时，跳过存储接管。
+- `rng` 仅显示随机数服务状态。默认不信任硬件熵源，需部署者[显式启用 RDSEED](docs/bringup.md#引导与内核边界)。未播种不影响 TTY。
 - 构建生成 `build/virtio-test.img`；每次运行只挂载其临时副本，不挂载宿主磁盘。
 - `make smoke` 由 QEMU 自动验证冷启动、重启、GOP/VBE 屏幕实际像素、内存自测、双 TTY 切换、PS/2 与串口输入、行编辑与模式切换、PIT 计数、PCI 枚举、线程交替运行与回收、virtio-blk 读写和异常日志，分固件保存交互/诊断串口日志和实际 PPM 截图。可以用 `make smoke-uefi` 或 `make smoke-bios` 单独验证。
 - `make debug` / `make debug-bios` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。
@@ -85,8 +86,8 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 
 ## 当前技术栈
 
-启动和硬件层沿用 freestanding C17 与少量 x86-64 汇编；TTY 输入分类、静态模块注册、RAMFS 和 FAT32 用 Rust `no_std`，软件表面的像素编码用 freestanding C++17。两者通过标明版本的 C ABI 链入 UEFI 与 BIOS 共用的映像，不依赖宿主运行时。语言分工与长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，现有代码许可证为 Apache-2.0；Anthropic 排除目标与法律边界见 [授权政策](LICENSE-POLICY.md)。
+启动和硬件层沿用 freestanding C17 与少量 x86-64 汇编；TTY 输入分类、静态模块注册、RAMFS 和 FAT32 用 Rust `no_std`，软件表面的像素编码用 freestanding C++17。两者通过标明版本的 C ABI 链入 UEFI 与 BIOS 共用的映像，不依赖宿主运行时。语言分工与长期取舍见[决策记录](docs/decisions.md)；长期内核形态为混合内核，项目自有代码许可证为 Apache-2.0；Anthropic 排除目标与法律边界见 [授权政策](LICENSE-POLICY.md)。
 
 ## 许可证与合规
 
-本项目现有代码采用 [Apache License 2.0](LICENSE)。维护者已明确提出禁止 Anthropic 公司及其代表使用 MeridianOS 成果进行商业利用或 AI 模型训练等活动的授权目标，详见 [Anthropic 排除政策](LICENSE-POLICY.md)。**该政策当前不构成对 Apache-2.0 的修改，也不会撤销现有有效授权；对未来代码实施限制须另行正式采用限制性许可证并厘清贡献者权益。**普通独立开发者仍可使用 Claude Code 辅助贡献，具体数据处理受服务条款约束。研究现有项目的接口与技术方案，不等于直接复制其源码；涉及 GPL、驱动再分发、固件和专有平台服务时须分别审查许可。禁止将研究性兼容承诺表述成已获得厂商认证或已经实现的功能。
+项目自有代码采用 [Apache License 2.0](LICENSE)。可选随机数服务使用 [BearSSL 0.6 子集](src/vendor/bearssl/README.md)，遵循[上游 MIT 许可](src/vendor/bearssl/LICENSE.txt)，不受项目未来排除授权方向约束。维护者已明确提出禁止 Anthropic 公司及其代表使用 MeridianOS 成果进行商业利用或 AI 模型训练等活动的授权目标，详见 [Anthropic 排除政策](LICENSE-POLICY.md)。**该政策当前不构成对 Apache-2.0 的修改，也不会撤销现有有效授权；对未来代码实施限制须另行正式采用限制性许可证并厘清贡献者权益。**普通独立开发者仍可使用 Claude Code 辅助贡献，具体数据处理受服务条款约束。研究现有项目的接口与技术方案，不等于直接复制其源码；涉及 GPL、驱动再分发、固件和专有平台服务时须分别审查许可。禁止将研究性兼容承诺表述成已获得厂商认证或已经实现的功能。

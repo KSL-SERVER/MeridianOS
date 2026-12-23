@@ -16,6 +16,13 @@ INSTALLER ?= 1
 AHCI ?= 1
 EDU_MSI ?= 0
 RP_MSIX ?= 0
+# A CPU capability bit is not a deployment trust policy.
+TRUST_RDSEED ?= 0
+ifneq ($(TRUST_RDSEED),0)
+ifneq ($(TRUST_RDSEED),1)
+$(error TRUST_RDSEED must be 0 or 1)
+endif
+endif
 SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_FAT32) $(SHELL_LOCALE) $(INSTALLER) $(AHCI) $(EDU_MSI) $(RP_MSIX)
 ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),8)
 $(error SHELL_TOOLS, SHELL_RAMFS, SHELL_FAT32, SHELL_LOCALE, INSTALLER, AHCI, EDU_MSI and RP_MSIX must each be 0 or 1)
@@ -28,7 +35,7 @@ $(error RP_MSIX=1 requires SHELL_TOOLS=1)
 endif
 SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
     -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER) \
-    -DOS_AHCI=$(AHCI) -DOS_EDU_MSI=$(EDU_MSI) -DOS_RP_MSIX=$(RP_MSIX)
+    -DOS_AHCI=$(AHCI) -DOS_EDU_MSI=$(EDU_MSI) -DOS_RP_MSIX=$(RP_MSIX) -DOS_TRUST_RDSEED=$(TRUST_RDSEED)
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
 # Pass literal input to the recipe as data, never as Make or shell source.
@@ -82,6 +89,13 @@ CXXFLAGS_GUEST := -std=c++17 $(FREESTANDING) -fno-exceptions -fno-rtti \
     -fno-threadsafe-statics -fno-use-cxa-atexit
 ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
+ifeq ($(TRUST_RDSEED),1)
+SOURCES += src/vendor/bearssl/dec32be.c src/vendor/bearssl/enc32be.c \
+    src/vendor/bearssl/sha2small.c src/vendor/bearssl/hmac.c src/vendor/bearssl/hmac_drbg.c \
+    src/vendor/bearssl/notice.S
+else
+SOURCES := $(filter-out src/arch/x86_64/entropy.c src/kernel/random_drbg.c,$(SOURCES))
+endif
 ifeq ($(AHCI),0)
 SOURCES := $(filter-out src/arch/x86_64/ahci.c,$(SOURCES))
 endif
@@ -120,6 +134,9 @@ OBJECTS += $(BUILD)/obj/src/kernel/kvmem.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/pci_io.rs.obj
+ifeq ($(TRUST_RDSEED),1)
+OBJECTS += $(BUILD)/obj/src/kernel/random.rs.obj
+endif
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif
@@ -196,6 +213,8 @@ $(TOOLS)/%: | tools
 $(BUILD)/obj/%.c.obj: %.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+
+$(BUILD)/obj/src/vendor/bearssl/notice.S.obj: src/vendor/bearssl/LICENSE.txt
 
 $(BUILD)/obj/%.S.obj: %.S Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)

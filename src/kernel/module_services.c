@@ -12,6 +12,9 @@
 #include <os/fat32.h>
 #include <os/install.h>
 #include <os/install_io.h>
+#if OS_TRUST_RDSEED
+#include "random.h"
+#endif
 
 #define ABI(table) { OS_MODULE_ABI_V1, sizeof(struct table) }
 #define DESC(module_id, module_flags, dependencies, dependency_count, table, start, stop, arg) \
@@ -173,8 +176,41 @@ static bool rp_init(void *ctx, const struct os_module_iface_v1 *const *deps, siz
 }
 #endif
 
+#if OS_TRUST_RDSEED
+static const struct os_random_module_v1 random_service = {
+    ABI(os_random_module_v1), os_random_status_v1, os_random_fill_v1
+};
+
+static bool random_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx; (void)deps; (void)count;
+    switch (os_random_start_v1()) {
+    case OS_RANDOM_READY:
+        os_log("RNG v1: seeded (RDSEED, HMAC_DRBG/SHA-256)\n");
+        return true;
+    case OS_RANDOM_NO_SOURCE:
+        os_log("RNG v1: unseeded (RDSEED absent)\n");
+        break;
+    case OS_RANDOM_RETRY_LIMIT:
+        os_log("RNG v1: unseeded (RDSEED retry limit)\n");
+        break;
+    default:
+        os_log("RNG v1: unseeded (source or service fault)\n");
+        break;
+    }
+    return false;
+}
+
+static void random_fini(void *ctx) {
+    (void)ctx;
+    os_random_stop_v1();
+}
+#endif
+
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
+#if OS_TRUST_RDSEED
+    DESC(OS_MOD_RANDOM, 0, 0, 0, random_service, random_init, random_fini, 0),
+#endif
     /* The provider publishes a capability over the already-probed device.
      * It owns no DMA buffers; the platform driver handles probe rollback. */
     DESC(OS_MOD_STORAGE, OS_MODULE_PINNED, 0, 0, storage, storage_init, stateless_fini, &boot),
@@ -213,6 +249,9 @@ static void report(uint32_t id, int result, void *ctx) {
 
 int os_builtin_modules_boot_v1(const struct os_framebuffer *fb, bool storage_ready) {
     if (!fb) return OS_MODULE_INVALID;
+#if !OS_TRUST_RDSEED
+    os_log("RNG v1: unseeded (no trusted source)\n");
+#endif
     boot = (struct boot_context){*fb, storage_ready};
     return os_modules_boot_v1(builtins, COUNT(builtins), report, 0);
 }

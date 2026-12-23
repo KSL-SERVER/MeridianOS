@@ -3,6 +3,7 @@
 #include <os/edu_msi.h>
 #include <os/rp_msix.h>
 #include <os/module_services.h>
+#include <os/random.h>
 #include <os/interrupts.h>
 #include <os/iommu.h>
 #include <os/locale.h>
@@ -285,6 +286,25 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     } else if (equal(line, "pci caps") || equal(line, "pci ext")) {
         const size_t count = os_pci_walk(line[4] == 'e' ? print_pcie_caps : print_pci_caps, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
+#endif
+    } else if (equal(line, "rng")) {
+#if OS_TRUST_RDSEED
+        struct os_module_ref_v1 ref;
+        const int rc = os_module_acquire_v1(OS_MOD_RANDOM, OS_MODULE_ABI_V1,
+                                             sizeof(struct os_random_module_v1), &ref);
+        if (rc == OS_MODULE_OK) {
+            const enum os_random_status_v1 status =
+                ((const struct os_random_module_v1 *)ref.iface)->status();
+            (void)os_module_release_v1(ref.token);
+            put(s, status == OS_RANDOM_READY ? "RNG v1: seeded (RDSEED, HMAC_DRBG/SHA-256)\n" :
+                   status == OS_RANDOM_WRONG_CONTEXT ? "RNG v1: unavailable\n" :
+                   "RNG v1: unseeded (reseed failed)\n");
+        } else {
+            put(s, rc == OS_MODULE_NOT_ACTIVE ? "RNG v1: unseeded (provider inactive)\n" :
+                                               "RNG v1: unavailable\n");
+        }
+#else
+        put(s, "RNG v1: unseeded (no trusted source)\n");
 #endif
     } else if (equal(line, "ticks")) {
         put(s, "TICKS "); decimal(s, os_ticks()); put(s, "\n");

@@ -1,0 +1,4 @@
+# Preserve upstream source, including spaces in the MIT notices.
+*.c -text whitespace=-blank-at-eol
+inner.h -text whitespace=-blank-at-eol
+LICENSE.txt -text whitespace=-blank-at-eol
