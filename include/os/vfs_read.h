@@ -15,10 +15,24 @@ enum os_vfs_status_v1 {
     OS_VFS_NOT_DIR = -6, OS_VFS_IO = -7, OS_VFS_RANGE = -8,
     OS_VFS_FULL = -9, OS_VFS_STALE = -10, OS_VFS_OWNER = -11, OS_VFS_BUSY = -12,
     OS_VFS_ID_CONFLICT = -13, OS_VFS_UNSUPPORTED = -14, OS_VFS_NOT_PUBLIC = -15,
-    OS_VFS_UNVERIFIED = -16,
+    OS_VFS_UNVERIFIED = -16, OS_VFS_MISMATCH = -17,
 };
 
 struct os_vfs_opened_v1 { uint64_t token; uint32_t size, reserved; };
+
+struct os_vfs_trial_check_v1 {
+    const char *path;
+    const uint8_t *expected;
+    uint32_t path_len, expected_len;
+};
+struct os_vfs_trial_request_v1 {
+    uint64_t owner, previous; /* previous=0 only when no candidate is active */
+    const char *partuuid;
+    uint32_t partuuid_len, reserved;
+    /* Two distinct absolute paths, each with a checked directory ancestor
+     * and exact, nonempty expected bytes supplied by the trusted caller. */
+    struct os_vfs_trial_check_v1 checks[2];
+};
 
 /* Acquire OS_MOD_VFS before using this table, and release the table reference
  * after the calls. A snapshot token is NOT a module reference. Successful
@@ -80,6 +94,18 @@ struct os_vfs_module_v1 {
                                   const char *key, uint32_t key_len,
                                   const char *path, uint32_t path_len,
                                   struct os_vfs_opened_v1 *out);
+    /* Optional trial tail. All three members are NULL without ext4.
+     * Validate both checks before replacing an active candidate. Failure
+     * clears token and preserves the previous candidate. This is not a
+     * mount, on-disk manifest, boot authentication or production root.
+     * Only the two checked immutable files are available through the trial;
+     * no media I/O or fallback occurs when opening either afterward.
+     * Replacing/clearing invalidates the trial token, not already opened
+     * snapshots. Explicit RAMFS recovery remains independent. */
+    int32_t (*select_trial)(const struct os_vfs_trial_request_v1 *, uint64_t *token);
+    int32_t (*open_trial)(uint64_t owner, uint64_t trial, uint32_t flags, const char *,
+                          uint32_t path_len, struct os_vfs_opened_v1 *);
+    int32_t (*clear_trial)(uint64_t owner, uint64_t trial);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.

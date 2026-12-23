@@ -22,6 +22,10 @@ struct os_ext4_file_v1 {
     uint32_t inode, uid, gid, mode, size;
     uint8_t bytes[OS_EXT4_FILE_MAX]; /* binary, not NUL terminated; tail zero */
 };
+struct os_ext4_path_v1 {
+    const uint8_t *path;
+    uint32_t length, reserved;
+};
 struct os_ext4_module_v1 {
     struct os_module_iface_v1 abi;
     enum os_partuuid_status_v1 (*inspect)(const char *key, uint32_t length,
@@ -45,6 +49,13 @@ struct os_ext4_module_v1 {
                                                    const uint8_t *path, uint32_t path_length,
                                                    enum os_ext4_status_v1 *status,
                                                    struct os_ext4_file_v1 *out);
+    /* Both paths use the same partition view and post-visit identity
+     * check; not a filesystem point-in-time snapshot. Outputs are
+     * published together or cleared. Filesystem UUIDs must match. */
+    enum os_partuuid_status_v1 (*read_public_pair)(const char *, uint32_t,
+                                                    const struct os_ext4_path_v1 paths[2],
+                                                    enum os_ext4_status_v1 *,
+                                                    struct os_ext4_file_v1 files[2]);
 };
 
 /* Private ABI. Valid, aligned, disjoint kernel buffers only. */

@@ -198,8 +198,53 @@ static enum os_partuuid_status_v1 read_public_ext4_path(const char *key, uint32_
     return read_ext4_file(key, length, path, path_length, status, out, true);
 }
 
+struct pair_result {
+    const struct os_ext4_path_v1 *paths;
+    enum os_ext4_status_v1 status;
+    struct os_ext4_file_v1 files[2];
+};
+
+static void visit_ext4_pair(const struct os_partition_view_v1 *view, void *context) {
+    struct pair_result *result = context;
+    for (unsigned i = 0; i < 2; ++i) {
+        result->status = os_ext4_read_public_path_v1(view, result->paths[i].path,
+                                                     result->paths[i].length, &result->files[i]);
+        if (result->status != OS_EXT4_OK) return;
+    }
+    for (unsigned i = 0; i < sizeof(result->files[0].uuid); ++i) {
+        if (result->files[0].uuid[i] != result->files[1].uuid[i]) {
+            result->status = OS_EXT4_CORRUPT;
+            return;
+        }
+    }
+}
+
+static enum os_partuuid_status_v1 read_public_ext4_pair(const char *key, uint32_t length,
+                                                         const struct os_ext4_path_v1 paths[2],
+                                                         enum os_ext4_status_v1 *status,
+                                                         struct os_ext4_file_v1 files[2]) {
+    if (!files || (uintptr_t)files % _Alignof(struct os_ext4_file_v1)) return OS_PARTUUID_INVALID;
+    __builtin_memset(files, 0, 2 * sizeof(*files));
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_INVALID;
+    if (!paths || (uintptr_t)paths % _Alignof(struct os_ext4_path_v1)) return OS_PARTUUID_INVALID;
+    for (unsigned i = 0; i < 2; ++i)
+        if (paths[i].reserved || !os_ext4_nested_path_v1(paths[i].path, paths[i].length))
+            return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_IO;
+    if (!probe_storage) return OS_PARTUUID_INCOMPLETE;
+    struct pair_result tmp = {.paths = paths, .status = OS_EXT4_IO};
+    const enum os_partuuid_status_v1 rc = probe_storage->inspect(key, length, visit_ext4_pair, &tmp);
+    if (rc == OS_PARTUUID_OK) {
+        *status = tmp.status;
+        if (*status == OS_EXT4_OK) __builtin_memcpy(files, tmp.files, sizeof(tmp.files));
+    }
+    return rc;
+}
+
 static const struct os_ext4_module_v1 probe = {
-    ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file, read_public_ext4_path
+    ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file, read_public_ext4_path,
+    read_public_ext4_pair
 };
 #endif
 
@@ -314,11 +359,36 @@ extern int32_t os_vfs_open_ext4_impl_v1(uint64_t, uint32_t, const char *, uint32
 _Static_assert((int)OS_EXT4_FILE_MAX == (int)OS_VFS_BYTES_MAX_V1 && OS_EXT4_PATH_MAX == 256,
                "ext4 VFS ABI limits");
 
+static int32_t ext4_vfs_status(enum os_partuuid_status_v1 partition, enum os_ext4_status_v1 fs) {
+    switch (partition) {
+    case OS_PARTUUID_OK: break;
+    case OS_PARTUUID_INVALID: return OS_VFS_INVALID;
+    case OS_PARTUUID_NOT_FOUND: return OS_VFS_NOT_FOUND;
+    case OS_PARTUUID_CONFLICT: return OS_VFS_ID_CONFLICT;
+    case OS_PARTUUID_NOT_DATA: return OS_VFS_UNSUPPORTED;
+    case OS_PARTUUID_BAD_TABLE:
+    case OS_PARTUUID_INCOMPLETE:
+    default: return OS_VFS_UNVERIFIED;
+    }
+    switch (fs) {
+    case OS_EXT4_OK: return OS_VFS_OK;
+    case OS_EXT4_INVALID: return OS_VFS_INVALID;
+    case OS_EXT4_UNSUPPORTED: return OS_VFS_UNSUPPORTED;
+    case OS_EXT4_DUPLICATE: return OS_VFS_ID_CONFLICT;
+    case OS_EXT4_NOT_FOUND: return OS_VFS_NOT_FOUND;
+    case OS_EXT4_NOT_PUBLIC: return OS_VFS_NOT_PUBLIC;
+    case OS_EXT4_CORRUPT:
+    case OS_EXT4_DIRTY: return OS_VFS_UNVERIFIED;
+    case OS_EXT4_IO:
+    default: return OS_VFS_IO;
+    }
+}
+
 static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t *path,
                             uint32_t path_len, struct os_file_snapshot_v1 *out) {
     struct os_module_ref_v1 ref;
     int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
-                                          sizeof(struct os_ext4_module_v1), &ref);
+                                          offsetof(struct os_ext4_module_v1, read_public_pair), &ref);
     if (acquired != OS_MODULE_OK)
         return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
 
@@ -333,37 +403,61 @@ static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t
     const enum os_partuuid_status_v1 partition =
         ext4->read_public_path((const char *)key, key_len, path, path_len, &fs, &file);
     if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
-    switch (partition) {
-    case OS_PARTUUID_OK: break;
-    case OS_PARTUUID_INVALID: return OS_VFS_INVALID;
-    case OS_PARTUUID_NOT_FOUND: return OS_VFS_NOT_FOUND;
-    case OS_PARTUUID_CONFLICT: return OS_VFS_ID_CONFLICT;
-    case OS_PARTUUID_NOT_DATA: return OS_VFS_UNSUPPORTED;
-    case OS_PARTUUID_BAD_TABLE:
-    case OS_PARTUUID_INCOMPLETE:
-    default: return OS_VFS_UNVERIFIED;
-    }
-    switch (fs) {
-    case OS_EXT4_OK:
-        if (file.size > sizeof(out->bytes)) return OS_VFS_IO;
-        __builtin_memcpy(out->bytes, file.bytes, file.size);
-        out->len = file.size;
-        return OS_VFS_OK;
-    case OS_EXT4_INVALID: return OS_VFS_INVALID;
-    case OS_EXT4_UNSUPPORTED: return OS_VFS_UNSUPPORTED;
-    case OS_EXT4_DUPLICATE: return OS_VFS_ID_CONFLICT;
-    case OS_EXT4_NOT_FOUND: return OS_VFS_NOT_FOUND;
-    case OS_EXT4_NOT_PUBLIC: return OS_VFS_NOT_PUBLIC;
-    case OS_EXT4_CORRUPT:
-    case OS_EXT4_DIRTY: return OS_VFS_UNVERIFIED;
-    case OS_EXT4_IO:
-    default: return OS_VFS_IO;
-    }
+    int32_t status = ext4_vfs_status(partition, fs);
+    if (status != OS_VFS_OK) return status;
+    if (file.size > sizeof(out->bytes)) return OS_VFS_IO;
+    __builtin_memcpy(out->bytes, file.bytes, file.size);
+    out->len = file.size;
+    return OS_VFS_OK;
 }
 
 static int32_t open_ext4(uint64_t owner, uint32_t flags, const char *key, uint32_t key_len,
                          const char *path, uint32_t path_len, struct os_vfs_opened_v1 *out) {
     return os_vfs_open_ext4_impl_v1(owner, flags, key, key_len, path, path_len, out, ext4_snapshot);
+}
+typedef int32_t os_vfs_trial_fill_v1(const struct os_vfs_trial_request_v1 *,
+                                      struct os_file_snapshot_v1 [2]);
+extern int32_t os_vfs_select_trial_impl_v1(const struct os_vfs_trial_request_v1 *, uint64_t *,
+                                          os_vfs_trial_fill_v1 *);
+extern int32_t os_vfs_open_trial_v1(uint64_t, uint64_t, uint32_t, const char *, uint32_t,
+                                     struct os_vfs_opened_v1 *);
+extern int32_t os_vfs_clear_trial_v1(uint64_t, uint64_t);
+
+_Static_assert(sizeof(struct os_vfs_trial_request_v1) == 80 &&
+               offsetof(struct os_vfs_trial_request_v1, checks) == 32, "trial ABI");
+
+static int32_t trial_pair(const struct os_vfs_trial_request_v1 *req, struct os_file_snapshot_v1 out[2]) {
+    struct os_module_ref_v1 ref;
+    const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+                                                sizeof(struct os_ext4_module_v1), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct os_ext4_module_v1 *ext4 = (const struct os_ext4_module_v1 *)ref.iface;
+    if (!ext4->read_public_pair) {
+        (void)os_module_release_v1(ref.token);
+        return OS_VFS_UNAVAILABLE;
+    }
+    const struct os_ext4_path_v1 paths[2] = {
+        {(const uint8_t *)req->checks[0].path, req->checks[0].path_len, 0},
+        {(const uint8_t *)req->checks[1].path, req->checks[1].path_len, 0},
+    };
+    enum os_ext4_status_v1 fs = OS_EXT4_IO;
+    struct os_ext4_file_v1 files[2];
+    const enum os_partuuid_status_v1 partition =
+        ext4->read_public_pair(req->partuuid, req->partuuid_len, paths, &fs, files);
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
+    const int32_t status = ext4_vfs_status(partition, fs);
+    if (status != OS_VFS_OK) return status;
+    if (files[0].size > sizeof(out[0].bytes) || files[1].size > sizeof(out[1].bytes)) return OS_VFS_IO;
+    for (unsigned i = 0; i < 2; ++i) {
+        __builtin_memcpy(out[i].bytes, files[i].bytes, files[i].size);
+        out[i].len = files[i].size;
+    }
+    return OS_VFS_OK;
+}
+
+static int32_t select_trial(const struct os_vfs_trial_request_v1 *req, uint64_t *token) {
+    return os_vfs_select_trial_impl_v1(req, token, trial_pair);
 }
 #endif
 
@@ -371,9 +465,9 @@ static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
     os_vfs_open_path_v1, os_vfs_mount_data_v1,
 #if OS_EXT4_PROBE
-    open_ext4
+    open_ext4, select_trial, os_vfs_open_trial_v1, os_vfs_clear_trial_v1
 #else
-    NULL
+    NULL, NULL, NULL, NULL
 #endif
 };
 

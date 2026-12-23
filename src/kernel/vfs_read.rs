@@ -3,6 +3,8 @@
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 #[allow(dead_code)]
 mod vfs_read_abi;
+mod vfs_trial;
+use vfs_trial::Trial;
 use vfs_read_abi::*;
 
 const READ_ONLY: i32 = -2;
@@ -32,6 +34,7 @@ impl Slot {
 struct State {
     issued: u64,
     data_mounted: bool,
+    trial: Trial,
     slots: [Slot; HANDLES],
 }
 
@@ -49,7 +52,7 @@ struct Cell(UnsafeCell<State>);
 // serialized context as the module registry and filesystem backends.
 unsafe impl Sync for Cell {}
 static STATE: Cell = Cell(UnsafeCell::new(State {
-    issued: 0, data_mounted: false, slots: [const { Slot::EMPTY }; HANDLES],
+    issued: 0, data_mounted: false, trial: Trial::EMPTY, slots: [const { Slot::EMPTY }; HANDLES],
 }));
 static LOCK: AtomicBool = AtomicBool::new(false);
 
@@ -71,6 +74,7 @@ pub extern "C" fn os_vfs_reset_v1() {
     // issuance counter across stops; fail closed rather than wrap.
     let _ = with_state(|state| {
         state.data_mounted = false;
+        state.trial = Trial::EMPTY;
         for slot in &mut state.slots { *slot = Slot::EMPTY; }
         OK
     });
@@ -88,15 +92,15 @@ pub unsafe extern "C" fn os_vfs_open_v1(
 }
 
 fn snapshot_open(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut Opened) -> i32 {
-    publish_snapshot(state, owner, out, |file| unsafe {
+    publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |file| unsafe {
         os_vfs_provider_snapshot_v1(backend, path.as_ptr(), path.len() as u32, file)
     })
 }
 
-fn publish_snapshot(state: &mut State, owner: u64, out: *mut Opened,
-                    fill: impl FnOnce(*mut Snapshot) -> i32) -> i32 {
-    let Some(slot) = state.slots.iter_mut().find(|s| s.token == 0) else { return FULL; };
-    let Some(token) = state.issued.checked_add(1) else { return FULL; };
+fn publish_snapshot(slots: &mut [Slot; HANDLES], issued: &mut u64, owner: u64, out: *mut Opened,
+                    fill: impl FnOnce(&mut Snapshot) -> i32) -> i32 {
+    let Some(slot) = slots.iter_mut().find(|s| s.token == 0) else { return FULL; };
+    let Some(token) = issued.checked_add(1) else { return FULL; };
     let rc = fill(&mut slot.file);
     if rc != OK || slot.file.len as usize > BYTES_MAX {
         slot.file = Snapshot::EMPTY;
@@ -104,7 +108,7 @@ fn publish_snapshot(state: &mut State, owner: u64, out: *mut Opened,
     }
     slot.owner = owner;
     slot.token = token;
-    state.issued = token;
+    *issued = token;
     unsafe { out.write(Opened { token, size: slot.file.len, reserved: 0 }); }
     OK
 }
@@ -127,7 +131,7 @@ pub unsafe extern "C" fn os_vfs_open_ext4_impl_v1(
     if flags != 1 || key.is_null() || key_len != 36 ||
         path.is_null() || !(2..=256).contains(&path_len) { return INVALID; }
     let Some(fill) = fill else { return UNAVAILABLE; };
-    with_state(|state| publish_snapshot(state, owner, out, |file| unsafe {
+    with_state(|state| publish_snapshot(&mut state.slots, &mut state.issued, owner, out, |file| unsafe {
         fill(key, key_len, path, path_len, file)
     }))
 }
