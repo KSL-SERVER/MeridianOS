@@ -4,6 +4,9 @@
 // with metadata_csum, no journal, 4 KiB blocks and 256-byte Linux inodes.
 // The partition visitor owns the sole staging buffer. No raw device I/O.
 use core::ffi::c_void;
+#[allow(dead_code)]
+mod vfs_read_abi;
+use vfs_read_abi::{DirCapture, DIR_FULL};
 
 type Read = unsafe extern "C" fn(*mut c_void, u32, u32) -> *const u8;
 type Block = [u8; 4096];
@@ -53,9 +56,9 @@ const _: () = assert!(size_of::<View>() == 24 && size_of::<Report>() == 32 &&
 
 #[repr(u32)]
 pub enum Status { Ok, Invalid, Unsupported, Dirty, Corrupt, Duplicate, Io, NotFound, NotPublic,
-                  Identity, TooSmall }
+                  Identity, TooSmall, NotDir, DirFull }
 use Status::{Corrupt, Dirty, Duplicate, Identity, Invalid, Io, NotFound, NotPublic,
-             TooSmall, Unsupported};
+             TooSmall, Unsupported, NotDir, DirFull};
 
 struct Volume<'a>(&'a View, Read);
 impl Volume<'_> {
@@ -179,18 +182,25 @@ struct Inode {
     block: u32, blocks: u32, seed: u32, links: u32, uid: u32, gid: u32, mode: u32, size: u32,
 }
 
-fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32) -> Check<Inode> {
+fn checked_inode(b: &Block, sb: &Super, number: u32, is_directory: bool) -> Check<([u8; 256], u32)> {
     let mut inode: [u8; 256] = field(b, ((number - 1) % 16) as usize * 256)?;
     let seed = crc(crc(sb.seed, &number.to_le_bytes()), &inode[100..104]);
     let sum = split(&inode, 124, 130)?;
     inode[124..126].fill(0);
     inode[130..132].fill(0);
-    let mode = u32::from(u16le(&inode, 0)?);
+    let mode = u16le(&inode, 0)?;
     let links = u32::from(u16le(&inode, 26)?);
     let kind = if is_directory { 0x4000 } else { 0x8000 };
     if sum != crc(seed, &inode) || mode & 0xf000 != kind ||
         links < if is_directory { 2 } else { 1 } ||
         u32le(&inode, 20)? != 0 { return Err(Corrupt); }
+    Ok((inode, seed))
+}
+
+fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32) -> Check<Inode> {
+    let (inode, seed) = checked_inode(b, sb, number, is_directory)?;
+    let mode = u32::from(u16le(&inode, 0)?);
+    let links = u32::from(u16le(&inode, 26)?);
     // A single initialized extent directly in i_block, no external extent
     // or xattrs. For regular files, size_high must be zero and there must
     // be exactly one link, even if its other name is outside this directory.
@@ -243,7 +253,8 @@ impl Route {
 // Validate every record before using a name match; in particular, a later
 // duplicate name/child invalidates the whole block, not just that record.
 fn directory(b: &Block, dir: &Inode, route: &Route, sb: &Super, gd: &Group,
-             ids: &mut [u32; ENTRIES], key: Option<&[u8]>) -> Check<Option<(u32, u8)>> {
+             ids: &mut [u32; ENTRIES], key: Option<&[u8]>,
+             mut listing: Option<&mut DirCapture>, allow_empty: bool) -> Check<Option<(u32, u8)>> {
     if b[4084..4092] != [0,0,0,0,12,0,0,0xde] || crc(dir.seed, &b[..4084]) != u32le(b, 4092)? {
         return Err(Corrupt);
     }
@@ -272,10 +283,25 @@ fn directory(b: &Block, dir: &Inode, route: &Route, sb: &Super, gd: &Group,
         if count < 2 {
             let expected = route.ids.get(if count == 0 { route.count - 1 }
                                          else { route.count.saturating_sub(2) }).ok_or(Corrupt)?;
-            if ino != *expected || kind != 2 || len != 12 ||
+            // An empty directory lets ".." fill the rest of the block.
+            // Admit it on this directory-only route; file APIs are unchanged.
+            let canonical_len = len == 12 || (allow_empty && count == 1 && len == left.len());
+            if ino != *expected || kind != 2 || !canonical_len ||
                 bytes != count + 1 || name.iter().any(|&c| c != b'.') { return Err(Corrupt); }
         } else if ino < 11 || route.ids.contains(&ino) { return Err(Corrupt); }
         else if ids.contains(&ino) { return Err(Unsupported); }
+        if count >= 2 {
+            if let Some(out) = listing.as_deref_mut() {
+                if !matches!(kind, 1 | 2) || name.iter().any(|&byte| byte == b'\\') {
+                    return Err(Unsupported);
+                }
+                match out.push(name, kind == 2) {
+                    vfs_read_abi::OK => {},
+                    DIR_FULL => return Err(DirFull),
+                    _ => return Err(Unsupported),
+                }
+            }
+        }
         if key.is_some_and(|k| same_name(k, name)) { found = Some((ino, kind)); }
         *names.get_mut(count).ok_or(Corrupt)? = name;
         *ids.get_mut(count).ok_or(Corrupt)? = ino;
@@ -306,9 +332,15 @@ fn check_block_bitmap(bb: &Block, sb: &Super, gd: &Group, blocks: core::ops::Ran
 
 fn lookup(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
           dir: &Inode, name: Option<&[u8]>) -> Check<Option<(u32, u8)>> {
-    check_block_bitmap(volume.block(0, 2)?, sb, gd, dir.block..dir.block + 1)?;
     let mut ids = [0; ENTRIES];
-    let found = directory(volume.block(0, dir.block)?, dir, route, sb, gd, &mut ids, name)?;
+    lookup_dir(volume, sb, gd, route, dir, &mut ids, name, None, false)
+}
+
+fn lookup_dir(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
+              dir: &Inode, ids: &mut [u32; ENTRIES], name: Option<&[u8]>,
+              listing: Option<&mut DirCapture>, allow_empty: bool) -> Check<Option<(u32, u8)>> {
+    check_block_bitmap(volume.block(0, 2)?, sb, gd, dir.block..dir.block + 1)?;
+    let found = directory(volume.block(0, dir.block)?, dir, route, sb, gd, ids, name, listing, allow_empty)?;
     let ib = volume.block(0, 3)?;
     bitmap(ib, sb.seed, gd.ib_crc, sb.inodes, sb.free_inodes, 10)?;
     if ids.iter().any(|&n| n != 0 && !allocated(ib, n - 1)) ||
@@ -323,10 +355,10 @@ struct Target<'a> {
     expected_uuid: Option<Guid>,
 }
 
-fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, Target<'_>)>) -> Check<Report> {
+fn begin(volume: &mut Volume<'_>, expected: Option<Guid>) -> Check<(Super, Group, Inode)> {
     let sectors = volume.0.sectors;
     let sb = superblock(volume.block(0, 0)?, sectors)?;
-    if file.as_ref().and_then(|(_, target)| target.expected_uuid).is_some_and(|id| id != sb.uuid) {
+    if expected.is_some_and(|id| id != sb.uuid) {
         return Err(Identity);
     }
     for peer in 1..=volume.0.peers {
@@ -339,15 +371,24 @@ fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, Target<'_>)>) -> Ch
     }
     let gd = group(volume.block(0, 1)?, &sb)?;
     let root = inode(volume.block(0, 4)?, &sb, 2, true, 0)?;
+    Ok((sb, gd, root))
+}
+
+fn recheck(volume: &mut Volume<'_>, sb: &Super) -> Check<()> {
+    let sectors = volume.0.sectors;
+    let again = superblock(volume.block(0, 0)?, sectors)?;
+    if again.uuid != sb.uuid || again.checksum != sb.checksum { return Err(Corrupt); }
+    Ok(())
+}
+
+fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, Target<'_>)>) -> Check<Report> {
+    let (sb, gd, root) = begin(volume, file.as_ref().and_then(|(_, out)| out.expected_uuid))?;
     let mut route = Route::root(root.block);
     let result = if let Some((path, out)) = file {
         walk_file(volume, &sb, &gd, &mut route, &root, path, out)
     } else { lookup(volume, &sb, &gd, &route, &root, None).map(|_| ()) };
     match result {
-        Ok(()) | Err(NotFound | NotPublic) => {
-            let again = superblock(volume.block(0, 0)?, sectors)?;
-            if again.uuid != sb.uuid || again.checksum != sb.checksum { return Err(Corrupt); }
-        }
+        Ok(()) | Err(NotFound | NotPublic) => recheck(volume, &sb)?,
         _ => {}
     }
     result?;
@@ -376,12 +417,52 @@ fn walk_file(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &mut Route,
 
 fn child_inode(volume: &mut Volume<'_>, sb: &Super, number: u32,
                is_directory: bool, max: u32) -> Check<Inode> {
+    inode(volume.block(0, inode_block(sb, number)?)?, sb, number, is_directory, max)
+}
+
+fn inode_block(sb: &Super, number: u32) -> Check<u32> {
     // lookup() already checked the directory's inode references and bitmap
     // before any child-inode I/O. Also bound the table arithmetic here.
     if !(11..=sb.inodes).contains(&number) { return Err(Corrupt); }
     let table_block = 4 + (number - 1) / 16;
     if table_block >= sb.table_end { return Err(Corrupt); }
-    inode(volume.block(0, table_block)?, sb, number, is_directory, max)
+    Ok(table_block)
+}
+
+fn list_public(volume: &mut Volume<'_>, path: Parts<'_>, expected: Guid,
+               out: &mut DirCapture) -> Check<()> {
+    let (sb, gd, mut dir) = begin(volume, Some(expected))?;
+    let mut route = Route::root(dir.block);
+    let result = (|| {
+        for name in path {
+            let mut ids = [0; ENTRIES];
+            let found = lookup_dir(volume, &sb, &gd, &route, &dir, &mut ids, Some(name), None, true)?;
+            if dir.mode & 0xe00 != 0 || dir.mode & 1 == 0 { return Err(NotPublic); }
+            let (number, kind) = found.ok_or(NotFound)?;
+            if kind == 1 {
+                // Only return NOT_DIR after the recorded inode type agrees.
+                checked_inode(volume.block(0, inode_block(&sb, number)?)?, &sb, number, false)?;
+                return Err(NotDir);
+            }
+            if kind != 2 { return Err(Unsupported); }
+            dir = child_inode(volume, &sb, number, true, 0)?;
+            route.descend(number, dir.block)?;
+        }
+        if dir.mode & 0xe00 != 0 || dir.mode & 5 != 5 { return Err(NotPublic); }
+        let mut ids = [0; ENTRIES];
+        lookup_dir(volume, &sb, &gd, &route, &dir, &mut ids, None, Some(out), true)?;
+        let rows = out.entries.get(..out.count as usize).ok_or(Corrupt)?;
+        for (row, &number) in rows.iter().zip(ids.iter().skip(2)) {
+            let is_dir = row.kind == 2;
+            let (raw, _) = checked_inode(volume.block(0, inode_block(&sb, number)?)?, &sb, number, is_dir)?;
+            if !is_dir && u16le(&raw, 26)? != 1 { return Err(Unsupported); }
+        }
+        Ok(())
+    })();
+    if matches!(result, Ok(()) | Err(NotFound | NotPublic | NotDir | DirFull | Unsupported)) {
+        recheck(volume, &sb)?;
+    }
+    result
 }
 
 fn read_child(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
@@ -446,6 +527,34 @@ pub unsafe extern "C" fn os_ext4_public_path_v1(path: *const u8, length: u32) ->
 #[no_mangle]
 pub unsafe extern "C" fn os_ext4_nested_path_v1(path: *const u8, length: u32) -> bool {
     file_path(path, length, COMPONENTS).is_ok()
+}
+
+unsafe fn dir_path<'a>(path: *const u8, length: u32) -> Check<Parts<'a>> {
+    if !path.is_null() && length == 1 && *path == b'/' { return Ok(Parts(None)); }
+    file_path(path, length, COMPONENTS)
+}
+
+/// # Safety
+/// The path is a live, initialized kernel span of length bytes.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_dir_path_v1(path: *const u8, length: u32) -> bool {
+    dir_path(path, length).is_ok()
+}
+
+/// # Safety
+/// Same synchronous loan and disjoint kernel spans as the file provider.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_list_public_dir_v1(view: *const View, path: *const u8,
+    length: u32, expected: *const Guid, out: *mut DirCapture) -> Status {
+    if out.is_null() || !out.is_aligned() { return Invalid; }
+    out.write_bytes(0, 1);
+    if expected.is_null() { return Invalid; }
+    let result = dir_path(path, length)
+        .and_then(|parts| volume(view).and_then(|mut v| list_public(&mut v, parts, *expected, &mut *out)));
+    match result {
+        Ok(()) => Status::Ok,
+        Err(status) => { out.write_bytes(0, 1); status }
+    }
 }
 
 unsafe fn volume<'a>(view: *const View) -> Check<Volume<'a>> {

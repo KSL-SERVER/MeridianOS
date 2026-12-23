@@ -315,6 +315,7 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
+$(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs
 
 $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/early_plan.rs
 $(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs src/kernel/user_copy.rs

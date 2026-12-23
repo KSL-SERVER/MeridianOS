@@ -189,7 +189,7 @@ pub unsafe extern "C" fn os_vfs_open_trial_disk_impl_v1(
     })
 }
 
-fn revoke_on_failure(trial: &mut Trial, status: i32) {
+pub(super) fn revoke_on_failure(trial: &mut Trial, status: i32) {
     if matches!(status, UNVERIFIED | CONFLICT | IO | UNAVAILABLE | MISMATCH) {
         trial.disk_ready = false;
         trial.partuuid = [0; PARTUUID_LEN];
@@ -208,8 +208,9 @@ fn disk_open(state: &mut State, owner: u64, path: &[u8], out: *mut Opened, read:
     status
 }
 
-pub(super) fn bound_dir_status(state: &State) -> i32 {
-    if state.binding.trial != state.trial.token || !state.trial.disk_ready { UNVERIFIED } else { UNSUPPORTED }
+pub(super) fn bound_dir_identity(state: &State) -> Result<([u8; PARTUUID_LEN], [u8; FS_UUID_LEN]), i32> {
+    if state.binding.trial != state.trial.token || !state.trial.disk_ready { return Err(UNVERIFIED); }
+    Ok((state.trial.partuuid, state.trial.fsuuid))
 }
 
 pub(super) fn open_bound(state: &mut State, owner: u64, path: &[u8],

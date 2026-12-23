@@ -30,10 +30,11 @@ unsafe extern "C" {
     fn os_vfs_provider_directory_v1(backend: u32, path: *const u8, len: u32, out: *mut DirCapture) -> i32;
 }
 
-fn capture(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut DirOpened) -> i32 {
+fn capture(state: &mut State, owner: u64, backend: u32, out: *mut DirOpened,
+           fill: impl FnOnce(&mut DirCapture) -> i32) -> i32 {
     let Some(slot) = state.dirs.iter_mut().find(|slot| slot.token == 0) else { return FULL; };
     let Some(next) = state.issued.checked_add(1) else { return FULL; };
-    let rc = unsafe { os_vfs_provider_directory_v1(backend, path.as_ptr(), path.len() as u32, &mut slot.contents) };
+    let rc = fill(&mut slot.contents);
     if rc != OK || slot.contents.count as usize > DIR_ENTRIES || !slot.contents.valid() {
         let oversized = slot.contents.count as usize > DIR_ENTRIES;
         *slot = Slot::EMPTY;
@@ -46,6 +47,12 @@ fn capture(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut D
     OK
 }
 
+fn legacy_capture(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut DirOpened) -> i32 {
+    capture(state, owner, backend, out, |dst| unsafe {
+        os_vfs_provider_directory_v1(backend, path.as_ptr(), path.len() as u32, dst)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_vfs_open_dir_v1(
     owner: u64, backend: u32, path: *const u8, len: u32, out: *mut DirOpened,
@@ -54,12 +61,21 @@ pub unsafe extern "C" fn os_vfs_open_dir_v1(
     unsafe { out.write(DirOpened::EMPTY); }
     if owner == 0 || !matches!(backend, RAMFS | DATA) { return INVALID; }
     let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
-    with_state(|state| capture(state, owner, backend, path, out))
+    with_state(|state| legacy_capture(state, owner, backend, path, out))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_vfs_open_dir_path_v1(
     owner: u64, path: *const u8, len: u32, out: *mut DirOpened,
+) -> i32 {
+    unsafe { os_vfs_open_dir_path_impl_v1(owner, path, len, out, None) }
+}
+
+type DiskDirRead = unsafe extern "C" fn(*const u8, *const u8, *const u8, u32, *mut DirCapture) -> i32;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_open_dir_path_impl_v1(
+    owner: u64, path: *const u8, len: u32, out: *mut DirOpened, read: Option<DiskDirRead>,
 ) -> i32 {
     if !valid_out(out) { return INVALID; }
     unsafe { out.write(DirOpened::EMPTY); }
@@ -67,9 +83,20 @@ pub unsafe extern "C" fn os_vfs_open_dir_path_v1(
     let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
     if !canonical(path) { return INVALID; }
     with_state(|state| {
-        if state.binding.active() { return vfs_trial::bound_dir_status(state); }
+        if state.binding.active() {
+            let (key, uuid) = match vfs_trial::bound_dir_identity(state) {
+                Ok(identity) => identity,
+                Err(rc) => return rc,
+            };
+            let Some(read) = read else { return UNSUPPORTED; };
+            let rc = capture(state, owner, EXT4, out, |dst| unsafe {
+                read(key.as_ptr(), uuid.as_ptr(), path.as_ptr(), path.len() as u32, dst)
+            });
+            vfs_trial::revoke_on_failure(&mut state.trial, rc);
+            return rc;
+        }
         match legacy_route(state, path) {
-            Ok((backend, path)) => capture(state, owner, backend, path, out),
+            Ok((backend, path)) => legacy_capture(state, owner, backend, path, out),
             Err(IS_DIR) => UNSUPPORTED, // /mnt is a synthetic routing anchor
             Err(rc) => rc,
         }

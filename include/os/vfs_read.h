@@ -163,7 +163,10 @@ struct os_vfs_module_v1 {
      * rules. Explicit backend open bypasses the namespace. open_dir_path
      * uses the existing absolute routing but does not enumerate synthetic
      * anchors or merge mount points; root rows are backend contents, not
-     * a mount table. Bound ext4 directories are unsupported; no fallback.
+     * a mount table. Bound ext4 directories use the optional ext4 provider
+     * and verify the bound volume on open; no fallback. Missing providers
+     * leave ext4 listing unsupported. Identity/I/O errors revoke the bound
+     * disk view, not existing snapshots.
      * Exceeding the snapshot bound fails with FULL and no partial handle.
      * read_dir_entry is zero-based and immutable: index == count is END;
      * greater is RANGE. Valid output records are cleared on any non-OK.

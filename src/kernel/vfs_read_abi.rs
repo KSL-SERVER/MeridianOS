@@ -34,7 +34,7 @@ const NAME_MAX: usize = 31;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DirEntry {
-    kind: u32,
+    pub kind: u32,
     len: u32,
     name: [u8; NAME_MAX + 1],
 }

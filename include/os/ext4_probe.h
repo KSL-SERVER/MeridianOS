@@ -14,7 +14,8 @@ struct os_ext4_report_v1 {
 enum os_ext4_status_v1 {
     OS_EXT4_OK = 0, OS_EXT4_INVALID, OS_EXT4_UNSUPPORTED, OS_EXT4_DIRTY,
     OS_EXT4_CORRUPT, OS_EXT4_DUPLICATE, OS_EXT4_IO,
-    OS_EXT4_NOT_FOUND, OS_EXT4_NOT_PUBLIC, OS_EXT4_IDENTITY, OS_EXT4_TOO_SMALL
+    OS_EXT4_NOT_FOUND, OS_EXT4_NOT_PUBLIC, OS_EXT4_IDENTITY, OS_EXT4_TOO_SMALL,
+    OS_EXT4_NOT_DIR, OS_EXT4_DIR_FULL
 };
 enum { OS_EXT4_PATH_MAX = 256, OS_EXT4_FILE_MAX = 1024, OS_EXT4_PATH_COMPONENTS = 5,
        OS_EXT4_BULK_MAX = 8192 };
@@ -31,6 +32,7 @@ struct os_ext4_file_info_v1 {
     uint8_t uuid[16];
     uint32_t inode, uid, gid, mode, size;
 };
+struct os_dir_capture_v1;
 struct os_ext4_module_v1 {
     struct os_module_iface_v1 abi;
     enum os_partuuid_status_v1 (*inspect)(const char *key, uint32_t length,
@@ -76,6 +78,13 @@ struct os_ext4_module_v1 {
         const struct os_ext4_path_v1 *path, const uint8_t expected_uuid[16],
         enum os_ext4_status_v1 *status, struct os_ext4_file_info_v1 *info,
         uint8_t *bytes, uint32_t capacity);
+    /* Optional synchronous directory provider. Same PARTUUID and required
+     * expected FS UUID as bulk, but permits "/". Ancestors require other+x,
+     * the target other+r+x. Only checked direct regular-file/directory
+     * types are reported, no dot entries or links. No partial result. */
+    enum os_partuuid_status_v1 (*list_public_dir)(const char *key, uint32_t length,
+        const struct os_ext4_path_v1 *path, const uint8_t expected_uuid[16],
+        enum os_ext4_status_v1 *status, struct os_dir_capture_v1 *out);
 };
 
 /* Private ABI. Valid, aligned, disjoint kernel buffers only. */
@@ -83,6 +92,7 @@ enum os_ext4_status_v1 os_ext4_probe_v1(const struct os_partition_view_v1 *view,
                                         struct os_ext4_report_v1 *out);
 bool os_ext4_public_path_v1(const uint8_t *path, uint32_t length);
 bool os_ext4_nested_path_v1(const uint8_t *path, uint32_t length);
+bool os_ext4_dir_path_v1(const uint8_t *path, uint32_t length);
 enum os_ext4_status_v1 os_ext4_read_public_file_v1(const struct os_partition_view_v1 *view,
                                                   const uint8_t *path, uint32_t path_length,
                                                   struct os_ext4_file_v1 *out);
@@ -92,4 +102,7 @@ enum os_ext4_status_v1 os_ext4_read_public_path_v1(const struct os_partition_vie
 enum os_ext4_status_v1 os_ext4_read_public_bulk_v1(const struct os_partition_view_v1 *view,
     const uint8_t *path, uint32_t length, const uint8_t expected_uuid[16],
     struct os_ext4_file_info_v1 *info, uint8_t *bytes, uint32_t capacity);
+enum os_ext4_status_v1 os_ext4_list_public_dir_v1(const struct os_partition_view_v1 *view,
+    const uint8_t *path, uint32_t length, const uint8_t expected_uuid[16],
+    struct os_dir_capture_v1 *out);
 #endif
