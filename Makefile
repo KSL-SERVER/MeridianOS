@@ -136,6 +136,11 @@ SDK_SCOPE_HEADER := $(SDK_SCOPE)/include/meridian/scope.h
 SDK_SCOPE_RUST_FFI := $(SDK_SCOPE)/share/meridian/rust/scope_v1.rs
 SDK_SCOPE_ARCHIVE := $(SDK_SCOPE)/lib/libmeridian_scope_v1.a
 SDK_SCOPE_OBJECT := $(BUILD)/sdk-objects/scope.o
+SDK_ARENA := $(BUILD)/sdk-arena
+SDK_ARENA_HEADER := $(SDK_ARENA)/include/meridian/arena.h
+SDK_ARENA_ARCHIVE := $(SDK_ARENA)/lib/libmeridian_arena_v1.a
+SDK_ARENA_OBJECT := $(BUILD)/sdk-objects/arena.o
+SDK_ARENA_RUST_FFI := $(SDK_ARENA)/share/meridian/rust/arena_v1.rs
 FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
           -fno-stack-protector -mno-stack-arg-probe -mno-red-zone \
           -mno-sse -mno-sse2 -mno-mmx -Wall -Wextra -Werror
@@ -497,7 +502,7 @@ HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
-.PHONY: all sdk sdk-dist sdk-scope iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
+.PHONY: all sdk sdk-dist sdk-scope sdk-arena iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
 
 sdk: $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
@@ -564,6 +569,34 @@ $(SDK_SCOPE_OBJECT): sdk/src/scope.cpp $(SDK_SCOPE_HEADER) Makefile
 	    -Wall -Wextra -Werror -I"$(SDK_SCOPE)/include" -c "$<" -o "$@"
 
 $(SDK_SCOPE_ARCHIVE): $(SDK_SCOPE_OBJECT)
+	@mkdir -p "$(@D)"
+	rm -f "$@.tmp"
+	$(SDK_AR) rcsD "$@.tmp" "$<"
+	mv -f "$@.tmp" "$@"
+
+# Optional caller-buffer arena; not part of the bytes dist or guest.
+sdk-arena: $(SDK_ARENA_HEADER) $(SDK_ARENA_ARCHIVE) $(SDK_ARENA_RUST_FFI) \
+           $(SDK_ARENA)/share/meridian/ARENA.md
+
+$(SDK_ARENA_HEADER): sdk/include/meridian/arena.h
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_ARENA)/share/meridian/ARENA.md: sdk/ARENA.md
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_ARENA_RUST_FFI): sdk/rust/arena_v1.rs
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_ARENA_OBJECT): sdk/src/arena.c $(SDK_ARENA_HEADER) Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) --target=$(SDK_TARGET) -std=c17 -O2 -ffreestanding -fno-builtin \
+	    -fno-stack-protector -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
+	    -Wall -Wextra -Werror -I"$(SDK_ARENA)/include" -c "$<" -o "$@"
+
+$(SDK_ARENA_ARCHIVE): $(SDK_ARENA_OBJECT)
 	@mkdir -p "$(@D)"
 	rm -f "$@.tmp"
 	$(SDK_AR) rcsD "$@.tmp" "$<"

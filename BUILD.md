@@ -55,6 +55,10 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 `make sdk-scope` 另行生成可复制的 `build/sdk-scope/`，需要 Clang++ C++17 和确定性归档工具。它通过普通 C ABI 函数显式执行有界初始化、调用及逆序清理。同一归档可供 C/C++ 和采用裸 FFI 的 Rust no_std 调用方链接；制作 SDK 本身无需 Rust 裸目标组件。与字节库的目标和产物分开，不进入默认构建/任何系统镜像，不提供自动构造、用户态入口、堆或标准库。接口及使用边界见 [作用域库说明](sdk/SCOPE.md)。
 
+## 可选 SDK 调用方缓冲区分配
+
+`make sdk-arena` 单独生成可复制的 `build/sdk-arena/`。它提供 C/C++ 与 Rust `no_std` 可共用的有界单线程字节 arena，缓冲区由调用方持有，按对齐向前分配并整体重置。不提供单块释放、擦除、堆或系统调用，不随默认 SDK 或系统镜像构建。接口与裸链接示例见 [arena 说明](sdk/ARENA.md)。
+
 ## 相关文档
 
 - [项目首页](README.md)
