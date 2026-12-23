@@ -131,6 +131,7 @@ OBJECTS += $(BUILD)/obj/src/kernel/sync.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/timer.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/irq.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/kvmem.rs.obj
+OBJECTS += $(BUILD)/obj/src/kernel/mmio.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/pci_io.rs.obj

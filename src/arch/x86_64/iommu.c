@@ -1,4 +1,3 @@
-#include <os/arch.h>
 #include <os/boot.h>
 #include <os/iommu.h>
 #include <os/log.h>
@@ -7,6 +6,7 @@
 #include "acpi_tables.h"
 #include "apic.h"
 #include "iommu_registers.h"
+#include "mmio.h"
 #include "pci_config.h"
 #include "tcg.h"
 
@@ -125,7 +125,43 @@ static bool probe_allowed(const struct os_boot_info *boot) {
         os_pci_walk(check_scope, &m);
         if (m.mismatch || m.count + 1 != unit.scopes) return false;
     }
-    return os_x86_map_ro_mmio_page_v1(Q35_VTD_PAGE);
+    return true;
+}
+
+// The sole v1 profile. Open admission only around the checked map request,
+// not during register reads, after failure, or for later DMA clients.
+static bool admitting;
+
+bool os_arch_mmio_admit_v1(const void *owner, uint64_t physical) {
+    return admitting && owner == &unit && physical == Q35_VTD_PAGE;
+}
+
+static bool read_status(uintptr_t base, size_t bytes, void *context) {
+    if (bytes != OS_PAGE_SIZE || vtd_version(base) != 0x10) return false;
+    const uint32_t status = vtd_global_status(base);
+    if (vtd_global_status(base) != status || vtd_version(base) != 0x10) return false;
+    *(uint32_t *)context = status;
+    return true;
+}
+
+static bool probe_status(const struct os_boot_info *boot, uint32_t *status) {
+    if (!probe_allowed(boot)) return false;
+    admitting = true;
+    struct os_mmio_lease_v1 lease = os_mmio_map_ro_v1(&unit, Q35_VTD_PAGE, OS_PAGE_SIZE);
+    admitting = false;
+    if (!lease.token) return false;
+    const struct os_mmio_info_v1 page = os_mmio_query_v1(lease);
+    const bool ok = page.physical == Q35_VTD_PAGE && page.bytes == OS_PAGE_SIZE &&
+                    (page.flags & ~OS_MMIO_NX_V1) == (OS_MMIO_RO_V1 | OS_MMIO_UC_V1) &&
+                    os_mmio_observe_v1(lease, read_status, status);
+    // Always retire the temporary view, including an invalid register sample.
+    // A failed removal retains the lease and cannot authorize direct DMA.
+    if (!os_mmio_unmap_v1(lease)) {
+        os_log("MM: VT-d observation retained; mapping mismatch\n");
+        return false;
+    }
+    os_log("MM: VT-d observation released\n");
+    return ok;
 }
 
 void os_iommu_init_v1(const struct os_boot_info *boot) {
@@ -140,11 +176,10 @@ void os_iommu_init_v1(const struct os_boot_info *boot) {
         info.status = "ACPI=DMAR translation=unverified";
         info.host_bits = unit.host_bits;
         info.scopes = unit.scopes;
-        if (!probe_allowed(boot) || vtd_version() != 0x10) break;
+        uint32_t status;
+        if (!probe_status(boot, &status)) break;
         // Only QEMU's stable reset state authorizes direct addressing.
         // TES=1 says nothing about the owner or coverage of any domain.
-        const uint32_t status = vtd_global_status();
-        if (vtd_global_status() != status || vtd_version() != 0x10) break;
         if (!status) {
             info.status = "ACPI=DMAR translation=disabled";
             info.direct = true;

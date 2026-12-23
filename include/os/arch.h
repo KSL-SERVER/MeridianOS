@@ -8,9 +8,9 @@
 #error "No HAL implementation for this target"
 #endif
 /* BSP initialization only, after os_paging_init. Add one 32-bit
- * device page, never alias RAM, scanout or another mapping. */
+ * device page permanently; above the PCI area only the fixed APIC pages
+ * are accepted. Never alias RAM, scanout or another mapping. */
 bool os_x86_map_mmio_page_v1(uint32_t physical);
-bool os_x86_map_ro_mmio_page_v1(uint32_t physical);
 
 static inline uint8_t os_in8(uint16_t port) {
     uint8_t value;

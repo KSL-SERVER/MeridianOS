@@ -6,7 +6,8 @@
 
 struct os_boot_info;
 
-/* BSP boot inventory, frozen before any DMA clients. The text is for
+/* BSP boot inventory, initialized from the first scheduler thread and
+ * frozen before any DMA clients. The text is for
  * diagnostics only. Only direct is an admission decision, and only for
  * trusted built-ins with coherent memory. No isolation backend exists.
  * A nonzero host_bits identifies the single segment-zero DRHD profile;

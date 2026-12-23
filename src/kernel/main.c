@@ -81,8 +81,9 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     if (!pci->cached)
         os_log("PCI: inventory limit exceeded; using full hardware scans\n");
     os_pci_init_extended_v1(info);
-    os_iommu_init_v1(info);
     os_scheduler_init();
+    // Temporary MMIO observations use the scheduler guard, before DMA clients.
+    os_iommu_init_v1(info);
     // The test device is optional. Boot never writes to disk.
     const bool storage = os_disk_init_v1();
     if (os_builtin_modules_boot_v1(&info->framebuffer, storage) != OS_MODULE_OK)

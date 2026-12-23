@@ -4,10 +4,13 @@
 #include <os/kvmem.h>
 #include <os/log.h>
 #include <os/x86_power.h>
+#include "apic.h"
+#include "mmio.h"
 
 #define PRESENT  UINT64_C(1)
 #define WRITABLE UINT64_C(2)
 #define UNCACHED UINT64_C(0x18) // PCD | PWT: PAT entry 3, checked before use
+#define ACCESSED UINT64_C(0x20)
 #define PS       UINT64_C(0x80) // page-size bit in a directory entry, not a PTE
 #define SIZE_2M  (UINT64_C(1) << 21)
 #define ADDRESS  UINT64_C(0x000ffffffffff000)
@@ -24,10 +27,22 @@
 #define VM_BASE UINT64_C(0xffff900000000000)
 enum { PTE_COUNT = 512, VM_TABLES = 16, VM_PAGES = VM_TABLES * PTE_COUNT,
        STACK_PAGES = 1024 };
-_Static_assert((VM_BASE & ((UINT64_C(1) << 39) - 1)) == 0 && VM_TABLES <= PTE_COUNT,
+_Static_assert((VM_BASE & ((UINT64_C(1) << 39) - 1)) == 0 && VM_TABLES < PTE_COUNT,
                "virtual window must fit the first page directory");
 static uint64_t *vm_tables[VM_TABLES];
 static uint64_t vm_flags, boot_guard_low, boot_guard_high;
+
+// Separate directory slot after the RAM window. Only PTE 1 is ever used,
+// with an unmapped page on either side. No aliases in the general allocator.
+#define OBSERVATION (VM_BASE + VM_TABLES * SIZE_2M + OS_PAGE_SIZE)
+static uint64_t *kernel_root, *observation_entry, *observation_table;
+_Static_assert(OS_PAGE_SIZE == 4096 && sizeof(struct os_mmio_lease_v1) == 16 &&
+               sizeof(struct os_mmio_info_v1) == 24 &&
+               offsetof(struct os_mmio_info_v1, flags) == 16, "MMIO v1 ABI");
+
+static void invalidate(uintptr_t address) {
+    __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+}
 
 // Snapshot only. Do not change firmware MTRRs or try to merge ranges
 // with different memory types (Intel SDM Vol. 3A, Large Page Size
@@ -114,6 +129,7 @@ static bool prepare_window(uint64_t *root, uint64_t data) {
         if (!vm_tables[i]) return false;
         directory[i] = (uintptr_t)vm_tables[i] | PRESENT | WRITABLE;
     }
+    observation_entry = &directory[VM_TABLES];
     vm_flags = PRESENT | WRITABLE | data; // supervisor, WB like the RAM alias
     return true;
 }
@@ -131,7 +147,7 @@ bool os_kvmem_map_page_v1(uintptr_t address) {
     uint64_t physical = os_kvmem_frame_alloc_v1();
     if (!physical) return false;
     *leaf = physical | vm_flags;
-    __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+    invalidate(address);
     return true;
 }
 
@@ -140,7 +156,7 @@ void os_kvmem_unmap_page_v1(uintptr_t address) {
     if (!leaf || !(*leaf & PRESENT)) os_panic("missing kernel virtual page");
     uint64_t physical = *leaf & ADDRESS;
     *leaf = 0;
-    __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+    invalidate(address);
     if (!os_kvmem_frame_free_v1(physical)) os_panic("invalid kernel virtual page owner");
 }
 
@@ -303,22 +319,79 @@ static bool map_runtime(uint64_t *root, uint64_t start, uint64_t end,
 }
 #endif
 
-static bool map_mmio_page(uint32_t physical, uint64_t access) {
-    if (physical < 0x100000 || physical % OS_PAGE_SIZE) return false;
-    uint64_t *root = (uint64_t *)(uintptr_t)os_page_root();
-    const uint64_t flags = access | UNCACHED | (vm_flags & NO_EXEC);
-    if (!identity_map(root, physical, (uint64_t)physical + OS_PAGE_SIZE, flags, NULL))
+// The permanent writable path is only for device/ECAM pages below the
+// controller area and the two fixed APIC pages. Never expose a temporary
+// page through its physical address, even with matching cache attributes.
+bool os_x86_map_mmio_page_v1(uint32_t physical) {
+    if (physical < 0x100000 || physical % OS_PAGE_SIZE ||
+        (physical > PC_IOAPIC_BASE && physical != PC_LAPIC_BASE) ||
+        (observation_table && (observation_table[1] & ADDRESS) == physical)) return false;
+    if (!kernel_root || os_page_root() != (uintptr_t)kernel_root) return false;
+    const uint64_t flags = WRITABLE | UNCACHED | (vm_flags & NO_EXEC);
+    if (!identity_map(kernel_root, physical, (uint64_t)physical + OS_PAGE_SIZE, flags, NULL))
         return false;
-    __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)physical) : "memory");
+    invalidate(physical);
     return true;
 }
 
-bool os_x86_map_mmio_page_v1(uint32_t physical) {
-    return map_mmio_page(physical, WRITABLE);
+// RAM (including KVMEM frames), PE, scanout, firmware and permanent MMIO
+// mappings all have identity entries. A missing leaf alone isn't enough:
+// reject large leaves, nonempty non-present entries and image guard holes.
+static bool observation_allowed(uint64_t physical) {
+    if (!kernel_root || os_page_root() != (uintptr_t)kernel_root ||
+        physical < 0x100000 || physical > UINT32_MAX || physical % OS_PAGE_SIZE ||
+        physical == boot_guard_low || physical == boot_guard_high ||
+        directory_entry(kernel_root, OBSERVATION, false) != observation_entry)
+        return false;
+    const uint64_t *table = kernel_root;
+    for (unsigned shift = 39; ; shift -= 9) {
+        uint64_t entry = table[(physical >> shift) & 511];
+        if (!entry) return true;
+        if (shift == 12 || !(entry & PRESENT) || (entry & PS)) return false;
+        table = (const uint64_t *)(uintptr_t)(entry & ADDRESS);
+    }
 }
 
-bool os_x86_map_ro_mmio_page_v1(uint32_t physical) {
-    return map_mmio_page(physical, 0);
+static bool observation_intact(void) {
+    return observation_table &&
+           (*observation_entry & ~ACCESSED) == ((uintptr_t)observation_table | PRESENT) &&
+           !observation_table[0] && !observation_table[2];
+}
+
+static uint64_t observation_leaf(uint64_t physical) {
+    return physical | PRESENT | UNCACHED | (vm_flags & NO_EXEC);
+}
+
+uint32_t os_arch_mmio_install_v1(const void *owner, uint64_t physical, size_t bytes) {
+    if (bytes != OS_PAGE_SIZE || !os_arch_mmio_admit_v1(owner, physical) ||
+        !observation_allowed(physical)) return 0;
+    // At most one extra low table frame is pinned, only on first use.
+    // Failure must not affect the RAM window or require a new boot.
+    if (!observation_table) {
+        if (*observation_entry) return 0;
+        observation_table = new_table();
+        if (!observation_table) return 0;
+        *observation_entry = (uintptr_t)observation_table | PRESENT;
+    }
+    if (!observation_intact() || observation_table[1]) return 0;
+    observation_table[1] = observation_leaf(physical);
+    invalidate(OBSERVATION);
+    return OS_MMIO_RO_V1 | OS_MMIO_UC_V1 | (vm_flags & NO_EXEC ? OS_MMIO_NX_V1 : 0);
+}
+
+uintptr_t os_arch_mmio_view_v1(uint64_t physical) {
+    // Only the processor-set Accessed bit may differ. A dirty, writable,
+    // user, wrong-cache or foreign leaf is never treated as our mapping.
+    if (!observation_allowed(physical) || !observation_intact() ||
+        (observation_table[1] & ~ACCESSED) != observation_leaf(physical)) return 0;
+    return OBSERVATION;
+}
+
+bool os_arch_mmio_remove_v1(uint64_t physical) {
+    if (!os_arch_mmio_view_v1(physical)) return false;
+    observation_table[1] = 0;
+    invalidate(OBSERVATION);
+    return true; // The device page is not an allocatable RAM frame.
 }
 
 bool os_paging_init(const struct os_boot_info *boot) {
@@ -378,6 +451,7 @@ bool os_paging_init(const struct os_boot_info *boot) {
     os_log("MM: 2 MiB identity leaves="); os_log_uint(policy.leaves);
     os_log(" PE splits="); os_log_uint(policy.splits);
     os_log(large ? "\n" : " (PSE or cache policy unavailable; 4 KiB only)\n");
+    kernel_root = root;
     os_memory_identity_ready_v1();
     return os_kvmem_init_v1(VM_BASE, OS_PAGE_SIZE, STACK_PAGES, VM_PAGES);
 }

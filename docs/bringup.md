@@ -84,6 +84,8 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 - `ACPI=DMAR translation=disabled direct=allowed`：仅在[受控 Q35 条件](design.md#内存中断与设备)下核实 VT-d 处于关闭状态。`host-bits` 及 `scopes` 来自固件声明，不是可用 DMA 位宽或已隔离设备数。
 - `direct=blocked`：可能是无可核实的 ACPI 清单、表冲突、仅识别了 IVRS/VIOT、DMAR 不符合受控布局或转换已启用。系统跳过 Virtio 和 AHCI 存储接管，保留 TTY；默认文件后端为易失 RAMFS。不要绕过拒绝尝试写盘。诊断信息不反映固件此前是否启用过设备。
 
+引导日志 `MM: VT-d observation released` 只表示临时寄存器页已撤销，读数无效时也会出现。若显示 `observation retained`，表示无法确认映射归属，保留登记并禁止直连。都以随后 `IOMMU:` 行的 `direct` 为准。
+
 在不挂载真实磁盘的单核 Q35 TCG 虚拟机中，从 Live 光盘启动后运行 `pci iommu`。去掉 `-device intel-iommu` 可对照未报告场景。
 
 ```sh
