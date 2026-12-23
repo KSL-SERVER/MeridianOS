@@ -472,6 +472,7 @@ struct snapshot_files_v1 {
     os_file_probe_directory_v1 *probe_directory;
 #endif
     os_file_rename_noreplace_v1 *rename_noreplace;
+    os_file_rename_noreplace_v1 *rename_replace;
 };
 #endif
 
@@ -514,9 +515,9 @@ static const struct snapshot_files_v1 ram = {
     os_ramfs_atomic_write_result_v1, os_ramfs_probe_directory_v1,
 #endif
 #if OS_RAMFS_RENAME
-    os_ramfs_rename_noreplace_v1,
+    os_ramfs_rename_noreplace_v1, os_ramfs_rename_replace_v1,
 #else
-    NULL,
+    NULL, NULL,
 #endif
 };
 #endif
@@ -529,7 +530,7 @@ static const struct snapshot_files_v1 fat = {
 #if OS_RAMFS_NOTIFY
     NULL, NULL,
 #endif
-    NULL,
+    NULL, NULL,
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -810,6 +811,7 @@ _Static_assert(sizeof(struct os_vfs_watch_revision_v1) == 16 && sizeof(struct os
 
 #if OS_RAMFS_RENAME
 extern int32_t os_vfs_rename_ramfs_noreplace_v1(uint64_t, const char *, uint32_t, const char *, uint32_t);
+extern int32_t os_vfs_rename_ramfs_replace_v1(uint64_t, const char *, uint32_t, const char *, uint32_t);
 #endif
 
 static const struct os_vfs_module_v1 vfs = {
@@ -848,9 +850,9 @@ static const struct os_vfs_module_v1 vfs = {
     NULL, NULL, NULL, NULL, NULL, NULL,
 #endif
 #if OS_RAMFS_RENAME
-    os_vfs_rename_ramfs_noreplace_v1,
+    os_vfs_rename_ramfs_noreplace_v1, os_vfs_rename_ramfs_replace_v1,
 #else
-    NULL,
+    NULL, NULL,
 #endif
 };
 
@@ -946,18 +948,30 @@ int32_t os_vfs_provider_atomic_write_v1(uint32_t mode, const uint8_t *path, uint
 #endif
 
 #if OS_RAMFS_RENAME
-int32_t os_vfs_provider_rename_noreplace_v1(const uint8_t *from, uint32_t from_len,
-                                            const uint8_t *to, uint32_t to_len) {
+static int32_t rename_ramfs_provider(bool replace, const uint8_t *from, uint32_t from_len,
+                                      const uint8_t *to, uint32_t to_len) {
     struct os_module_ref_v1 ref;
-    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    const size_t prefix = replace ? sizeof(struct snapshot_files_v1) :
+        offsetof(struct snapshot_files_v1, rename_replace);
+    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, prefix, &ref);
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
-    const int32_t status = files->rename_noreplace
-        ? files->rename_noreplace(from, from_len, to, to_len) : OS_VFS_UNAVAILABLE;
+    os_file_rename_noreplace_v1 *const hook = replace ? files->rename_replace : files->rename_noreplace;
+    const int32_t status = hook ? hook(from, from_len, to, to_len) : OS_VFS_UNAVAILABLE;
     /* As for atomic write, never report failure after publication. */
     (void)os_module_release_v1(ref.token);
     return status;
+}
+
+int32_t os_vfs_provider_rename_noreplace_v1(const uint8_t *from, uint32_t from_len,
+                                            const uint8_t *to, uint32_t to_len) {
+    return rename_ramfs_provider(false, from, from_len, to, to_len);
+}
+
+int32_t os_vfs_provider_rename_replace_v1(const uint8_t *from, uint32_t from_len,
+                                          const uint8_t *to, uint32_t to_len) {
+    return rename_ramfs_provider(true, from, from_len, to, to_len);
 }
 #endif
 #endif

@@ -36,5 +36,6 @@ os_file_probe_directory_v1 os_ramfs_probe_directory_v1;
 #endif
 #if OS_RAMFS_RENAME
 os_file_rename_noreplace_v1 os_ramfs_rename_noreplace_v1;
+os_file_rename_noreplace_v1 os_ramfs_rename_replace_v1;
 #endif
 #endif

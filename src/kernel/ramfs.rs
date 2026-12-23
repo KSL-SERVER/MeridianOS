@@ -239,18 +239,32 @@ impl Fs {
     }
 
     #[cfg(os_ramfs_rename)]
-    fn rename_noreplace(&mut self, from: &[u8], to: &[u8]) -> Result<()> {
+    fn rename_file(&mut self, from: &[u8], to: &[u8], replace: bool) -> Result<()> {
         let source = self.locate(ROOT, from, false)?;
         let id = source.id.ok_or(Missing)?;
         if self.get(id)?.kind != FILE { return Err(IsDir); }
         let dest = self.locate(ROOT, to, false)?;
         self.writable(source.parent, source.name)?;
         self.writable(dest.parent, dest.name)?;
-        if dest.id.is_some() { return Err(Exists); }
-        // Unlike Shell mv, a directory destination is never shorthand.
-        // Both resolved parents belong to this Fs. Rename only this node;
-        // no body copy, allocation, second publication, or follow-up I/O.
-        self.get_mut(id)?.rename(dest.parent, dest.name);
+        if !replace {
+            if dest.id.is_some() { return Err(Exists); }
+            // A directory destination is never shorthand.
+            self.get_mut(id)?.rename(dest.parent, dest.name);
+            return Ok(());
+        }
+        let old = dest.id.ok_or(Missing)?;
+        if old == id { return Err(Invalid); }
+        if self.get(old)?.kind != FILE { return Err(IsDir); }
+        // Obtain both different live nodes before changing either. Both
+        // edits are the same RAMFS critical section: no body copy, temporary
+        // slot, late failure, or intermediate state visible to readers.
+        let (low, high) = (id.min(old), id.max(old));
+        let (before, after) = self.nodes.split_at_mut_checked(high).ok_or(Invalid)?;
+        let lo = before.get_mut(low).ok_or(Invalid)?;
+        let hi = after.first_mut().ok_or(Invalid)?;
+        let (src, overwritten) = if id == low { (lo, hi) } else { (hi, lo) };
+        src.rename(dest.parent, dest.name);
+        *overwritten = Node::EMPTY;
         Ok(())
     }
 
@@ -653,6 +667,21 @@ pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
 pub unsafe extern "C" fn os_ramfs_rename_noreplace_v1(
     from: *const u8, from_len: u32, to: *const u8, to_len: u32,
 ) -> i32 {
+    unsafe { rename_endpoints(false, from, from_len, to, to_len) }
+}
+
+/// # Safety
+/// The trusted provider caller holds valid readable spans for both paths.
+#[cfg(os_ramfs_rename)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_rename_replace_v1(
+    from: *const u8, from_len: u32, to: *const u8, to_len: u32,
+) -> i32 {
+    unsafe { rename_endpoints(true, from, from_len, to, to_len) }
+}
+
+#[cfg(os_ramfs_rename)]
+unsafe fn rename_endpoints(replace: bool, from: *const u8, from_len: u32, to: *const u8, to_len: u32) -> i32 {
     let Some(from) = (unsafe { vfs::absolute_path(from, from_len) }) else { return vfs::INVALID; };
     let Some(to) = (unsafe { vfs::absolute_path(to, to_len) }) else { return vfs::INVALID; };
     for path in [from, to] {
@@ -661,7 +690,7 @@ pub unsafe extern "C" fn os_ramfs_rename_noreplace_v1(
     }
     let mut status = vfs::BUSY;
     access(0, |fs, _| {
-        status = match fs.rename_noreplace(from, to) {
+        status = match fs.rename_file(from, to, replace) {
             Ok(()) => vfs::OK,
             Err(Missing) => vfs::NOT_FOUND,
             Err(NotDir) => vfs::NOT_DIR,

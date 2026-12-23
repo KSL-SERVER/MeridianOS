@@ -247,7 +247,7 @@ struct os_vfs_module_v1 {
      * at bind). Reserved DATA and /dev paths are excluded. Committed
      * create/overwrite/replace/append via write_file_path notify. With
      * RAMFS_RENAME also enabled, either exact endpoint of a committed
-     * rename_ramfs_noreplace notifies. Shell mv, other writers, deletes,
+     * rename_ramfs_noreplace or rename_ramfs_replace notifies. Shell mv, other writers, deletes,
      * directory operations, ext4 and DATA do not notify.
      *
      * READABLE means re-read with a new normal RAMFS snapshot, not that
@@ -270,7 +270,7 @@ struct os_vfs_module_v1 {
      * (including /) must exist at bind; missing, non-directory and reserved
      * paths return INVALID. Only VFS writes creating a regular direct child
      * notify for writes. With RAMFS_RENAME also enabled, committed
-     * rename_ramfs_noreplace notifies either exact direct parent, once
+     * rename_ramfs_noreplace or rename_ramfs_replace notifies either exact direct parent, once
      * when both endpoints share it. Existing-file writes, other parents,
      * mkdir, remove and Shell mv do not notify. Watches a logical path,
      * not an inode: a later direct
@@ -298,6 +298,17 @@ struct os_vfs_module_v1 {
      * No persistent I/O or permission changes. */
     int32_t (*rename_ramfs_noreplace)(uint64_t owner, const char *from, uint32_t from_len,
                                        const char *to, uint32_t to_len);
+
+    /* Optional v1 tail under the same RAMFS_RENAME option. Both endpoints
+     * must already be different RAMFS regular files. A source identical
+     * to its destination returns INVALID, a missing endpoint NOT_FOUND,
+     * a directory endpoint IS_DIR, and an active edit on either BUSY.
+     * One RAMFS lock protects validation and commit: the source name is
+     * removed and its bytes appear at the destination. Prior snapshots
+     * are not changed. Ownership, paths, reserved namespaces and watch
+     * rules are as for no-replace. No file locks, CAS or durable save. */
+    int32_t (*rename_ramfs_replace)(uint64_t owner, const char *from, uint32_t from_len,
+                                     const char *to, uint32_t to_len);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.

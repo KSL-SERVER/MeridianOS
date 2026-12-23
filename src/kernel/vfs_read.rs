@@ -136,6 +136,9 @@ unsafe extern "C" {
     #[cfg(os_ramfs_rename)]
     fn os_vfs_provider_rename_noreplace_v1(from: *const u8, from_len: u32,
                                            to: *const u8, to_len: u32) -> i32;
+    #[cfg(os_ramfs_rename)]
+    fn os_vfs_provider_rename_replace_v1(from: *const u8, from_len: u32,
+                                         to: *const u8, to_len: u32) -> i32;
     fn os_vfs_provider_snapshot_v1(backend: u32, path: *const u8, len: u32, file: *mut Snapshot) -> i32;
     #[cfg(not(os_ramfs_notify))]
     fn os_vfs_provider_atomic_write_v1(mode: u32, path: *const u8, len: u32,
@@ -358,6 +361,22 @@ pub unsafe extern "C" fn os_vfs_write_file_path_v1(
 pub unsafe extern "C" fn os_vfs_rename_ramfs_noreplace_v1(
     owner: u64, from: *const u8, from_len: u32, to: *const u8, to_len: u32,
 ) -> i32 {
+    unsafe { rename_ramfs(false, owner, from, from_len, to, to_len) }
+}
+
+/// # Safety
+/// Trusted console service with a VFS reference and valid path spans.
+#[cfg(os_ramfs_rename)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_rename_ramfs_replace_v1(
+    owner: u64, from: *const u8, from_len: u32, to: *const u8, to_len: u32,
+) -> i32 {
+    unsafe { rename_ramfs(true, owner, from, from_len, to, to_len) }
+}
+
+#[cfg(os_ramfs_rename)]
+unsafe fn rename_ramfs(replace: bool, owner: u64, from: *const u8, from_len: u32,
+                       to: *const u8, to_len: u32) -> i32 {
     if owner == 0 || !unsafe { os_scheduler_service_context_v1() } { return INVALID; }
     let Some(from) = (unsafe { absolute_path(from, from_len) }) else { return INVALID; };
     let Some(to) = (unsafe { absolute_path(to, to_len) }) else { return INVALID; };
@@ -370,7 +389,9 @@ pub unsafe extern "C" fn os_vfs_rename_ramfs_noreplace_v1(
         // provider/lease dies. Do not resolve through it or try another FS.
         if state.binding.active() { return READ_ONLY; }
         if !unsafe { os_vfs_root_ready_v1() } { return UNAVAILABLE; }
-        let status = unsafe { os_vfs_provider_rename_noreplace_v1(from.as_ptr(), from_len, to.as_ptr(), to_len) };
+        let provider = if replace { os_vfs_provider_rename_replace_v1 }
+                       else { os_vfs_provider_rename_noreplace_v1 };
+        let status = unsafe { provider(from.as_ptr(), from_len, to.as_ptr(), to_len) };
         // Only the successful locked RAMFS transaction warrants this hint.
         // A withdrawn source or publication failure cannot undo the commit
         // or turn it into a failed rename. The watch retains its new revision.
