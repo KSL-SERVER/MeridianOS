@@ -47,6 +47,13 @@ static struct thread *current;
 static os_thread_id next_id = 1;
 static uint64_t reclaimed;
 
+#if OS_WORKER_EVENTS
+/* Exactly one explicit watch. No own reference to the thread/stack and no
+ * calls into events from scheduler code. This mailbox is BSP-only. */
+static os_thread_id notice_thread;
+static bool notice_ready;
+#endif
+
 os_thread_id os_thread_current_v1(void) {
     return current && os_arch_interrupts_enabled() ? current->id : 0;
 }
@@ -317,6 +324,47 @@ bool os_thread_retired_v1(os_thread_id id) {
 }
 #endif
 
+#if OS_WORKER_EVENTS
+/* Private v1 scheduler/event adapter. Registration is IRQ-atomic while the
+ * event service also holds the BSP dispatch guard. Values are agreed with
+ * event_set.rs: stale=0, armed=1, already exited=2, ineligible=3, busy=4. */
+uint32_t os_scheduler_worker_notice_arm_v1(os_thread_id id) {
+    if (!id || !os_thread_current_v1() || !current->slice.depth) return 3;
+    os_interrupts_disable();
+    const struct thread *target = lookup(id);
+    uint32_t status = 0;
+    if (target) {
+        if (target->slot < FIRST_WORKER || target->slice.priority) status = 3;
+        else if (notice_thread) status = 4;
+        else if (target->state == EXITED) status = 2;
+        else {
+            notice_thread = id;
+            notice_ready = false;
+            status = 1;
+        }
+    }
+    os_arch_interrupts_enable_v1();
+    return status;
+}
+
+void os_scheduler_worker_notice_withdraw_v1(os_thread_id id) {
+    if (!os_thread_current_v1() || !current->slice.depth)
+        os_panic("worker notice requires dispatch guard");
+    if (notice_thread == id) {
+        notice_ready = false;
+        notice_thread = 0;
+    }
+}
+
+os_thread_id os_scheduler_worker_notice_pending_v1(void) {
+    /* This sole reader runs on the cooperative service thread; neither IRQ
+     * nor the scheduler tick writes the mailbox. The exit path cannot be
+     * running until control dispatches away from this thread. */
+    if (!os_scheduler_service_context_v1()) return 0;
+    return notice_ready ? notice_thread : 0;
+}
+#endif
+
 void os_thread_yield(void) {
     require_switchable();
     os_interrupts_disable();
@@ -353,6 +401,11 @@ _Noreturn void os_thread_exit(void) {
     require_no_mutexes(current);
     if (current->slot < FIRST_WORKER) os_panic("system thread exited");
     if (current->slice.depth) os_panic("blocking with preemption disabled");
+#if OS_WORKER_EVENTS
+    /* Just latch the exact ID's departure here. Actual event publication
+     * runs later with IRQs enabled, after this stack cannot resume. */
+    if (notice_thread == current->id) notice_ready = true;
+#endif
     if (current->waiter) current->waiter->state = READY;
     dispatch_locked(EXITED, false);
     os_panic("exited thread resumed");

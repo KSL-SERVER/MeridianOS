@@ -14,6 +14,8 @@ extern "C" {
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_scheduler_service_context_v1() -> bool;
+    #[cfg(os_worker_events)]
+    fn os_event_worker_publish_v1() -> bool;
     fn os_thread_park_v1(queue: *const c_void, deadline: u64) -> u32;
 }
 
@@ -160,6 +162,12 @@ pub unsafe extern "C" fn os_timer_poll_v1() -> bool {
     if !os_scheduler_service_context_v1() {
         return false;
     }
+    // Reuse the existing interruptible console pump, without arming a
+    // timer for worker exit or registering any callback with the scheduler.
+    #[cfg(os_worker_events)]
+    let notified = os_event_worker_publish_v1();
+    #[cfg(not(os_worker_events))]
+    let notified = false;
     let Some((owner, token, work)) = guarded(|q| {
         if q.pending == 0 || q.running.token != 0 {
             return None;
@@ -177,8 +185,8 @@ pub unsafe extern "C" fn os_timer_poll_v1() -> bool {
         *slot = EMPTY;
         q.pending -= 1;
         Some((q.running.owner, q.running.token, work))
-    }).flatten() else { return false };
+    }).flatten() else { return notified };
 
     work(owner, token);
-    guarded(|q| q.running = EMPTY).is_some()
+    guarded(|q| q.running = EMPTY).is_some() || notified
 }

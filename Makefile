@@ -295,6 +295,16 @@ else ifneq ($(CONFIG_EVENTS),0)
 $(error CONFIG_EVENTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_CONFIG_EVENTS=$(CONFIG_EVENTS)
+# Optional one-slot typed observer for cooperative kernel worker exit.
+WORKER_EVENTS ?= $(EVENT_SETS)
+ifeq ($(WORKER_EVENTS),1)
+ifneq ($(EVENT_SETS),1)
+$(error WORKER_EVENTS=1 requires EVENT_SETS=1)
+endif
+else ifneq ($(WORKER_EVENTS),0)
+$(error WORKER_EVENTS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_WORKER_EVENTS=$(WORKER_EVENTS)
 # The bridge can be cut without removing either provider.
 PIPE_FD_EVENTS ?= $(if $(filter 11,$(PIPE_FDS)$(EVENT_SETS)),1,0)
 ifeq ($(PIPE_FD_EVENTS),1)
@@ -424,7 +434,10 @@ $(SDK_BYTES_ARCHIVE): $(SDK)/obj/bytes.o
 ifeq ($(PTY_PAIRS)$(EVENT_SETS),11)
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS := --cfg os_pty_events
 endif
-$(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: $(SHELL_CONFIG)
+$(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/timer.rs.obj: $(SHELL_CONFIG)
+ifeq ($(WORKER_EVENTS),1)
+$(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/timer.rs.obj: RUST_MODULE_FLAGS += --cfg os_worker_events
+endif
 ifeq ($(PIPE_FDS),1)
 $(BUILD)/obj/src/kernel/pipe.rs.obj: RUST_MODULE_FLAGS := --cfg os_pipe_fds
 endif

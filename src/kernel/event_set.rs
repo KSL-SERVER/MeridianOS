@@ -19,6 +19,8 @@ const PROVIDER_EOF: u32 = READABLE | 4;
 const SOURCE_CONFIG: u32 = 4;
 #[cfg(os_ramfs_notify)]
 const SOURCE_RAMFS: u32 = 5;
+#[cfg(os_worker_events)]
+const SOURCE_WORKER: u32 = 6;
 #[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify))]
 const PROVIDER_CLOSED: u32 = 8;
 
@@ -53,6 +55,12 @@ extern "C" {
     fn os_clock_deadline_tick_v1(ns: u64, out: *mut u64) -> bool;
     fn os_timer_arm_v1(owner: *mut c_void, ns: u64, work: Option<TimerWork>) -> u64;
     fn os_timer_cancel_v1(owner: *mut c_void, token: u64) -> u32;
+    #[cfg(os_worker_events)]
+    fn os_scheduler_worker_notice_arm_v1(thread: u64) -> u32;
+    #[cfg(os_worker_events)]
+    fn os_scheduler_worker_notice_withdraw_v1(thread: u64);
+    #[cfg(os_worker_events)]
+    fn os_scheduler_worker_notice_pending_v1() -> u64;
 }
 
 #[repr(C)]
@@ -181,13 +189,29 @@ impl Set {
     }
 }
 
-struct State { issued: u64, sets: [Set; SETS] }
+#[cfg(os_worker_events)]
+#[derive(Clone, Copy)]
+struct WorkerWatch { set: u64, source: u64, thread: u64 }
+
+#[cfg(os_worker_events)]
+const NO_WORKER: WorkerWatch = WorkerWatch { set: 0, source: 0, thread: 0 };
+
+struct State {
+    issued: u64,
+    sets: [Set; SETS],
+    #[cfg(os_worker_events)]
+    worker: WorkerWatch,
+}
 struct Service(UnsafeCell<State>);
 // SAFETY: only the guarded BSP scheduler thread borrows this state. The
 // borrow ends before releasing preemption; no IRQ or callback may enter it
 // while borrowed, and nothing here invokes a user-supplied function.
 unsafe impl Sync for Service {}
-static SERVICE: Service = Service(UnsafeCell::new(State { issued: 0, sets: [NO_SET; SETS] }));
+static SERVICE: Service = Service(UnsafeCell::new(State {
+    issued: 0, sets: [NO_SET; SETS],
+    #[cfg(os_worker_events)]
+    worker: NO_WORKER,
+}));
 
 // Timer infrastructure retains this opaque owner through callback return.
 // Its storage and callback code remain live for the whole boot, even when
@@ -232,6 +256,14 @@ impl State {
         if token == 0 { return Err(INVALID); }
         self.sets.iter_mut().find(|set| set.token == token).ok_or(STALE)
     }
+
+    #[cfg(os_worker_events)]
+    fn detach_worker(&mut self, set: u64, source: Option<u64>) {
+        if self.worker.set == set && source.is_none_or(|s| s == self.worker.source) {
+            unsafe { os_scheduler_worker_notice_withdraw_v1(self.worker.thread); }
+            self.worker = NO_WORKER;
+        }
+    }
 }
 
 #[no_mangle]
@@ -246,12 +278,14 @@ pub extern "C" fn os_event_open_v1(owner: u64) -> Token {
 }
 
 #[no_mangle]
-pub extern "C" fn os_event_close_v1(owner: u64, set: u64) -> u32 {
+pub extern "C" fn os_event_close_v1(owner: u64, token: u64) -> u32 {
     status(guarded(owner, |state| {
-        let set = state.set(set)?.own(owner)?;
+        let set = state.set(token)?.own(owner)?;
         for source in &mut set.sources { source.release(); }
         set.wake(true);
         *set = NO_SET;
+        #[cfg(os_worker_events)]
+        state.detach_worker(token, None);
         Ok(())
     }))
 }
@@ -270,11 +304,13 @@ pub extern "C" fn os_event_add_v1(owner: u64, set: u64, producer: u64) -> Token 
 }
 
 #[no_mangle]
-pub extern "C" fn os_event_remove_v1(owner: u64, set: u64, source: u64) -> u32 {
+pub extern "C" fn os_event_remove_v1(owner: u64, token: u64, source: u64) -> u32 {
     status(guarded(owner, |state| {
-        let set = state.set(set)?.own(owner)?;
+        let set = state.set(token)?.own(owner)?;
         set.source(source)?.release();
         set.purge(source);
+        #[cfg(os_worker_events)]
+        state.detach_worker(token, Some(source));
         Ok(())
     }))
 }
@@ -380,6 +416,74 @@ pub extern "C" fn os_event_timer_take_v1(owner: u64, set: u64, source: u64) -> u
         *source = NO_SOURCE;
         Ok(())
     }))
+}
+
+#[cfg(os_worker_events)]
+#[repr(C)]
+pub struct WorkerStatus { thread: u64, status: u32, completed: u32 }
+
+#[cfg(os_worker_events)]
+#[no_mangle]
+pub extern "C" fn os_event_worker_watch_v1(owner: u64, token: u64, thread: u64) -> Token {
+    if !unsafe { os_scheduler_service_context_v1() } { return Token::from(Err(CONTEXT)); }
+    Token::from(guarded(owner, |state| {
+        if thread == 0 { return Err(INVALID); }
+        let busy = state.worker.set != 0;
+        let fresh = state.issued.checked_add(1).ok_or(LIMIT)?;
+        let set = state.set(token)?.own(owner)?;
+        if busy { return Err(BUSY); }
+        let source = set.sources.iter_mut().find(|s| s.ready.source == 0).ok_or(LIMIT)?;
+        // Nothing fallible follows arming this unique scheduler observation.
+        let flags = match unsafe { os_scheduler_worker_notice_arm_v1(thread) } {
+            0 => return Err(STALE),
+            1 => 0,
+            2 => READABLE,
+            3 => return Err(INVALID),
+            4 => return Err(BUSY),
+            _ => return Err(CONTEXT),
+        };
+        *source = Source { kind: SOURCE_WORKER, ready: Ready { source: fresh, flags, reserved: 0 }, ..NO_SOURCE };
+        if flags != 0 { set.wake(false); }
+        state.worker = WorkerWatch { set: token, source: fresh, thread };
+        state.issued = fresh;
+        Ok(fresh)
+    }))
+}
+
+#[cfg(os_worker_events)]
+#[no_mangle]
+pub extern "C" fn os_event_worker_query_v1(owner: u64, token: u64, source: u64) -> WorkerStatus {
+    guarded(owner, |state| {
+        let worker = state.worker;
+        let watch = state.set(token)?.own(owner)?.source(source)?;
+        if watch.kind != SOURCE_WORKER || worker.source != source || worker.set != token {
+            return Err(INVALID);
+        }
+        Ok(WorkerStatus { thread: worker.thread, status: OK, completed: u32::from(watch.ready.flags == READABLE) })
+    }).unwrap_or_else(|status| WorkerStatus { thread: 0, status, completed: 0 })
+}
+
+#[cfg(os_worker_events)]
+#[no_mangle]
+pub extern "C" fn os_event_worker_publish_v1() -> bool {
+    // The scheduler returns no work outside the IRQ-enabled cooperative
+    // service context. No poll of thread slots or timer for worker exit.
+    let thread = unsafe { os_scheduler_worker_notice_pending_v1() };
+    if thread == 0 { return false; }
+    guarded(thread, |state| {
+        let worker = state.worker;
+        let result = (|| {
+            if worker.thread != thread { return Err(STALE); }
+            let set = state.set(worker.set)?;
+            let source = set.source(worker.source)?;
+            if source.kind != SOURCE_WORKER { return Err(STALE); }
+            source.ready.flags = READABLE;
+            set.wake(false);
+            Ok(())
+        })();
+        unsafe { os_scheduler_worker_notice_withdraw_v1(thread); }
+        result
+    }).is_ok()
 }
 
 // A typed provider checks its live handle and holds its own guard through

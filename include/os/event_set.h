@@ -102,4 +102,24 @@ uint32_t os_event_cancel_wait_v1(uint64_t owner, uint64_t set);
 struct os_event_token_v1 os_event_timer_arm_v1(uint64_t owner, uint64_t set, uint64_t deadline_ns);
 uint32_t os_event_timer_take_v1(uint64_t owner, uint64_t set, uint64_t source);
 
+/* Optional WORKER_EVENTS=1: observe one existing cooperative kernel worker
+ * across all sets. Bind requires the trusted console service and real set
+ * owner. The scheduler ID is exact, never reused, and must still exist at
+ * bind (EXITED awaiting join is accepted; absent is STALE). System and
+ * CPU/preemptive tasks are ineligible. BUSY means a watch already exists;
+ * LIMIT means no event slots. This grants no right to start or join.
+ *
+ * A normal departure is latched by the scheduler and delivered by the
+ * existing IRQ-enabled service pump. READABLE is persistent completion,
+ * independent of timers and the FIFO. query returns the bound thread ID
+ * and whether completion has been published; completed never resets for
+ * that source, including after somebody joins the worker. A worker exits
+ * without a result code; this API neither holds nor frees its stack.
+ * Wait timeout follows ordinary event publication, not raw exit timing.
+ * Remove or close to drop query state/detach; the normal exclusive join
+ * alone reclaims the worker. No default registration or user ABI. */
+struct os_event_worker_status_v1 { uint64_t thread; uint32_t status, completed; };
+struct os_event_token_v1 os_event_worker_watch_v1(uint64_t owner, uint64_t set, uint64_t thread);
+struct os_event_worker_status_v1 os_event_worker_query_v1(uint64_t owner, uint64_t set, uint64_t source);
+
 #endif
