@@ -245,8 +245,10 @@ struct os_vfs_module_v1 {
      * console service for callbacks; worker may wait without a VFS lease.
      * Takes one exact canonical absolute RAMFS file path (may be missing
      * at bind). Reserved DATA and /dev paths are excluded. Committed
-     * create/overwrite/replace/append via write_file_path alone notify;
-     * other writers, delete, rename, directory, ext4 and DATA do not.
+     * create/overwrite/replace/append via write_file_path notify. With
+     * RAMFS_RENAME also enabled, either exact endpoint of a committed
+     * rename_ramfs_noreplace notifies. Shell mv, other writers, deletes,
+     * directory operations, ext4 and DATA do not notify.
      *
      * READABLE means re-read with a new normal RAMFS snapshot, not that
      * the file necessarily still exists. Events carry no path, contents,
@@ -267,8 +269,11 @@ struct os_vfs_module_v1 {
      * these distinct revision/ack callbacks. The canonical RAMFS directory
      * (including /) must exist at bind; missing, non-directory and reserved
      * paths return INVALID. Only VFS writes creating a regular direct child
-     * notify; writes to existing files, other parents, mkdir, remove and
-     * rename do not. Watches a logical path, not an inode: a later direct
+     * notify for writes. With RAMFS_RENAME also enabled, committed
+     * rename_ramfs_noreplace notifies either exact direct parent, once
+     * when both endpoints share it. Existing-file writes, other parents,
+     * mkdir, remove and Shell mv do not notify. Watches a logical path,
+     * not an inode: a later direct
      * creation under the same path after recreation can notify. READABLE
      * is only a request to reopen/relist using the normal RAMFS directory
      * FD; not a promise of current existence. Other watch rules above apply. */
@@ -287,7 +292,10 @@ struct os_vfs_module_v1 {
      * Reserved namespaces (/mnt, /dev, /proc, /sys, /boot, each subtree)
      * and any latched trial root are read-only, never fallback candidates.
      * One lock-protected commit; unchanged file/dir snapshots stay valid.
-     * No watch notification; no persistent I/O or permission changes. */
+     * With RAMFS_NOTIFY, a committed rename gives a re-read/relist hint to
+     * a matching watch. If publication is unavailable, the revision can
+     * be refreshed by the owner; the rename status is never reversed.
+     * No persistent I/O or permission changes. */
     int32_t (*rename_ramfs_noreplace)(uint64_t owner, const char *from, uint32_t from_len,
                                        const char *to, uint32_t to_len);
 };

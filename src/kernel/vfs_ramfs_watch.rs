@@ -67,19 +67,37 @@ impl Watch {
         self.refresh()
     }
 
+    fn matches(&self, path: &[u8]) -> bool {
+        // The length excludes padded tail. Do not require a hosted memcmp.
+        self.source != 0 && self.len == path.len() &&
+            self.path.iter().zip(path).all(|(a, b)| a == b)
+    }
+
+    fn parent_matches(&self, file: &[u8]) -> bool {
+        file.iter().rposition(|&b| b == b'/').and_then(|n| file.get(..n.max(1)))
+            .is_some_and(|parent| self.matches(parent))
+    }
+
     pub(super) fn committed(&mut self, file: &[u8], created: bool) {
-        let path = match self.kind {
-            Kind::File => file,
-            Kind::Directory if created => {
-                let Some(slash) = file.iter().rposition(|&b| b == b'/') else { return; };
-                &file[..slash.max(1)]
-            }
-            Kind::Directory => return,
+        let matched = match self.kind {
+            Kind::File => self.matches(file),
+            Kind::Directory => created && self.parent_matches(file),
         };
-        // Compare canonical bytes without pulling a hosted memcmp into
-        // the freestanding link. The explicit length excludes padded tail.
-        if self.source == 0 || self.len != path.len() ||
-            !self.path.iter().zip(path).all(|(a, b)| a == b) { return; }
+        if matched { self.advance(); }
+    }
+
+    #[cfg(os_ramfs_rename)]
+    pub(super) fn renamed(&mut self, from: &[u8], to: &[u8]) {
+        let matched = match self.kind {
+            Kind::File => self.matches(from) || self.matches(to),
+            Kind::Directory => self.parent_matches(from) || self.parent_matches(to),
+        };
+        // Match the transaction, not its two names. One watched parent
+        // containing both endpoints still advances exactly once.
+        if matched { self.advance(); }
+    }
+
+    fn advance(&mut self) {
         // Do not wrap or silently acknowledge a newer commit. No error
         // from a notification is returned to a writer after its commit.
         if self.level == SOURCE_CLOSED {

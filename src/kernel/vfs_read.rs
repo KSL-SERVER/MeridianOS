@@ -365,13 +365,24 @@ pub unsafe extern "C" fn os_vfs_rename_ramfs_noreplace_v1(
         let status = ramfs_rename_path(path);
         if status != OK { return status; }
     }
-    with_state(|state| {
+    let rename = || with_state(|state| {
         // A latched trial root protects the namespace even after its
         // provider/lease dies. Do not resolve through it or try another FS.
         if state.binding.active() { return READ_ONLY; }
         if !unsafe { os_vfs_root_ready_v1() } { return UNAVAILABLE; }
-        unsafe { os_vfs_provider_rename_noreplace_v1(from.as_ptr(), from_len, to.as_ptr(), to_len) }
-    })
+        let status = unsafe { os_vfs_provider_rename_noreplace_v1(from.as_ptr(), from_len, to.as_ptr(), to_len) };
+        // Only the successful locked RAMFS transaction warrants this hint.
+        // A withdrawn source or publication failure cannot undo the commit
+        // or turn it into a failed rename. The watch retains its new revision.
+        #[cfg(os_ramfs_notify)]
+        if status == OK { state.watch.renamed(from, to); }
+        status
+    });
+    // Do not let a woken worker run before the VFS lock is released.
+    #[cfg(os_ramfs_notify)]
+    { vfs_ramfs_watch::guarded(rename).unwrap_or(BUSY) }
+    #[cfg(not(os_ramfs_notify))]
+    { rename() }
 }
 
 #[unsafe(no_mangle)]
