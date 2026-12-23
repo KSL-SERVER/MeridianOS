@@ -869,7 +869,7 @@ endif
 ifeq ($(MBR_CHAIN_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/arch/x86_64/mbr_chain.c.obj
 endif
-ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG)),)
+ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG)),)
 # Optional diagnostic tails belong only to Live, not its embedded system.
 
 $(LIVE)/module_services.obj: src/kernel/module_services.c Makefile $(SHELL_CONFIG)
@@ -882,13 +882,13 @@ endif
 ifeq ($(FAT32_DIR_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
 endif
-ifeq ($(MBR_CHAIN_DIAG),1)
-$(LIVE)/mbr-%.obj: src/kernel/%.c Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
+ifneq ($(filter 1,$(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG)),)
+$(LIVE)/disk-diag-%.obj: src/kernel/%.c Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
 	@mkdir -p $(@D)
-	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -Oz -DOS_MBR_CHAIN_DIAG=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
-DEPS += $(LIVE)/mbr-shell.d $(LIVE)/mbr-shell_tools.d
-LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell.c.obj,$(LIVE)/mbr-shell.obj,$(LIVE_OBJECTS))
-LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell_tools.c.obj,$(LIVE)/mbr-shell_tools.obj,$(LIVE_OBJECTS))
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -Oz $(LIVE_STORAGE_DIAG_FLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+DEPS += $(LIVE)/disk-diag-shell.d $(LIVE)/disk-diag-shell_tools.d
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell.c.obj,$(LIVE)/disk-diag-shell.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell_tools.c.obj,$(LIVE)/disk-diag-shell_tools.obj,$(LIVE_OBJECTS))
 endif
 
 # Embed the ordinary system, not another copy of the Live policy.

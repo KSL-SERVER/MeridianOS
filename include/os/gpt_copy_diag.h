@@ -32,4 +32,10 @@ struct os_gpt_copy_report_v1 { uint32_t pmbr, primary, backup, consistency; };
 enum os_gpt_copy_status_v1 os_disk_gpt_copy_check_v1(const struct os_install_disk_v1 *selected,
                                                      struct os_gpt_copy_report_v1 *out);
 
+/* Optional storage-module client. Resolve only a current explicit ordinal
+ * and hold the provider throughout the observation. Like the provider,
+ * only a genuine I/O result may retain one failure phase. */
+enum os_gpt_copy_status_v1 os_storage_gpt_copy_v1(uint32_t ordinal,
+                                                  struct os_gpt_copy_report_v1 *out);
+
 #endif

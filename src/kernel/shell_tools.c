@@ -20,6 +20,9 @@
 #if OS_MBR_CHAIN_DIAG
 #include <os/mbr_diag.h>
 #endif
+#if OS_GPT_COPY_DIAG
+#include <os/gpt_copy_diag.h>
+#endif
 #include <os/ext4_probe.h>
 #include <os/platform.h>
 #include <os/scheduler.h>
@@ -629,6 +632,51 @@ static bool mbr_diag(struct os_shell *s, const char *line) {
 }
 #endif
 
+#if OS_GPT_COPY_DIAG
+static const char *const gpt_sides[] = {
+    "not verified", "passed", "missing header signature", "unsupported layout",
+    "header CRC failed", "invalid header fields", "entry-array CRC failed", "invalid entries",
+    "header read failed (I/O)", "entry-array read failed (I/O)"
+};
+static const char *const gpt_pmbr[] = {
+    "not verified", "protective", "no protective MBR (not a blank-disk check)",
+    "invalid or hybrid", "read failed (I/O)"
+};
+static const char *const gpt_results[] = {
+    "cannot determine", "copies agree", "only primary passed", "only backup passed",
+    "both copies passed but disagree", "neither copy passed"
+};
+
+static bool gpt_diag(struct os_shell *s, const char *line) {
+    const char *prefix = "disk gpt";
+    while (*prefix && *line == *prefix) { ++line; ++prefix; }
+    if (*prefix || (*line && *line != ' ')) return false;
+    _Static_assert(OS_INSTALL_DISK_LIMIT == 4, "disk gpt single digit syntax");
+    if (*line != ' ' || line[1] < '1' || line[1] > '4' || line[2]) {
+        put(s, "Usage: disk gpt <1..4>\n");
+        return true;
+    }
+
+    const uint32_t ordinal = (uint32_t)(line[1] - '0');
+    struct os_gpt_copy_report_v1 r;
+    const enum os_gpt_copy_status_v1 status = os_storage_gpt_copy_v1(ordinal, &r);
+    if (status != OS_GPT_COPY_OK_V1 && status != OS_GPT_COPY_IO_V1) {
+        put(s, status == OS_GPT_COPY_IDENTITY_V1 ?
+               "GPT: disk identity changed; cannot determine.\n" :
+               "GPT: selected disk unavailable; cannot determine.\n");
+        return true;
+    }
+    put(s, "GPT: read-only disk "); decimal(s, ordinal);
+    put(s, "\nProtective MBR: "); put(s, gpt_pmbr[r.pmbr]);
+    put(s, "\nPrimary: "); put(s, gpt_sides[r.primary]);
+    put(s, "\nBackup: "); put(s, gpt_sides[r.backup]);
+    put(s, "\nResult: "); put(s, gpt_results[r.consistency]); put(s, "\n");
+    if (status == OS_GPT_COPY_IO_V1)
+        put(s, "I/O stopped the check; earlier passes are not reported.\n");
+    return true;
+}
+#endif
+
 static bool partuuid(struct os_shell *s, const char *line) {
     const char *prefix = "disk partuuid";
     while (*prefix && *line == *prefix) { ++line; ++prefix; }
@@ -831,6 +879,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
 #endif
 #if OS_MBR_CHAIN_DIAG
     } else if (mbr_diag(s, line)) {
+        return true;
+#endif
+#if OS_GPT_COPY_DIAG
+    } else if (gpt_diag(s, line)) {
         return true;
 #endif
     } else if (partuuid(s, line)) {

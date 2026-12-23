@@ -23,6 +23,9 @@
 #if OS_MBR_CHAIN_DIAG
 #include <os/mbr_diag.h>
 #endif
+#if OS_GPT_COPY_DIAG
+#include <os/gpt_copy_diag.h>
+#endif
 #if OS_TRUST_RDSEED
 #include "random.h"
 #endif
@@ -67,6 +70,9 @@ struct storage_module_v1 {
 #if OS_MBR_CHAIN_DIAG
     enum os_mbr_status_v1 (*mbr)(const struct os_install_disk_v1 *, struct os_mbr_report_v1 *);
 #endif
+#if OS_GPT_COPY_DIAG
+    enum os_gpt_copy_status_v1 (*gpt_copy)(const struct os_install_disk_v1 *, struct os_gpt_copy_report_v1 *);
+#endif
 };
 
 static const struct storage_module_v1 storage = {
@@ -95,6 +101,9 @@ static const struct storage_module_v1 storage = {
 #endif
 #if OS_MBR_CHAIN_DIAG
     .mbr = os_disk_mbr_inspect_v1,
+#endif
+#if OS_GPT_COPY_DIAG
+    .gpt_copy = os_disk_gpt_copy_check_v1,
 #endif
 };
 
@@ -181,6 +190,51 @@ enum os_mbr_status_v1 os_storage_mbr_v1(uint32_t ordinal, struct os_mbr_report_v
     }
     if (os_module_release_v1(ref.token) != OS_MODULE_OK) result = OS_MBR_UNAVAILABLE_V1;
     if (result != OS_MBR_OK_V1) *out = (struct os_mbr_report_v1){0};
+    return result;
+}
+#endif
+
+#if OS_GPT_COPY_DIAG
+static bool gpt_report_io_stage(const struct os_gpt_copy_report_v1 *out) {
+    if (out->consistency != OS_GPT_NOT_DECIDED_V1) return false;
+    const bool primary_io = out->primary == OS_GPT_SIDE_HEADER_IO_V1 ||
+                            out->primary == OS_GPT_SIDE_ARRAY_IO_V1;
+    const bool backup_io = out->backup == OS_GPT_SIDE_HEADER_IO_V1 ||
+                           out->backup == OS_GPT_SIDE_ARRAY_IO_V1;
+    if (out->pmbr == OS_GPT_PMBR_IO_V1)
+        return out->primary == OS_GPT_SIDE_UNCHECKED_V1 && out->backup == OS_GPT_SIDE_UNCHECKED_V1;
+    return out->pmbr == OS_GPT_PMBR_UNREAD_V1 &&
+           ((primary_io && out->backup == OS_GPT_SIDE_UNCHECKED_V1) ||
+            (backup_io && out->primary == OS_GPT_SIDE_UNCHECKED_V1));
+}
+
+enum os_gpt_copy_status_v1 os_storage_gpt_copy_v1(uint32_t ordinal,
+                                                  struct os_gpt_copy_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_gpt_copy_report_v1)) return OS_GPT_COPY_INVALID_V1;
+    *out = (struct os_gpt_copy_report_v1){0};
+    if (!ordinal || ordinal > OS_INSTALL_DISK_LIMIT) return OS_GPT_COPY_INVALID_V1;
+
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
+                             offsetof(struct storage_module_v1, gpt_copy) + sizeof(storage.gpt_copy),
+                             &ref) != OS_MODULE_OK) return OS_GPT_COPY_UNAVAILABLE_V1;
+
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
+    struct os_install_disk_v1 disks[OS_INSTALL_DISK_LIMIT];
+    enum os_gpt_copy_status_v1 result = OS_GPT_COPY_UNAVAILABLE_V1;
+    if (blk->gpt_copy) {
+        const uint32_t count = os_disk_list_v1(disks, OS_INSTALL_DISK_LIMIT);
+        if (ordinal <= count && count <= OS_INSTALL_DISK_LIMIT && disks[ordinal - 1].ordinal == ordinal)
+            result = blk->gpt_copy(&disks[ordinal - 1], out);
+    }
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) result = OS_GPT_COPY_UNAVAILABLE_V1;
+    if (result == OS_GPT_COPY_OK_V1 &&
+        (out->pmbr > OS_GPT_PMBR_INVALID_V1 || out->primary > OS_GPT_SIDE_ENTRIES_V1 ||
+         out->backup > OS_GPT_SIDE_ENTRIES_V1 || out->consistency > OS_GPT_NEITHER_PASSED_V1))
+        result = OS_GPT_COPY_UNAVAILABLE_V1;
+    if (result != OS_GPT_COPY_OK_V1 &&
+        (result != OS_GPT_COPY_IO_V1 || !gpt_report_io_stage(out)))
+        *out = (struct os_gpt_copy_report_v1){0};
     return result;
 }
 #endif

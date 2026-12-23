@@ -425,6 +425,14 @@ static void show_help(struct os_shell *s, const char *query) {
                                "read-only MBR/EBR on the selected disk.\n");
         }
 #endif
+#if OS_GPT_COPY_DIAG
+        if (equal(t->name, "disk") && help_available(t->group)) {
+            put(s, "disk gpt <1..4>: ");
+            put(s, lang == 2 ? "只读核对所选磁盘的 GPT 主备。\n" :
+                   lang == 3 ? "唯讀核對所選磁碟的 GPT 主備。\n" :
+                               "read-only check of primary and backup GPT.\n");
+        }
+#endif
         if (!help_available(t->group)) {
             put(s, help_text(&unavailable, lang)); put(s, "\n");
         }
