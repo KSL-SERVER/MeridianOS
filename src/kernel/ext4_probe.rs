@@ -179,7 +179,8 @@ fn bitmap(b: &Block, seed: u32, checksum: u32, bits: u32, free: u32, prefix: u32
 
 #[derive(Clone, Copy)]
 struct Inode {
-    block: u32, blocks: u32, seed: u32, links: u32, uid: u32, gid: u32, mode: u32, size: u32,
+    block: u32, second: u32, blocks: u32, seed: u32, links: u32, uid: u32, gid: u32,
+    mode: u32, size: u32,
 }
 
 fn checked_inode(b: &Block, sb: &Super, number: u32, is_directory: bool) -> Check<([u8; 256], u32)> {
@@ -197,13 +198,24 @@ fn checked_inode(b: &Block, sb: &Super, number: u32, is_directory: bool) -> Chec
     Ok((inode, seed))
 }
 
-fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32) -> Check<Inode> {
+fn extent(inode: &[u8; 256], sb: &Super, offset: usize, logical: u32, len: u32) -> Check<u32> {
+    let block = u32le(inode, offset + 8)?;
+    // Equality to a small positive count also excludes the unwritten bit.
+    if u32le(inode, offset)? != logical || u32::from(u16le(inode, offset + 4)?) != len ||
+        u16le(inode, offset + 6)? != 0 || block < sb.table_end ||
+        block.checked_add(len).is_none_or(|end| end > sb.blocks) {
+        return Err(Corrupt);
+    }
+    Ok(block)
+}
+
+fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32,
+         data_extents: bool) -> Check<Inode> {
     let (inode, seed) = checked_inode(b, sb, number, is_directory)?;
     let mode = u32::from(u16le(&inode, 0)?);
     let links = u32::from(u16le(&inode, 26)?);
-    // A single initialized extent directly in i_block, no external extent
-    // or xattrs. For regular files, size_high must be zero and there must
-    // be exactly one link, even if its other name is outside this directory.
+    // Extents are directly in i_block. No external extent nodes or xattrs.
+    // Regular files must have zero size_high and exactly one link.
     let size = u32le(&inode, 4)?;
     if (is_directory && size != 4096) ||
         (!is_directory && (size == 0 || size > max || links != 1)) ||
@@ -213,13 +225,24 @@ fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32) -> Ch
     }
     let blocks = size.div_ceil(4096);
     if u32le(&inode, 28)? != blocks * 8 { return Err(Unsupported); }
-    let block = u32le(&inode, 60)?;
-    if u16le(&inode, 40)? != 0xf30a || u16le(&inode, 42)? != 1 ||
-        u16le(&inode, 44)? != 4 || u16le(&inode, 46)? != 0 ||
-        u32le(&inode, 52)? != 0 || u32::from(u16le(&inode, 56)?) != blocks ||
-        u16le(&inode, 58)? != 0 || block < sb.table_end ||
-        block.checked_add(blocks).is_none_or(|end| end > sb.blocks) { return Err(Corrupt); }
-    Ok(Inode { block, blocks, seed, links, uid: split(&inode, 2, 120)?, gid: split(&inode, 24, 122)?,
+    if u16le(&inode, 40)? != 0xf30a || u16le(&inode, 44)? != 4 ||
+        u16le(&inode, 46)? != 0 { return Err(Corrupt); }
+    let (block, second) = match u16le(&inode, 42)? {
+        1 => {
+            let first = extent(&inode, sb, 52, 0, blocks)?;
+            (first, if blocks == 2 { first + 1 } else { 0 })
+        }
+        2 if data_extents && !is_directory && blocks == 2 => {
+            // Coverage is exact and in logical order, independent of the
+            // physical ordering. With two blocks, both runs must be length one.
+            let first = extent(&inode, sb, 52, 0, 1)?;
+            let second = extent(&inode, sb, 64, 1, 1)?;
+            if first == second { return Err(Corrupt); }
+            (first, second)
+        }
+        _ => return Err(Corrupt),
+    };
+    Ok(Inode { block, second, blocks, seed, links, uid: split(&inode, 2, 120)?, gid: split(&inode, 24, 122)?,
                mode: mode & 0xfff, size })
 }
 
@@ -321,9 +344,9 @@ fn same_name(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
-fn check_block_bitmap(bb: &Block, sb: &Super, gd: &Group, blocks: core::ops::Range<u32>) -> Check<()> {
+fn check_block_bitmap(bb: &Block, sb: &Super, gd: &Group, mut blocks: impl Iterator<Item = u32>) -> Check<()> {
     bitmap(bb, sb.seed, gd.bb_crc, 32768, sb.free_blocks, sb.table_end)?;
-    if blocks.into_iter().any(|n| !allocated(bb, n)) ||
+    if blocks.any(|n| !allocated(bb, n)) ||
         (sb.blocks..32768).any(|n| !allocated(bb, n)) {
         return Err(Corrupt);
     }
@@ -353,6 +376,7 @@ struct Target<'a> {
     bytes: &'a mut [u8],
     limit: u32,
     expected_uuid: Option<Guid>,
+    data_extents: bool,
 }
 
 fn begin(volume: &mut Volume<'_>, expected: Option<Guid>) -> Check<(Super, Group, Inode)> {
@@ -370,7 +394,7 @@ fn begin(volume: &mut Volume<'_>, expected: Option<Guid>) -> Check<(Super, Group
         }
     }
     let gd = group(volume.block(0, 1)?, &sb)?;
-    let root = inode(volume.block(0, 4)?, &sb, 2, true, 0)?;
+    let root = inode(volume.block(0, 4)?, &sb, 2, true, 0, false)?;
     Ok((sb, gd, root))
 }
 
@@ -405,7 +429,7 @@ fn walk_file(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &mut Route,
         let (number, kind) = found.ok_or(NotFound)?;
         match (path.0.is_some(), kind) {
             (true, 2) => {
-                dir = child_inode(volume, sb, number, true, 0)?;
+                dir = child_inode(volume, sb, number, true, 0, false)?;
                 route.descend(number, dir.block)?;
             }
             (false, 1) => return read_child(volume, sb, gd, route, number, out),
@@ -416,8 +440,8 @@ fn walk_file(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &mut Route,
 }
 
 fn child_inode(volume: &mut Volume<'_>, sb: &Super, number: u32,
-               is_directory: bool, max: u32) -> Check<Inode> {
-    inode(volume.block(0, inode_block(sb, number)?)?, sb, number, is_directory, max)
+               is_directory: bool, max: u32, data_extents: bool) -> Check<Inode> {
+    inode(volume.block(0, inode_block(sb, number)?)?, sb, number, is_directory, max, data_extents)
 }
 
 fn inode_block(sb: &Super, number: u32) -> Check<u32> {
@@ -445,7 +469,7 @@ fn list_public(volume: &mut Volume<'_>, path: Parts<'_>, expected: Guid,
                 return Err(NotDir);
             }
             if kind != 2 { return Err(Unsupported); }
-            dir = child_inode(volume, &sb, number, true, 0)?;
+            dir = child_inode(volume, &sb, number, true, 0, false)?;
             route.descend(number, dir.block)?;
         }
         if dir.mode & 0xe00 != 0 || dir.mode & 5 != 5 { return Err(NotPublic); }
@@ -467,15 +491,15 @@ fn list_public(volume: &mut Volume<'_>, path: Parts<'_>, expected: Guid,
 
 fn read_child(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
               number: u32, out: Target<'_>) -> Check<()> {
-    let child = child_inode(volume, sb, number, false, out.limit)?;
+    let child = child_inode(volume, sb, number, false, out.limit, out.data_extents)?;
     if child.mode & 0xe00 != 0 || child.mode & 4 == 0 { return Err(NotPublic); }
-    // This sum was checked before accepting the single initialized extent.
-    let range = child.block..child.block + child.blocks;
-    if range.clone().any(|block| route.blocks.contains(&block)) { return Err(Corrupt); }
-    check_block_bitmap(volume.block(0, 2)?, sb, gd, range.clone())?;
+    let blocks = [child.block, child.second];
+    let plan = blocks.get(..child.blocks as usize).ok_or(Corrupt)?;
+    if plan.iter().any(|block| route.blocks.contains(block)) { return Err(Corrupt); }
+    check_block_bitmap(volume.block(0, 2)?, sb, gd, plan.iter().copied())?;
     let length = child.size as usize;
     let mut target = out.bytes.get_mut(..length).ok_or(TooSmall)?;
-    for block in range {
+    for &block in plan {
         if target.is_empty() { return Err(Corrupt); }
         let (data, rest) = target.split_at_mut_checked(target.len().min(4096)).ok_or(Corrupt)?;
         data.copy_from_slice(volume.block(0, block)?.get(..data.len()).ok_or(Corrupt)?);
@@ -600,7 +624,7 @@ unsafe fn read_path(view: *const View, path: *const u8, length: u32,
     out.write_bytes(0, 1);
     let out = &mut *out;
     let target = Target { info: &mut out.info, bytes: &mut out.bytes,
-                          limit: FILE_MAX as u32, expected_uuid: None };
+                          limit: FILE_MAX as u32, expected_uuid: None, data_extents: false };
     let result = file_path(path, length, max_components)
         .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, Some((name, target)))));
     match result {
@@ -616,13 +640,26 @@ unsafe fn read_path(view: *const View, path: *const u8, length: u32,
 #[no_mangle]
 pub unsafe extern "C" fn os_ext4_read_public_bulk_v1(view: *const View, path: *const u8,
     length: u32, expected: *const Guid, info: *mut FileInfo, bytes: *mut u8, capacity: u32) -> Status {
+    read_large(view, path, length, expected, info, bytes, capacity, false)
+}
+
+/// # Safety
+/// Same disjoint and exclusive spans as the ordinary bulk entry.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_read_public_extent_data_v1(view: *const View, path: *const u8,
+    length: u32, expected: *const Guid, info: *mut FileInfo, bytes: *mut u8, capacity: u32) -> Status {
+    read_large(view, path, length, expected, info, bytes, capacity, true)
+}
+
+unsafe fn read_large(view: *const View, path: *const u8, length: u32, expected: *const Guid,
+    info: *mut FileInfo, bytes: *mut u8, capacity: u32, data_extents: bool) -> Status {
     let info_ok = !info.is_null() && info.is_aligned();
     let buffer_ok = !bytes.is_null() && (1..=BULK_MAX).contains(&capacity);
     if info_ok { info.write_bytes(0, 1); }
     if buffer_ok { bytes.write_bytes(0, capacity as usize); }
     if !info_ok || !buffer_ok || expected.is_null() { return Invalid; }
     let target = Target { info: &mut *info, bytes: core::slice::from_raw_parts_mut(bytes, capacity as usize),
-                          limit: BULK_MAX, expected_uuid: Some(*expected) };
+                          limit: BULK_MAX, expected_uuid: Some(*expected), data_extents };
     let result = file_path(path, length, COMPONENTS)
         .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, Some((name, target)))));
     match result {

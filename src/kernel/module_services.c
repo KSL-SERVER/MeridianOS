@@ -254,17 +254,22 @@ struct bulk_result {
     uint32_t capacity;
     enum os_ext4_status_v1 status;
     struct os_ext4_file_info_v1 info;
+    bool data_extents;
 };
 
 static void visit_ext4_bulk(const struct os_partition_view_v1 *view, void *context) {
     struct bulk_result *result = context;
-    result->status = os_ext4_read_public_bulk_v1(view, result->path->path, result->path->length,
-        result->uuid, &result->info, result->bytes, result->capacity);
+    if (result->data_extents)
+        result->status = os_ext4_read_public_extent_data_v1(view, result->path->path,
+            result->path->length, result->uuid, &result->info, result->bytes, result->capacity);
+    else
+        result->status = os_ext4_read_public_bulk_v1(view, result->path->path, result->path->length,
+            result->uuid, &result->info, result->bytes, result->capacity);
 }
 
-static enum os_partuuid_status_v1 read_public_ext4_bulk(const char *key, uint32_t length,
+static enum os_partuuid_status_v1 read_ext4_buffer(const char *key, uint32_t length,
     const struct os_ext4_path_v1 *path, const uint8_t *uuid, enum os_ext4_status_v1 *status,
-    struct os_ext4_file_info_v1 *info, uint8_t *bytes, uint32_t capacity) {
+    struct os_ext4_file_info_v1 *info, uint8_t *bytes, uint32_t capacity, bool data_extents) {
     const bool buffer_ok = bytes && capacity && capacity <= OS_EXT4_BULK_MAX;
     const bool info_ok = info && (uintptr_t)info % _Alignof(struct os_ext4_file_info_v1) == 0;
     if (buffer_ok) __builtin_memset(bytes, 0, capacity);
@@ -276,7 +281,7 @@ static enum os_partuuid_status_v1 read_public_ext4_bulk(const char *key, uint32_
     *status = OS_EXT4_IO;
     if (!probe_storage) return OS_PARTUUID_INCOMPLETE;
     struct bulk_result tmp = {.path = path, .uuid = uuid, .bytes = bytes, .capacity = capacity,
-                              .status = OS_EXT4_IO};
+                              .status = OS_EXT4_IO, .data_extents = data_extents};
     const enum os_partuuid_status_v1 rc = probe_storage->inspect(key, length, visit_ext4_bulk, &tmp);
     if (rc == OS_PARTUUID_OK) {
         *status = tmp.status;
@@ -287,6 +292,18 @@ static enum os_partuuid_status_v1 read_public_ext4_bulk(const char *key, uint32_
     }
     __builtin_memset(bytes, 0, capacity);
     return rc;
+}
+
+static enum os_partuuid_status_v1 read_public_ext4_bulk(const char *key, uint32_t length,
+    const struct os_ext4_path_v1 *path, const uint8_t *uuid, enum os_ext4_status_v1 *status,
+    struct os_ext4_file_info_v1 *info, uint8_t *bytes, uint32_t capacity) {
+    return read_ext4_buffer(key, length, path, uuid, status, info, bytes, capacity, false);
+}
+
+static enum os_partuuid_status_v1 read_public_ext4_extent_data(const char *key, uint32_t length,
+    const struct os_ext4_path_v1 *path, const uint8_t *uuid, enum os_ext4_status_v1 *status,
+    struct os_ext4_file_info_v1 *info, uint8_t *bytes, uint32_t capacity) {
+    return read_ext4_buffer(key, length, path, uuid, status, info, bytes, capacity, true);
 }
 
 struct dir_result {
@@ -324,7 +341,7 @@ static enum os_partuuid_status_v1 list_public_ext4_dir(const char *key, uint32_t
 
 static const struct os_ext4_module_v1 probe = {
     ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file, read_public_ext4_path,
-    read_public_ext4_pair, read_public_ext4_bulk, list_public_ext4_dir
+    read_public_ext4_pair, read_public_ext4_bulk, list_public_ext4_dir, read_public_ext4_extent_data
 };
 #endif
 
@@ -622,7 +639,7 @@ static int32_t trial_dir_read(const uint8_t *key, const uint8_t *uuid, const uin
                              uint32_t len, struct os_dir_capture_v1 *out) {
     struct os_module_ref_v1 ref;
     const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
-                                              sizeof(struct os_ext4_module_v1), &ref);
+                                              offsetof(struct os_ext4_module_v1, read_public_extent_data), &ref);
     if (acquired != OS_MODULE_OK) {
         if (acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY) return OS_VFS_BUSY;
         return OS_VFS_UNSUPPORTED; // optional directory tail/provider absent
