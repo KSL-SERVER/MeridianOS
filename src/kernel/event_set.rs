@@ -7,7 +7,8 @@ const SETS: usize = 4;
 const SOURCES: usize = 8;
 const COMPLETIONS: usize = 8;
 const READABLE: u32 = 1;
-const READY_MASK: u32 = 3;
+const WRITABLE: u32 = 2;
+const READY_MASK: u32 = READABLE | WRITABLE;
 const SOURCE_TIMER: u32 = 1;
 #[cfg(os_pty_events)]
 const SOURCE_PTY: u32 = 2;
@@ -23,6 +24,8 @@ const SOURCE_RAMFS: u32 = 5;
 const SOURCE_WORKER: u32 = 6;
 #[cfg(os_pty_writable)]
 const SOURCE_PTY_WRITE: u32 = 7;
+#[cfg(os_pipe_fd_writable)]
+const SOURCE_PIPE_FD_WRITE: u32 = 8;
 #[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify))]
 const PROVIDER_CLOSED: u32 = 8;
 
@@ -493,8 +496,15 @@ pub extern "C" fn os_event_worker_publish_v1() -> bool {
 // never calls back into a provider, and never exposes generic producer rights.
 #[cfg(any(os_pty_events, os_pipe_fd_events, os_config_events, os_ramfs_notify))]
 fn provider_level(flags: u32, kind: u32) -> bool {
-    #[cfg(os_pty_writable)]
-    if kind == SOURCE_PTY_WRITE { return matches!(flags, 0 | 2 | PROVIDER_CLOSED); }
+    #[cfg(any(os_pty_writable, os_pipe_fd_writable))]
+    {
+        let mut write_source = false;
+        #[cfg(os_pty_writable)]
+        { write_source |= kind == SOURCE_PTY_WRITE; }
+        #[cfg(os_pipe_fd_writable)]
+        { write_source |= kind == SOURCE_PIPE_FD_WRITE; }
+        if write_source { return matches!(flags, 0 | WRITABLE | PROVIDER_CLOSED); }
+    }
     #[cfg(any(os_pty_events, os_pipe_fd_events))]
     if flags == PROVIDER_EOF {
         #[cfg(os_pty_events)]
@@ -572,6 +582,18 @@ pub extern "C" fn os_event_pipe_fd_bind_v1(owner: u64, token: u64, flags: u32) -
 #[no_mangle]
 pub extern "C" fn os_event_pipe_fd_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
     provider_update(owner, token, source, flags, SOURCE_PIPE_FD)
+}
+
+#[cfg(os_pipe_fd_writable)]
+#[no_mangle]
+pub extern "C" fn os_event_pipe_fd_write_bind_v1(owner: u64, token: u64, flags: u32) -> Token {
+    provider_bind(owner, token, flags, SOURCE_PIPE_FD_WRITE)
+}
+
+#[cfg(os_pipe_fd_writable)]
+#[no_mangle]
+pub extern "C" fn os_event_pipe_fd_write_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
+    provider_update(owner, token, source, flags, SOURCE_PIPE_FD_WRITE)
 }
 
 #[cfg(os_config_events)]

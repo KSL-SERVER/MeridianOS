@@ -41,10 +41,23 @@ uint32_t os_pipe_fd_close_v1(uint64_t owner, struct os_pipe_fd_v1 fd);
  * close publishes SOURCE_CLOSED, distinct from EOF. It remains until the
  * set owner removes it; it never follows the recycled descriptor. Remove
  * via os_event_remove_v1 or close the set to detach; no provider or set
- * is pinned. Snapshots reserve no bytes. No raw-pipe or write-side watch. */
+ * is pinned. Snapshots reserve no bytes. No raw-pipe watch. */
 enum { OS_PIPE_FD_WATCH_BUSY = 12 };
 struct os_pipe_fd_watch_v1 { uint64_t source; uint32_t status, reserved; };
 struct os_pipe_fd_watch_v1 os_pipe_fd_watch_readable_v1(
     uint64_t owner, struct os_pipe_fd_v1 reader, uint64_t set);
+
+/* Optional with PIPE_FD_WRITABLE=1 (requires PIPE_FD_EVENTS=1).
+ * One independent write source per live writer; the same owner must own
+ * the write descriptor AND set. min_bytes (1..64) is the free room required
+ * for a whole write. WRITABLE is the current level, including at bind;
+ * polling doesn't consume it or reserve bytes, and a later write can
+ * still return FULL. Closing either end publishes SOURCE_CLOSED only on
+ * this write source. A new bind after the reader closes returns BROKEN.
+ * Remove the terminal source or close the set to recycle its event slot;
+ * stale sources and descriptors do not follow a recycled backing pipe.
+ * Cannot bind raw handles; the reader's READABLE/EOF contract is unchanged. */
+struct os_pipe_fd_watch_v1 os_pipe_fd_watch_writable_v1(
+    uint64_t owner, struct os_pipe_fd_v1 writer, uint64_t set, uint32_t min_bytes);
 
 #endif

@@ -50,11 +50,15 @@ struct Pipe {
     reader: End, writer: End, bytes: ByteRing, private: bool,
     #[cfg(os_pipe_fd_events)]
     watch: pipe_fd::Watch,
+    #[cfg(os_pipe_fd_writable)]
+    write_watch: pipe_fd::WriteWatch,
 }
 const NO_PIPE: Pipe = Pipe {
     reader: NO_END, writer: NO_END, bytes: ByteRing::new(), private: false,
     #[cfg(os_pipe_fd_events)]
     watch: pipe_fd::Watch::NONE,
+    #[cfg(os_pipe_fd_writable)]
+    write_watch: pipe_fd::WriteWatch::NONE,
 };
 
 impl Pipe {

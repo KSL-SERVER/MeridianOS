@@ -100,13 +100,21 @@ pub extern "C" fn os_pipe_fd_close_v1(owner: u64, fd: Fd) -> u32 {
 
 #[cfg(os_pipe_fd_events)]
 pub use watch::Watch;
+#[cfg(os_pipe_fd_writable)]
+pub use watch::WriteWatch;
 #[cfg(os_pipe_fd_events)]
 mod watch {
     use super::{guarded, Fd, CONTEXT, DENIED, INVALID, LIMIT, OK, READER, STALE};
     use crate::{guarded as pipe_guarded, Pipe};
+    #[cfg(os_pipe_fd_writable)]
+    use super::{TRANSFER, WRITER};
+    #[cfg(os_pipe_fd_writable)]
+    use crate::{byte_ring, BROKEN};
 
     const BUSY: u32 = 12;
     const READABLE: u32 = 1;
+    #[cfg(os_pipe_fd_writable)]
+    const WRITABLE: u32 = 2;
     const EOF: u32 = READABLE | 4;
     const CLOSED: u32 = 8;
 
@@ -119,13 +127,44 @@ mod watch {
         fn os_event_pipe_fd_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
     }
 
+    #[cfg(os_pipe_fd_writable)]
+    extern "C" {
+        fn os_event_pipe_fd_write_bind_v1(owner: u64, set: u64, flags: u32) -> Token;
+        fn os_event_pipe_fd_write_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
+    }
+
     #[derive(Clone, Copy)]
     pub struct Watch { set: u64, source: u64 }
     impl Watch {
         pub const NONE: Self = Self { set: 0, source: 0 };
     }
 
+    #[cfg(os_pipe_fd_writable)]
+    #[derive(Clone, Copy)]
+    pub struct WriteWatch { link: Watch, min: usize }
+    #[cfg(os_pipe_fd_writable)]
+    impl WriteWatch {
+        pub const NONE: Self = Self { link: Watch::NONE, min: 0 };
+    }
+
+    fn error_token(status: u32) -> Token { Token { source: 0, status, reserved: 0 } }
+
+    // Statuses 1..5 agree across these two private v1 ABIs.
+    fn bound_token(bound: Token) -> Result<Token, u32> {
+        match bound.status {
+            OK => Ok(bound),
+            INVALID | STALE | DENIED | LIMIT => Err(bound.status),
+            _ => Err(CONTEXT),
+        }
+    }
+
     impl Pipe {
+        pub(crate) fn publish_readiness(&mut self) {
+            self.publish_read();
+            #[cfg(os_pipe_fd_writable)]
+            self.publish_write();
+        }
+
         fn readiness(&self) -> u32 {
             if !self.reader.live { CLOSED }
             else if self.bytes.len() != 0 { READABLE }
@@ -133,7 +172,7 @@ mod watch {
             else { 0 }
         }
 
-        pub(crate) fn publish_readiness(&mut self) {
+        fn publish_read(&mut self) {
             let Watch { set, source } = self.watch;
             if source == 0 { return; }
             let flags = self.readiness();
@@ -141,6 +180,22 @@ mod watch {
             // Event-side detach is independent. No reference pins a set;
             // its stale token is forgotten before reuse or rebinding.
             if r != OK || flags == CLOSED { self.watch = Watch::NONE; }
+        }
+
+        #[cfg(os_pipe_fd_writable)]
+        fn writable(&self, min: usize) -> u32 {
+            if !self.reader.live || !self.writer.live { CLOSED }
+            else if byte_ring::CAPACITY - self.bytes.len() >= min { WRITABLE }
+            else { 0 }
+        }
+
+        #[cfg(os_pipe_fd_writable)]
+        fn publish_write(&mut self) {
+            let Watch { set, source } = self.write_watch.link;
+            if source == 0 { return; }
+            let flags = self.writable(self.write_watch.min);
+            let r = unsafe { os_event_pipe_fd_write_level_v1(self.writer.owner, set, source, flags) };
+            if r != OK || flags == CLOSED { self.write_watch = WriteWatch::NONE; }
         }
     }
 
@@ -152,20 +207,32 @@ mod watch {
                 let pipe = pipes.access(owner, e.raw, Some(READER), true)?;
                 // The same thread holds both provider guards. Neither a
                 // byte-state change nor dispatch can split check and bind.
-                pipe.publish_readiness();
+                pipe.publish_read();
                 if pipe.watch.source != 0 { return Err(BUSY); }
-                let bound = unsafe { os_event_pipe_fd_bind_v1(owner, set, pipe.readiness()) };
-                match bound.status {
-                    OK => {
-                        pipe.watch = Watch { set, source: bound.source };
-                        Ok(bound)
-                    }
-                    // Statuses 1..5 agree across these two private v1 ABIs.
-                    INVALID | STALE | DENIED | LIMIT => Err(bound.status),
-                    _ => Err(CONTEXT),
-                }
+                let bound = bound_token(unsafe { os_event_pipe_fd_bind_v1(owner, set, pipe.readiness()) })?;
+                pipe.watch = Watch { set, source: bound.source };
+                Ok(bound)
             })
         });
-        result.unwrap_or_else(|status| Token { source: 0, status, reserved: 0 })
+        result.unwrap_or_else(error_token)
+    }
+
+    #[cfg(os_pipe_fd_writable)]
+    #[no_mangle]
+    pub extern "C" fn os_pipe_fd_watch_writable_v1(owner: u64, fd: Fd, set: u64, min: u32) -> Token {
+        let result = guarded(owner, |fds| {
+            let e = fds.get(owner, fd, Some(WRITER))?;
+            if min == 0 || min as usize > TRANSFER { return Err(INVALID); }
+            pipe_guarded(owner, |pipes| {
+                let pipe = pipes.access(owner, e.raw, Some(WRITER), true)?;
+                if !pipe.reader.live { return Err(BROKEN); }
+                pipe.publish_write();
+                if pipe.write_watch.link.source != 0 { return Err(BUSY); }
+                let bound = bound_token(unsafe { os_event_pipe_fd_write_bind_v1(owner, set, pipe.writable(min as usize)) })?;
+                pipe.write_watch = WriteWatch { link: Watch { set, source: bound.source }, min: min as usize };
+                Ok(bound)
+            })
+        });
+        result.unwrap_or_else(error_token)
     }
 }

@@ -326,6 +326,15 @@ else ifneq ($(PIPE_FD_EVENTS),0)
 $(error PIPE_FD_EVENTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_PIPE_FD_EVENTS=$(PIPE_FD_EVENTS)
+PIPE_FD_WRITABLE ?= $(PIPE_FD_EVENTS)
+ifeq ($(PIPE_FD_WRITABLE),1)
+ifneq ($(PIPE_FD_EVENTS),1)
+$(error PIPE_FD_WRITABLE=1 requires PIPE_FD_EVENTS=1)
+endif
+else ifneq ($(PIPE_FD_WRITABLE),0)
+$(error PIPE_FD_WRITABLE must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_PIPE_FD_WRITABLE=$(PIPE_FD_WRITABLE)
 ifeq ($(PTY_PAIRS)$(EVENT_SETS),11)
 SHELL_FLAGS += -DOS_PTY_EVENTS=1
 else
@@ -511,6 +520,9 @@ $(BUILD)/obj/src/kernel/pipe.rs.obj: RUST_MODULE_FLAGS := --cfg os_pipe_fds
 endif
 ifeq ($(PIPE_FD_EVENTS),1)
 $(BUILD)/obj/src/kernel/pipe.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pipe_fd_events
+endif
+ifeq ($(PIPE_FD_WRITABLE),1)
+$(BUILD)/obj/src/kernel/pipe.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pipe_fd_writable
 endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
 ifeq ($(ANON_VIEWS),1)
