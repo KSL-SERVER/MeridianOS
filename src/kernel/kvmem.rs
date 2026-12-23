@@ -90,7 +90,9 @@ impl<const N: usize> Arena<N> {
     }
 }
 
-static mut STACKS: Arena<32> = Arena::empty();
+// 126 worker slots plus the idle and existing temporary privilege stack.
+// Metadata capacity only: keep the same virtual range, guard and mapping.
+static mut STACKS: Arena<128> = Arena::empty();
 static mut BLOCKS: Arena<128> = Arena::empty();
 
 // SAFETY: called exactly once on the BSP with IRQs off, before any allocators

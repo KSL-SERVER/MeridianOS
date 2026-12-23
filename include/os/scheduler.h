@@ -36,8 +36,10 @@ typedef void (*os_thread_entry)(void *argument);
 os_thread_id os_thread_create(const char *name, os_thread_entry entry, void *argument);
 /* A cooperative thread may request a larger stack. Counts are in pages,
  * excluding the two guard pages. Regular and CPU tasks default to 4 pages.
- * At most 30 worker IDs may be live (including exited, unjoined threads). */
-enum { OS_STACK_MIN_PAGES_V1 = 4, OS_STACK_MAX_PAGES_V1 = 16 };
+ * Exited, unjoined workers retain their slot and mapped stack budget. A
+ * cap or allocation failure returns zero without publishing a new ID. */
+enum { OS_STACK_MIN_PAGES_V1 = 4, OS_STACK_MAX_PAGES_V1 = 16,
+       OS_WORKER_MAX_V1 = 126, OS_WORKER_STACK_PAGES_V1 = 512 };
 os_thread_id os_thread_create_sized_v1(const char *name, os_thread_entry entry,
                                        void *argument, uint32_t stack_pages);
 /* Opt in only for CPU work using thread-private data, atomics or the

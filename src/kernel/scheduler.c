@@ -15,9 +15,10 @@ extern void os_arch_idle_if_unchanged(uint64_t observed_tick);
 extern bool os_arch_interrupts_enabled(void);
 extern void os_arch_interrupts_enable_v1(void);
 
-enum { CONSOLE, IDLE, FIRST_WORKER, SLOTS = 32 };
+enum { CONSOLE, IDLE, FIRST_WORKER, GROUP_SLOTS = 32,
+       SLOTS = OS_WORKER_MAX_V1 + FIRST_WORKER, GROUPS = SLOTS / GROUP_SLOTS };
 enum state { READY, RUNNING, SLEEPING, JOINING, EXITED, PARKED };
-_Static_assert(SLOTS <= 32, "v1 runnable bitmap overflow");
+_Static_assert(GROUPS * GROUP_SLOTS == SLOTS, "v1 runnable bitmap coverage");
 
 struct thread {
     os_thread_id id;
@@ -38,15 +39,22 @@ struct thread {
 };
 
 /* Workers own stable heap records and independently mapped stacks until
- * join. Only the two permanent system records and the runnable bitmap's
- * index remain static. The console uses the guarded boot image stack. */
+ * join. The first index group serves the permanent console/idle slots.
+ * Additional groups are private until a worker and its stack are ready.
+ * The IRQ-side dispatcher only scans already published groups. */
+struct thread_group {
+    struct thread *slots[GROUP_SLOTS];
+    uint32_t occupied;
+};
 static const uint64_t sentinel = UINT64_C(0x4d4552494449414e);
 static struct thread systems[FIRST_WORKER];
-static struct thread *threads[SLOTS];
+static struct thread_group initial_group;
+static struct thread_group *groups[GROUPS] = { &initial_group };
 static struct thread *current;
 static os_thread_id next_id = 1;
 static uint64_t reclaimed;
 static uint64_t sampled_ticks;
+static unsigned worker_stack_pages;
 
 #if OS_WORKER_EVENTS
 /* Exactly one explicit watch. No own reference to the thread/stack and no
@@ -60,7 +68,7 @@ os_thread_id os_thread_current_v1(void) {
 }
 
 bool os_scheduler_service_context_v1(void) {
-    return os_thread_current_v1() && current == threads[CONSOLE] && !current->slice.depth;
+    return os_thread_current_v1() && current == &systems[CONSOLE] && !current->slice.depth;
 }
 
 static void require_thread(void) {
@@ -78,10 +86,18 @@ static void check_stack(const struct thread *t) {
         os_panic("kernel thread stack sentinel damaged");
 }
 
+static struct thread *thread_at(unsigned slot) {
+    if (slot >= SLOTS) return NULL;
+    const struct thread_group *g = groups[slot / GROUP_SLOTS];
+    return g ? g->slots[slot % GROUP_SLOTS] : NULL;
+}
+
 static struct thread *lookup(os_thread_id id) {
-    if (id)
-        for (unsigned i = 0; i < SLOTS; ++i)
-            if (threads[i] && threads[i]->id == id) return threads[i];
+    if (!id) return NULL;
+    for (unsigned i = 0; i < SLOTS; ++i) {
+        struct thread *t = thread_at(i);
+        if (t && t->id == id) return t;
+    }
     return NULL;
 }
 
@@ -118,19 +134,19 @@ static void require_no_mutexes(const struct thread *t) {
     }
 }
 
-static bool prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
-                    uint32_t priority, uint32_t stack_pages) {
+static struct thread *prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
+                              uint32_t priority, uint32_t stack_pages) {
     // The scheduler owns the BSP with IRQs masked, including during join.
     struct thread *t = slot < FIRST_WORKER ? &systems[slot] :
                        os_slab_alloc_locked_v1(sizeof *t);
-    if (!t) return false;
+    if (!t) return NULL;
     struct os_kvmem_v1 stack = {0};
     if (slot != CONSOLE) {
         stack = os_kstack_alloc_locked_v1(stack_pages);
         if (!stack.base) {
             if (slot >= FIRST_WORKER && !os_slab_free_locked_v1(t))
                 os_panic("invalid thread allocation");
-            return false;
+            return NULL;
         }
     }
     *t = (struct thread){.id = next_id++, .slot = slot, .stack = stack, .state = READY,
@@ -142,8 +158,13 @@ static bool prepare(unsigned slot, const char *name, os_thread_entry entry, void
         *(uint64_t *)stack.base = sentinel;
         t->context = os_arch_context_init((void *)(stack.base + stack.pages * OS_PAGE_SIZE));
     }
-    threads[slot] = t;
-    return true;
+    return t;
+}
+
+static void publish(struct thread_group *g, struct thread *t) {
+    const unsigned index = t->slot % GROUP_SLOTS;
+    g->slots[index] = t;
+    g->occupied |= UINT32_C(1) << index;
 }
 
 static bool expire_locked(struct thread *t, uint64_t now) {
@@ -151,6 +172,21 @@ static bool expire_locked(struct thread *t, uint64_t now) {
     t->state = READY;
     t->result = OS_PARK_TIMEOUT;
     return true;
+}
+
+/* Same ascending, wrap-once policy. The original first-group selector
+ * still finds the first bit in each nonempty portion of the ring. */
+static unsigned pick_ready(const uint32_t ready[GROUPS], unsigned current_slot) {
+    const unsigned group = current_slot / GROUP_SLOTS;
+    const unsigned pos = current_slot % GROUP_SLOTS;
+    const uint32_t later = ready[group] & ~(UINT32_MAX >> (GROUP_SLOTS - 1 - pos));
+    if (later) return group * GROUP_SLOTS + os_sched_pick_v1(later, GROUP_SLOTS - 1);
+    for (unsigned step = 1; step <= GROUPS; ++step) {
+        const unsigned next = (group + step) % GROUPS;
+        if (ready[next])
+            return next * GROUP_SLOTS + os_sched_pick_v1(ready[next], GROUP_SLOTS - 1);
+    }
+    return SLOTS;
 }
 
 /* BSP: mask interrupts before mutating any scheduler state. In particular,
@@ -161,20 +197,24 @@ static void dispatch_locked(enum state leaving, bool preempt) {
     check_stack(old);
     old->state = leaving;
     uint64_t now = os_ticks();
-    uint32_t ready = 0;
-    for (unsigned i = 0; i < SLOTS; ++i) {
-        struct thread *t = threads[i];
-        if (!t) continue;
-        if (t->state == SLEEPING && now >= t->deadline) t->state = READY;
-        if (t->state == PARKED) expire_locked(t, now);
-        if (i != IDLE && t->state == READY) ready |= UINT32_C(1) << i;
+    uint32_t ready[GROUPS] = {0};
+    for (unsigned group = 0; group < GROUPS; ++group) {
+        const struct thread_group *g = groups[group];
+        if (!g) continue;
+        for (uint32_t live = g->occupied; live; live &= live - 1) {
+            const unsigned i = (unsigned)__builtin_ctz(live);
+            struct thread *t = g->slots[i];
+            if (t->state == SLEEPING && now >= t->deadline) t->state = READY;
+            if (t->state == PARKED) expire_locked(t, now);
+            if (t->slot != IDLE && t->state == READY) ready[group] |= UINT32_C(1) << i;
+        }
     }
-    uint32_t slot = os_sched_pick_v1(ready, old->slot);
-    struct thread *next = threads[slot < SLOTS ? slot : IDLE];
+    const unsigned slot = pick_ready(ready, old->slot);
+    struct thread *next = slot < SLOTS ? thread_at(slot) : &systems[IDLE];
     next->state = RUNNING;
     os_slice_step_v1(&next->slice, SLICE_RESTART);
     if (next == old) {
-        if (next == threads[IDLE]) os_arch_idle_if_unchanged(now);
+        if (next == &systems[IDLE]) os_arch_idle_if_unchanged(now);
         return;
     }
     check_stack(next);
@@ -204,13 +244,13 @@ bool os_scheduler_load_v1(struct os_scheduler_load_v1 *out) {
     if (caller) {
         os_interrupts_disable();
         saved.total_ticks = sampled_ticks;
-        saved.idle_ticks = threads[IDLE]->cpu_ticks;
-        saved.console_ticks = threads[CONSOLE]->cpu_ticks;
+        saved.idle_ticks = systems[IDLE].cpu_ticks;
+        saved.console_ticks = systems[CONSOLE].cpu_ticks;
         /* Both system records persist until reboot; removing a worker
          * from the slot array cannot erase earlier samples. */
         saved.worker_ticks = sampled_ticks - saved.idle_ticks - saved.console_ticks;
         for (unsigned i = FIRST_WORKER; i < SLOTS; ++i) {
-            const struct thread *t = threads[i];
+            const struct thread *t = thread_at(i);
             if (!t) continue;
             switch (t->state) {
             case READY: ++saved.ready; break;
@@ -286,13 +326,45 @@ void os_scheduler_init(void) {
     if (current || !os_arch_interrupts_enabled())
         os_panic("invalid scheduler initialization");
     os_interrupts_disable();
-    if (!prepare(CONSOLE, "console", NULL, NULL, 0, 0) ||
-        !prepare(IDLE, "idle", idle, NULL, 0, OS_STACK_MIN_PAGES_V1))
+    struct thread *console = prepare(CONSOLE, "console", NULL, NULL, 0, 0);
+    struct thread *idle_thread = prepare(IDLE, "idle", idle, NULL, 0, OS_STACK_MIN_PAGES_V1);
+    if (!console || !idle_thread)
         os_panic("cannot allocate idle thread stack");
-    current = threads[CONSOLE];
+    publish(&initial_group, console);
+    publish(&initial_group, idle_thread);
+    current = console;
     current->state = RUNNING;
     current->dispatches = 1;
     os_arch_interrupts_enable_v1();
+}
+
+static os_thread_id create_locked(const char *name, os_thread_entry entry, void *arg,
+                                   uint32_t priority, uint32_t stack_pages) {
+    if (!next_id || stack_pages > OS_WORKER_STACK_PAGES_V1 - worker_stack_pages)
+        return 0;
+    for (unsigned i = 0; i < GROUPS; ++i) {
+        struct thread_group *g = groups[i];
+        const bool fresh = !g;
+        if (fresh) {
+            g = os_slab_alloc_locked_v1(sizeof *g);
+            if (!g) return 0;
+            *g = (struct thread_group){0};
+        }
+        const uint32_t free = ~g->occupied;
+        if (!free) continue;
+        const unsigned slot = i * GROUP_SLOTS + (unsigned)__builtin_ctz(free);
+        struct thread *t = prepare(slot, name, entry, arg, priority, stack_pages);
+        if (!t) {
+            if (fresh && !os_slab_free_locked_v1(g))
+                os_panic("invalid thread group rollback");
+            return 0;
+        }
+        publish(g, t);
+        if (fresh) groups[i] = g;
+        worker_stack_pages += stack_pages;
+        return t->id;
+    }
+    return 0;
 }
 
 static os_thread_id create(const char *name, os_thread_entry entry, void *arg,
@@ -301,13 +373,7 @@ static os_thread_id create(const char *name, os_thread_entry entry, void *arg,
         stack_pages < OS_STACK_MIN_PAGES_V1 || stack_pages > OS_STACK_MAX_PAGES_V1)
         return 0;
     os_interrupts_disable();
-    os_thread_id id = 0;
-    for (unsigned i = FIRST_WORKER; next_id && i < SLOTS; ++i) {
-        if (!threads[i]) {
-            if (prepare(i, name, entry, arg, priority, stack_pages)) id = threads[i]->id;
-            break;
-        }
-    }
+    const os_thread_id id = create_locked(name, entry, arg, priority, stack_pages);
     os_arch_interrupts_enable_v1();
     return id;
 }
@@ -461,9 +527,18 @@ static bool join_locked(os_thread_id id) {
     check_stack(target);
     /* No thread can still be running on this stack. Invalidate the ID and
      * release the slot for subsequent creation, never from exit itself. */
-    threads[target->slot] = NULL;
-    if (!os_kstack_free_locked_v1(target->stack) || !os_slab_free_locked_v1(target))
+    const unsigned group = target->slot / GROUP_SLOTS, index = target->slot % GROUP_SLOTS;
+    struct thread_group *g = groups[group];
+    const struct os_kvmem_v1 stack = target->stack;
+    g->slots[index] = NULL;
+    g->occupied &= ~(UINT32_C(1) << index);
+    if (!os_kstack_free_locked_v1(stack) || !os_slab_free_locked_v1(target))
         os_panic("invalid thread resource ownership");
+    worker_stack_pages -= (unsigned)stack.pages;
+    if (group && !g->occupied) {
+        groups[group] = NULL;
+        if (!os_slab_free_locked_v1(g)) os_panic("invalid thread group release");
+    }
     ++reclaimed;
     return true;
 }
@@ -482,7 +557,7 @@ uint64_t os_scheduler_walk(os_thread_visit visit, void *context) {
      * asynchronous join/reuse of a slot while its name is borrowed. */
     if (!os_preempt_disable_v1()) os_panic("scheduler walk outside a thread");
     for (unsigned i = 0; i < SLOTS; ++i) {
-        const struct thread *t = threads[i];
+        const struct thread *t = thread_at(i);
         if (!t) continue;
         const struct os_thread_info info = {t->id, t->name, names[t->state], t->dispatches};
         if (visit) visit(&info, context);
@@ -521,11 +596,11 @@ bool os_scheduler_demo(struct os_sched_result *result) {
     /* Never return while a worker could still reference this stack frame. */
     if ((a && !joined_a) || (b && !joined_b)) os_panic("scheduler demo join failed");
     result->reclaimed = reclaimed - before;
-    const uint64_t idle_before = threads[IDLE]->dispatches;
+    const uint64_t idle_before = systems[IDLE].dispatches;
     const uint64_t start = os_ticks();
     os_thread_sleep(2);
     result->ticks = os_ticks() - start;
-    result->idle_runs = threads[IDLE]->dispatches - idle_before;
+    result->idle_runs = systems[IDLE].dispatches - idle_before;
     bool ok = demo.used == 6 && result->reclaimed == 2 && result->idle_runs &&
               result->ticks >= 2 && !os_thread_join(a) && !os_thread_join(b);
     for (unsigned i = 0; i < demo.used; ++i)
