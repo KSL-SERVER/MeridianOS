@@ -261,6 +261,14 @@ else ifneq ($(IPC_ENDPOINTS),0)
 $(error IPC_ENDPOINTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
+# Private anonymous storage; linked but no initialization or boot action.
+ANON_OBJECTS ?= 1
+ifeq ($(ANON_OBJECTS),1)
+OBJECTS += $(BUILD)/obj/src/kernel/anon_object.rs.obj
+else ifneq ($(ANON_OBJECTS),0)
+$(error ANON_OBJECTS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_ANON_OBJECTS=$(ANON_OBJECTS)
 EVENT_SETS ?= 1
 ifeq ($(EVENT_SETS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/event_set.rs.obj

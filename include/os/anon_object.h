@@ -1,0 +1,44 @@
+#ifndef OS_ANON_OBJECT_H
+#define OS_ANON_OBJECT_H
+
+#include <stdint.h>
+
+enum { OS_ANON_SLOTS_V1 = 8, OS_ANON_PAGES_V1 = 4, OS_ANON_TRANSFER_V1 = 64 };
+enum {
+    OS_ANON_OK, OS_ANON_CONTEXT, OS_ANON_INVALID, OS_ANON_STALE, OS_ANON_OWNER,
+    OS_ANON_LIMIT, OS_ANON_RANGE, OS_ANON_NO_MEMORY, OS_ANON_UNAVAILABLE
+};
+
+struct os_anon_handle_v1 { uint64_t generation; uint32_t status, bytes; };
+struct os_anon_data_v1 { uint8_t bytes[OS_ANON_TRANSFER_V1]; };
+struct os_anon_read_v1 { uint32_t status, count; struct os_anon_data_v1 data; };
+
+/* Kernel-private anonymous byte storage, linked with ANON_OBJECTS=1.
+ * Trusted BSP scheduler threads under the normal kernel address space
+ * only. Not IRQ/NMI or userspace. A caller supplies its own nonzero
+ * assigned owner identity, not one selected by a user. Keep that identity
+ * valid until all its objects are closed. No credentials, transfer, grants,
+ * mapping, executable address, blocking, or filesystem backing.
+ *
+ * Open 1..(OS_ANON_PAGES_V1 * OS_PAGE_SIZE) logical bytes. Exposes only a
+ * never-reused generation, not a backing address. The entire rounded
+ * physical run is zeroed before publication; zero/failure results carry
+ * no generation or bytes. No free slot -> LIMIT; no whole run available
+ * -> NO_MEMORY; no protected NX kernel RAM alias -> UNAVAILABLE.
+ *
+ * Each call checks owner and live generation. Read/write copy exactly
+ * count bytes (0..64) at offset without exposing rounding slack. Zero
+ * count at logical EOF is OK; beyond EOF or any partial span is RANGE.
+ * On read failure and unused successful output, payload bytes are zero.
+ * Write failure leaves the object unchanged. Input tail is ignored.
+ *
+ * Close releases and scrubs the entire rounded run under the same guard
+ * as read/write. A retired generation is always STALE; it cannot alias a
+ * new object's storage even if the same physical run/slot is reused. */
+struct os_anon_handle_v1 os_anon_open_v1(uint64_t owner, uint32_t bytes);
+struct os_anon_read_v1 os_anon_read_v1(uint64_t owner, uint64_t generation, uint32_t offset, uint32_t count);
+uint32_t os_anon_write_v1(uint64_t owner, uint64_t generation, uint32_t offset, uint32_t count,
+                          struct os_anon_data_v1 data);
+uint32_t os_anon_close_v1(uint64_t owner, uint64_t generation);
+
+#endif

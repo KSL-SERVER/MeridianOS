@@ -293,6 +293,15 @@ static uint64_t read_msr(uint32_t id) {
     return low | ((uint64_t)high << 32);
 }
 
+#if OS_ANON_OBJECTS
+/* Read-only check of the policy already used for every admitted RAM alias.
+ * No page-table changes or alternate address spaces. */
+bool os_arch_ram_alias_nx_v1(void) {
+    return kernel_root && os_page_root() == (uintptr_t)kernel_root &&
+           (vm_flags & NO_EXEC) && (read_msr(EFER) & NXE);
+}
+#endif
+
 #if OS_EARLY_ELF
 // Staging is allowed only under our protected kernel root. In particular,
 // do not create weakly protected fallback images on CPUs without NX.

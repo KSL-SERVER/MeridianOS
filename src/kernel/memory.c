@@ -2,6 +2,10 @@
 #include <os/memory.h>
 #include "slab.h"
 #include "user_frames.h"
+#if OS_ANON_OBJECTS
+#include <os/anon_object.h>
+#include "anon_frames.h"
+#endif
 
 /* Bootstrap page tables must be reachable through both loader mappings.
  * The temporary identity map ends at 4 GiB on Legacy BIOS. The kernel's
@@ -243,7 +247,7 @@ uint64_t os_page_run_alloc_v1(size_t pages, size_t align, uint64_t min, uint64_t
     return run_alloc(pages, align, min, max, false);
 }
 
-static bool run_free(uint64_t base, size_t pages, bool dma) {
+static bool run_free(uint64_t base, size_t pages, bool dma, bool scrub) {
     const size_t i = base / OS_PAGE_SIZE;
     if (!pages || base % OS_PAGE_SIZE || i >= limit || pages > limit - i)
         return false;
@@ -258,9 +262,9 @@ static bool run_free(uint64_t base, size_t pages, bool dma) {
             if (state(i + j) != (dma ? DMA_BODY : RUN_BODY))
                 return false;
     }
-    if (dma) {
-        // Coherent direct DMA only. The owner has observed completion and
-        // invalidated its mapping before releasing the private run.
+    if (scrub) {
+        // Authentication above covers the entire run. Scrub through the
+        // private RAM alias before making any frame available for reuse.
         volatile uint64_t *words = (volatile uint64_t *)(uintptr_t)base;
         for (size_t j = 0; j < pages * (OS_PAGE_SIZE / sizeof *words); ++j)
             words[j] = 0;
@@ -279,7 +283,7 @@ static bool run_free(uint64_t base, size_t pages, bool dma) {
 }
 
 bool os_page_run_free_v1(uint64_t base, size_t pages) {
-    return run_free(base, pages, false);
+    return run_free(base, pages, false, false);
 }
 
 size_t os_dma_page_size_v1(void) { return OS_PAGE_SIZE; }
@@ -292,8 +296,26 @@ uint64_t os_dma_pages_alloc_v1(size_t pages, size_t alignment, uint64_t max) {
 }
 
 bool os_dma_pages_free_v1(uint64_t base, size_t pages) {
-    return run_free(base, pages, true);
+    return run_free(base, pages, true, true);
 }
+
+#if OS_ANON_OBJECTS
+bool os_anon_backing_ready_v1(void) {
+    return high_memory_online && os_arch_ram_alias_nx_v1();
+}
+
+uint64_t os_anon_backing_alloc_v1(size_t pages) {
+    if (!pages || pages > OS_ANON_PAGES_V1 || !os_anon_backing_ready_v1()) return 0;
+    const uint64_t base = run_alloc(pages, 1, 0, OS_MEMORY_PHYSICAL_LIMIT_V1, false);
+    if (base) __builtin_memset((void *)(uintptr_t)base, 0, pages * OS_PAGE_SIZE);
+    return base;
+}
+
+bool os_anon_backing_free_v1(uint64_t base, size_t pages) {
+    return pages && pages <= OS_ANON_PAGES_V1 && os_anon_backing_ready_v1() &&
+           run_free(base, pages, false, true);
+}
+#endif
 
 /* Private backing for the small-object caches. The allocator owns every
  * byte until the entire frame is returned. Check ownership before touching
