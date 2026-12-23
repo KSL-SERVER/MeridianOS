@@ -257,6 +257,11 @@ make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 IN
 - 离线样本限定为干净的单块组 ext4，4 KiB 块，256 字节 inode，64 字节组描述符，特性仅限 `filetype extent 64bit extra_isize metadata_csum`。默认带日志的 ext4 不符合条件。仅检查[规定布局](design.md#只读-ext4-检查边界)；Shell 不提供 ext4 文件读取、挂载、格式化、恢复或修复。内核可选表尾另支持在同一子集读取公开的小型常规文件，可沿最多 5 个 ASCII 分量（包括文件名）的绝对路径逐层检查，没有用户态入口，也不改变原来文件命令使用的卷。
 - 清单不全、身份重复、读错、元数据异常或需要恢复时不显示根目录记录。不要为了通过检查而在已有卷上删除特性或关闭日志。
 
+
+### Live 只读列出 ext4 资料目录
+
+`make EXT4_DIR_DIAG=1`（默认关闭）只为 Live 加入 `disk ext4-dir PARTUUID FSUUID /DIR`。仅检查维护者已确认的一块未挂载资料盘：须是唯一已枚举的受控传统 Virtio 或 AHCI 盘，不能是登记的本地安装盘或已选 DATA，也不允许事务在途。GPT Linux filesystem data 类型本身不能鉴别任意第三方系统盘。输入两个完整 GUID 和一个规范的非根 ASCII 目录名（1–31 字节）；不猜盘、不跟链接、不回退、不读普通文件内容。现有受限 ext4 格式、访问位、分区及目录边界保持不变。成功才一次列出最多 32 个受支持的直接文件或目录名称和类型；错误、超额、无法核实或换代时不输出目录项。状态码见 [VFS](../include/os/vfs_read.h)，不表示对条目的权限授权。普通安装系统镜像及原有 `disk ext4` 不变。
+
 ### 安装到隔离的 QEMU 磁盘
 
 `make iso` 构建双启动 Live ISO。下面任选一种 QEMU 文件磁盘，无需预写标记。不要挂载宿主块设备、已有磁盘或分区：

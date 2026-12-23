@@ -20,6 +20,7 @@
 #include <os/install_io.h>
 #include <os/partuuid.h>
 #include <os/ext4_probe.h>
+#include <os/ext4_dir_diag.h>
 #if OS_MBR_CHAIN_DIAG
 #include <os/mbr_diag.h>
 #endif
@@ -73,6 +74,9 @@ struct storage_module_v1 {
 #if OS_GPT_COPY_DIAG
     enum os_gpt_copy_status_v1 (*gpt_copy)(const struct os_install_disk_v1 *, struct os_gpt_copy_report_v1 *);
 #endif
+#if OS_EXT4_DIR_DIAG
+    bool (*ext4_dir_stamp)(struct os_ext4_dir_diag_stamp_v1 *);
+#endif
 };
 
 static const struct storage_module_v1 storage = {
@@ -104,6 +108,9 @@ static const struct storage_module_v1 storage = {
 #endif
 #if OS_GPT_COPY_DIAG
     .gpt_copy = os_disk_gpt_copy_check_v1,
+#endif
+#if OS_EXT4_DIR_DIAG
+    .ext4_dir_stamp = os_disk_ext4_dir_diag_stamp_v1,
 #endif
 };
 
@@ -724,6 +731,58 @@ static int32_t ext4_vfs_status(enum os_partuuid_status_v1 partition, enum os_ext
     default: return OS_VFS_IO;
     }
 }
+
+#if OS_EXT4_DIR_DIAG
+static bool printable_ext4_directory(const struct os_dir_capture_v1 *out) {
+    if (out->count > OS_VFS_DIR_ENTRIES_MAX_V1) return false;
+    for (uint32_t i = 0; i < out->count; ++i) {
+        const struct os_vfs_dir_entry_v1 *r = &out->entries[i];
+        if ((r->kind != OS_VFS_DIRENT_FILE_V1 && r->kind != OS_VFS_DIRENT_DIR_V1) ||
+            !r->name_len || r->name_len > OS_VFS_NAME_MAX_V1 ||
+            (r->name[0] == '.' && (r->name_len == 1 || (r->name_len == 2 && r->name[1] == '.')))) return false;
+        for (uint32_t j = 0; j < r->name_len; ++j) {
+            const unsigned c = r->name[j];
+            if (c < '!' || c > '~' || c == '/' || c == '\\') return false;
+        }
+    }
+    return true;
+}
+
+int32_t os_storage_ext4_dir_diag_v1(const char *partuuid, const uint8_t uuid[16],
+                                    const uint8_t *path, uint32_t len, struct os_dir_capture_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_dir_capture_v1)) return OS_VFS_INVALID;
+    *out = (struct os_dir_capture_v1){0};
+    if (!partuuid || !uuid || len < 2 || len > 32 || !os_ext4_public_path_v1(path, len))
+        return OS_VFS_INVALID;
+    uint8_t nonzero = 0;
+    for (unsigned i = 0; i < 16; ++i) nonzero |= uuid[i];
+    if (!nonzero) return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+                                             offsetof(struct os_ext4_module_v1, read_public_extent_data), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+
+    const struct os_ext4_module_v1 *ext4 = (const void *)ref.iface;
+    const struct storage_module_v1 *blk = probe_storage;
+    int32_t result = OS_VFS_UNAVAILABLE;
+    struct os_ext4_dir_diag_stamp_v1 before, after;
+    if (ext4->list_public_dir && blk && blk->abi.size >= sizeof(*blk) &&
+        blk->ext4_dir_stamp && blk->ext4_dir_stamp(&before)) {
+        const struct os_ext4_path_v1 request = {path, len, 0};
+        enum os_ext4_status_v1 status = OS_EXT4_IO;
+        const enum os_partuuid_status_v1 rc = ext4->list_public_dir(partuuid, 36, &request, uuid, &status, out);
+        result = ext4_vfs_status(rc, status);
+        if (!blk->ext4_dir_stamp(&after) || before.identity != after.identity ||
+            before.generation != after.generation || before.sectors != after.sectors)
+            result = OS_VFS_UNVERIFIED;
+        else if (result == OS_VFS_OK && !printable_ext4_directory(out)) result = OS_VFS_IO;
+    }
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) result = OS_VFS_BUSY;
+    if (result != OS_VFS_OK) *out = (struct os_dir_capture_v1){0};
+    return result;
+}
+#endif
 
 static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t *path,
                             uint32_t path_len, struct os_file_snapshot_v1 *out, struct os_vfs_unix_meta_v1 *meta) {

@@ -24,6 +24,7 @@
 #include <os/gpt_copy_diag.h>
 #endif
 #include <os/ext4_probe.h>
+#include <os/ext4_dir_diag.h>
 #include <os/platform.h>
 #include <os/scheduler.h>
 #include <os/shell_files.h>
@@ -551,6 +552,61 @@ static bool partition_error(struct os_shell *s, enum os_partuuid_status_v1 rc) {
     }
 }
 
+#if OS_EXT4_DIR_DIAG
+static bool ext4_dir_guid(const char *p, uint8_t id[16]) {
+    unsigned n = 0, hi = 0, nonzero = 0;
+    for (unsigned i = 0; i < 36; ++i) {
+        const unsigned c = (unsigned char)p[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return false;
+            continue;
+        }
+        const unsigned lower = c | 32;
+        unsigned digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (lower >= 'a' && lower <= 'f') digit = lower - 'a' + 10;
+        else return false;
+        nonzero |= digit;
+        if (n & 1) id[n / 2] = (uint8_t)(hi * 16 + digit);
+        else hi = digit;
+        ++n;
+    }
+    return nonzero && p[36] == ' ';
+}
+
+static bool ext4_dir_diag(struct os_shell *s, const char *line) {
+    const char *prefix = "disk ext4-dir";
+    while (*prefix && *line == *prefix) { ++line; ++prefix; }
+    if (*prefix || (*line && *line != ' ')) return false;
+    uint8_t uuid[16];
+    if (*line != ' ' || !ext4_dir_guid(++line, uuid)) goto usage;
+    const char *partuuid = line;
+    line += 37;
+    if (!ext4_dir_guid(line, uuid)) goto usage;
+    line += 37;
+    uint32_t len = 0;
+    while (len < 33 && line[len]) ++len;
+    struct os_dir_capture_v1 rows;
+    const int32_t rc = os_storage_ext4_dir_diag_v1(partuuid, uuid, (const uint8_t *)line, len, &rows);
+    if (rc == OS_VFS_INVALID) goto usage;
+    if (rc != OS_VFS_OK) {
+        put(s, "ext4-dir: rejected, status -"); decimal(s, (uint32_t)(-rc)); put(s, "\n");
+        return true;
+    }
+    put(s, "ext4-dir: entries="); decimal(s, rows.count); put(s, "\n");
+    for (uint32_t i = 0; i < rows.count; ++i) {
+        const struct os_vfs_dir_entry_v1 *r = &rows.entries[i];
+        put(s, r->kind == OS_VFS_DIRENT_DIR_V1 ? "dir  " : "file ");
+        (void)os_chardev_write(&s->device, r->name, r->name_len);
+        put(s, "\n");
+    }
+    return true;
+usage:
+    msg(s, "Usage: disk ext4-dir PARTUUID FSUUID /DIR\n");
+    return true;
+}
+#endif
+
 #if OS_EXT4_PROBE
 static bool ext4_probe(struct os_shell *s, const char *line) {
     const char *prefix = "disk ext4";
@@ -873,6 +929,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, " ticks="); decimal(s, result.ticks); put(s, "\n");
         put(s, ok ? "SCHED demo PASS\n" : "SCHED demo FAIL\n");
 #ifndef OS_SHELL_HOST_TEST
+#if OS_EXT4_DIR_DIAG
+    } else if (ext4_dir_diag(s, line)) {
+        return true;
+#endif
 #if OS_EXT4_PROBE
     } else if (ext4_probe(s, line)) {
         return true;

@@ -425,6 +425,10 @@ static void show_help(struct os_shell *s, const char *query) {
                                "read-only MBR/EBR on the selected disk.\n");
         }
 #endif
+#if OS_EXT4_DIR_DIAG
+        if (equal(t->name, "disk") && help_available(t->group))
+            put(s, "disk ext4-dir PARTUUID FSUUID /DIR: read-only data directory.\n");
+#endif
 #if OS_GPT_COPY_DIAG
         if (equal(t->name, "disk") && help_available(t->group)) {
             put(s, "disk gpt <1..4>: ");

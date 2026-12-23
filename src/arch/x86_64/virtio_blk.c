@@ -10,6 +10,7 @@
 #include <os/pci_io.h>
 #include <os/partuuid.h>
 #include <os/fat32_diag.h>
+#include <os/ext4_dir_diag.h>
 #include <os/virtio_blk.h>
 #if OS_AHCI
 #include <os/ahci.h>
@@ -1594,6 +1595,24 @@ enum os_fat32_diag_status_v1 os_disk_fat32_root_diag_v1(
     if (status != OS_FAT32_DIAG_OK) *out = (struct os_fat32_diag_snapshot_v1){0};
     unit = previous;
     return status;
+}
+#endif
+
+#if OS_EXT4_DIR_DIAG
+bool os_disk_ext4_dir_diag_stamp_v1(struct os_ext4_dir_diag_stamp_v1 *out) {
+    if (!out) return false;
+    *out = (struct os_ext4_dir_diag_stamp_v1){0};
+    if (!os_disk_live_v1() || found != 1 || editing) return false;
+#if OS_SHELL_INSTALLER
+    if (transaction) return false;
+#endif
+    const struct drive *dev = &drives[0];
+    if (dev->kind != PROTECTED || dev == local_disk || dev == mounted ||
+        dev->data_ready || dev->installing || dev->replacing || dev->failure ||
+        !dev->identity || !dev->capacity ||
+        (dev->type != OS_INSTALL_DISK_VIRTIO && dev->type != OS_INSTALL_DISK_AHCI)) return false;
+    *out = (struct os_ext4_dir_diag_stamp_v1){dev->identity, dev->epoch, dev->capacity};
+    return true;
 }
 #endif
 

@@ -1,0 +1,26 @@
+#ifndef OS_EXT4_DIR_DIAG_H
+#define OS_EXT4_DIR_DIAG_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#if OS_EXT4_DIR_DIAG
+struct os_dir_capture_v1;
+
+/* Trusted serial BSP, opt-in Live only. Storage stamp reflects cached
+ * eligibility of the single enumerated device; obtaining it performs
+ * no device operation. No persistent borrow or authority. */
+struct os_ext4_dir_diag_stamp_v1 { uint64_t identity; uint32_t generation, sectors; };
+bool os_disk_ext4_dir_diag_stamp_v1(struct os_ext4_dir_diag_stamp_v1 *out);
+
+/* Valid aligned exclusive output and disjoint readable input spans.
+ * Requires explicit GPT PARTUUID (36 bytes), canonical FS UUID bytes,
+ * and one non-root canonical path component (1–31 bytes after '/').
+ * Reuses the existing ext4 directory provider and its read bounds.
+ * Returns OS_VFS_*; clears valid output on any failure. Only names and
+ * coarse types, not file content, authorization, a mount or a handle. */
+int32_t os_storage_ext4_dir_diag_v1(const char *partuuid, const uint8_t fsuuid[16],
+                                    const uint8_t *path, uint32_t len, struct os_dir_capture_v1 *out);
+#endif
+
+#endif
