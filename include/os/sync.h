@@ -3,7 +3,7 @@
 
 #include <os/scheduler.h>
 
-enum { OS_SYNC_WAITERS_V1 = 8 };
+enum { OS_SYNC_WAITERS_V1 = 8, OS_MUTEX_HELD_V1 = 8 };
 #define OS_SYNC_WAIT_FOREVER_V1 UINT64_MAX
 
 enum os_sync_result_v1 {
@@ -15,7 +15,8 @@ enum os_sync_result_v1 {
  * returned. A deadline is an absolute PIT tick; UINT64_MAX waits forever.
  * Do not start blocking operations inside a caller-owned preemption guard.
  * Never edit the fields or use a queue as a raw park/wake key. Mutexes
- * are nonrecursive; release before thread exit. Acquire multiple locks in a
+ * are nonrecursive. Both explicit exit and return with a mutex held are
+ * fatal; no automatic unlock. Acquire multiple locks in a
  * fixed order, unlock in reverse and hold only the associated mutex when
  * waiting on a condition. FIFO handoff, no priority inheritance, lock graph
  * checks or recovery of abandoned locks. */
@@ -47,6 +48,8 @@ bool os_semaphore_give_v1(struct os_semaphore_v1 *s);
 bool os_semaphore_cancel_v1(struct os_semaphore_v1 *s, os_thread_id waiter);
 
 bool os_mutex_init_v1(struct os_mutex_v1 *m);
+/* At most OS_MUTEX_HELD_V1 locks per thread. A further distinct lock
+ * returns FULL before taking ownership or queuing, even if uncontended. */
 enum os_sync_result_v1 os_mutex_lock_v1(struct os_mutex_v1 *m, uint64_t deadline);
 bool os_mutex_unlock_v1(struct os_mutex_v1 *m);
 bool os_mutex_cancel_v1(struct os_mutex_v1 *m, os_thread_id waiter);
@@ -63,8 +66,9 @@ bool os_mutex_cancel_v1(struct os_mutex_v1 *m, os_thread_id waiter);
  * deadline and cancellation apply only to the condition wait, not the FIFO
  * relock, which may block indefinitely. Each sleeper reserves one of the
  * mutex's eight waiting places, shared across its conditions. FULL refuses
- * admission without releasing the mutex. Invalid context or missing
- * ownership is rejected before unlock.
+ * admission without releasing the mutex. Invalid context, missing
+ * ownership or holding any other mutex returns INVALID before unlock
+ * or queue admission.
  *
  * Signal selects the first live waiter; broadcast returns the number woken.
  * No wake (including non-owner calls) returns false/zero. Any thread may

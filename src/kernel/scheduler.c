@@ -4,6 +4,7 @@
 #include <os/kvmem.h>
 #include <os/memory.h>
 #include <os/scheduler.h>
+#include <os/sync.h>
 #include "sched_policy.h"
 #include "slab.h"
 
@@ -33,6 +34,7 @@ struct thread {
     uint64_t deadline, dispatches;
     struct os_slice_v1 slice;
     uint64_t cpu_ticks, preemptions;
+    uintptr_t mutexes[OS_MUTEX_HELD_V1];
 };
 
 /* Workers own stable heap records and independently mapped stacks until
@@ -73,6 +75,39 @@ static struct thread *lookup(os_thread_id id) {
         for (unsigned i = 0; i < SLOTS; ++i)
             if (threads[i] && threads[i]->id == id) return threads[i];
     return NULL;
+}
+
+_Noreturn void os_thread_mutex_fault_v1(void) {
+    os_panic("inconsistent thread mutex ownership");
+}
+
+uintptr_t *os_thread_mutex_slots_v1(uint64_t id, const void *handoff, size_t capacity) {
+    /* The caller's guard prevents dispatch and reclamation on the BSP.
+     * IRQs neither manipulate mutexes nor run other threads under it. */
+    if (!os_thread_current_v1() || !current->slice.depth || capacity != OS_MUTEX_HELD_V1)
+        os_thread_mutex_fault_v1();
+    if (!handoff) {
+        if (id != current->id) os_thread_mutex_fault_v1();
+        return current->mutexes;
+    }
+    struct thread *t = lookup(id);
+    if (!t || t->state != READY || t->queue != handoff || t->result != OS_PARK_WAKE)
+        os_thread_mutex_fault_v1();
+    return t->mutexes;
+}
+
+static void require_no_mutexes(const struct thread *t) {
+    unsigned held = 0;
+    for (unsigned i = 0; i < OS_MUTEX_HELD_V1; ++i)
+        if (t->mutexes[i]) ++held;
+    if (held) {
+        /* Never dereference a key: an entry function may already have
+         * returned, ending the lifetime of its local storage. */
+        os_log_emergency();
+        os_log("\nSCHED thread="); os_log_uint(t->id);
+        os_log(" held_mutexes="); os_log_uint(held);
+        os_panic("kernel thread exit with held mutex");
+    }
 }
 
 static bool prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
@@ -289,9 +324,13 @@ _Noreturn void os_thread_start(void) {
 }
 
 _Noreturn void os_thread_exit(void) {
-    require_switchable();
+    require_thread();
     os_interrupts_disable();
+    /* Refuse the exit before waking the joiner or publishing EXITED.
+     * Report abandoned locks even if a guard was leaked as well. */
+    require_no_mutexes(current);
     if (current->slot < FIRST_WORKER) os_panic("system thread exited");
+    if (current->slice.depth) os_panic("blocking with preemption disabled");
     if (current->waiter) current->waiter->state = READY;
     dispatch_locked(EXITED, false);
     os_panic("exited thread resumed");
@@ -309,6 +348,7 @@ static bool join_locked(os_thread_id id) {
         dispatch_locked(JOINING, false);
     }
     if (target->state != EXITED) os_panic("premature join wakeup");
+    require_no_mutexes(target);
     check_stack(target);
     /* No thread can still be running on this stack. Invalidate the ID and
      * release the slot for subsequent creation, never from exit itself. */

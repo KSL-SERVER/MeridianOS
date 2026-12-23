@@ -6,12 +6,15 @@
 use core::ptr::{addr_of, addr_of_mut, write};
 
 const CAPACITY: usize = 8;
+const HELD: usize = 8;
 const WAKE: u32 = 1;
 const TIMEOUT: u32 = 2;
 const CANCEL: u32 = 3;
 
 extern "C" {
     fn os_thread_current_v1() -> u64;
+    fn os_thread_mutex_slots_v1(id: u64, handoff: *const Queue, capacity: usize) -> *mut [usize; HELD];
+    fn os_thread_mutex_fault_v1() -> !;
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_thread_can_park_v1() -> bool;
@@ -219,6 +222,36 @@ pub unsafe extern "C" fn os_semaphore_cancel_v1(s: *mut Semaphore, waiter: u64) 
     valid(s) && addr_of!((*s).limit).read() != 0 && Queue::cancel(addr_of_mut!((*s).queue), waiter)
 }
 
+// One ledger per thread, zero for vacant. Use addresses as identity only.
+// All ownership changes, including condition release and reacquisition,
+// happen under the same guard as the owner field and any FIFO wake.
+unsafe fn set_owner(m: *mut Mutex, next: u64) {
+    let owner = addr_of_mut!((*m).owner);
+    let old = owner.read();
+    let key = m.addr();
+    if old != 0 {
+        let slots = &mut *os_thread_mutex_slots_v1(old, core::ptr::null(), HELD);
+        let Some(slot) = slots.iter_mut().find(|p| **p == key) else {
+            os_thread_mutex_fault_v1();
+        };
+        *slot = 0;
+    }
+    if next != 0 {
+        let handoff = if old == 0 { core::ptr::null() } else { addr_of!((*m).queue) };
+        let slots = &mut *os_thread_mutex_slots_v1(next, handoff, HELD);
+        // A parked thread cannot spend its preflighted space. A condition
+        // waiter also freed a slot when it gave up its associated mutex.
+        if slots.contains(&key) {
+            os_thread_mutex_fault_v1();
+        }
+        let Some(slot) = slots.iter_mut().find(|p| **p == 0) else {
+            os_thread_mutex_fault_v1();
+        };
+        *slot = key;
+    }
+    owner.write(next);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn os_mutex_init_v1(m: *mut Mutex) -> bool {
     if !valid(m) {
@@ -238,8 +271,10 @@ pub unsafe extern "C" fn os_mutex_lock_v1(m: *mut Mutex, deadline: u64) -> SyncR
     let previous = owner.read();
     let result = if me == 0 || previous == me {
         SyncResult::Invalid
+    } else if !(*os_thread_mutex_slots_v1(me, core::ptr::null(), HELD)).contains(&0) {
+        SyncResult::Full
     } else if previous == 0 {
-        owner.write(me);
+        set_owner(m, me);
         SyncResult::Ok
     } else {
         Queue::wait(addr_of_mut!((*m).queue), deadline)
@@ -250,7 +285,7 @@ pub unsafe extern "C" fn os_mutex_lock_v1(m: *mut Mutex, deadline: u64) -> SyncR
 
 unsafe fn handoff(m: *mut Mutex) {
     // Direct handoff before the guard drops: no newcomer steals the lock.
-    addr_of_mut!((*m).owner).write(Queue::grant(addr_of_mut!((*m).queue)));
+    set_owner(m, Queue::grant(addr_of_mut!((*m).queue)));
 }
 
 #[no_mangle]
@@ -303,6 +338,10 @@ unsafe fn wait_locked(c: *mut Condition, m: *mut Mutex, deadline: u64) -> SyncRe
         return SyncResult::Invalid;
     }
 
+    let held = os_thread_mutex_slots_v1(id, core::ptr::null(), HELD);
+    if (*held).iter().any(|&key| key != 0 && key != m.addr()) {
+        return SyncResult::Invalid;
+    }
     let condition = addr_of_mut!((*c).queue);
     let lock = addr_of_mut!((*m).queue);
     if !lock.read().room() || !Queue::enqueue(condition, id, false) {
@@ -320,7 +359,7 @@ unsafe fn wait_locked(c: *mut Condition, m: *mut Mutex, deadline: u64) -> SyncRe
 
     reserved.write(reserved.read() - 1);
     if owner.read() == 0 {
-        owner.write(id);
+        set_owner(m, id);
         return outcome;
     }
     // Consume our guaranteed slot, never a second timeout or cancellation.
