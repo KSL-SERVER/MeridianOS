@@ -1,5 +1,7 @@
 #![no_std]
 
+mod service_order;
+
 use core::mem::size_of;
 
 const ITEMS: usize = 12;
@@ -38,6 +40,7 @@ pub struct Proposal {
 struct Step { id: u32, optional_gap: u32 }
 const NO_STEP: Step = Step { id: 0, optional_gap: 0 };
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Plan {
     status: u32,
     service: u32,
@@ -50,7 +53,7 @@ const _: () = assert!(ITEMS <= u16::BITS as usize &&
     size_of::<Proposal>() == 688 && size_of::<Plan>() == 160);
 
 impl Plan {
-    fn new(status: u32, service: u32, dependency: u32) -> Self {
+    const fn new(status: u32, service: u32, dependency: u32) -> Self {
         Self { status, service, dependency, count: 0, start: [NO_STEP; ITEMS], stop: [0; ITEMS] }
     }
 }

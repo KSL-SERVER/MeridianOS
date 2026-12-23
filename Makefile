@@ -375,6 +375,8 @@ $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space
 $(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs src/kernel/user_copy.rs
 $(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 
+$(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
+
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $(RUST_MODULE_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
