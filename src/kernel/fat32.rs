@@ -6,6 +6,9 @@
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
 mod edit_text;
+// Available for a future read-only provider, not the writable DATA path.
+#[allow(dead_code)]
+mod fat32_lfn;
 mod remove_args;
 #[allow(dead_code)]
 mod vfs_read_abi;

@@ -590,6 +590,7 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
 
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/edit_text.rs src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs
+$(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/fat32_lfn.rs
 ifeq ($(RAMFS_FDS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS := --cfg os_ramfs_fds
 endif
