@@ -260,6 +260,16 @@ else ifneq ($(EVENT_SETS),0)
 $(error EVENT_SETS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_EVENT_SETS=$(EVENT_SETS)
+# Configuration publication and its event bridge also build independently.
+CONFIG_EVENTS ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(EVENT_SETS)),1,0)
+ifeq ($(CONFIG_EVENTS),1)
+ifneq ($(CONFIG_SNAPSHOT)$(EVENT_SETS),11)
+$(error CONFIG_EVENTS=1 requires CONFIG_SNAPSHOT=1 and EVENT_SETS=1)
+endif
+else ifneq ($(CONFIG_EVENTS),0)
+$(error CONFIG_EVENTS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_CONFIG_EVENTS=$(CONFIG_EVENTS)
 # The bridge can be cut without removing either provider.
 PIPE_FD_EVENTS ?= $(if $(filter 11,$(PIPE_FDS)$(EVENT_SETS)),1,0)
 ifeq ($(PIPE_FD_EVENTS),1)
@@ -337,6 +347,10 @@ ifeq ($(PIPE_FD_EVENTS),1)
 $(BUILD)/obj/src/kernel/pipe.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pipe_fd_events
 endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
+ifeq ($(CONFIG_EVENTS),1)
+$(BUILD)/obj/src/kernel/config.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_config_events
+endif
+$(BUILD)/obj/src/kernel/config.rs.obj: $(SHELL_CONFIG)
 
 # Re-evaluate on every build (including a tag change without a checkout).
 # Only touch the header if the value changed, so incremental builds stay cheap.

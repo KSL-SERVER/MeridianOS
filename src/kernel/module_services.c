@@ -854,8 +854,20 @@ extern bool os_config_init_v1(void *, const struct os_module_iface_v1 *const *, 
 extern void os_config_fini_v1(void *);
 extern uint32_t os_config_replace_v1(struct os_config_settings_v1);
 extern struct os_config_snapshot_v1 os_config_snapshot_v1(uint32_t);
+#if OS_CONFIG_EVENTS
+extern struct os_event_token_v1 os_config_watch_v1(uint64_t, uint64_t);
+extern uint32_t os_config_ack_v1(uint64_t, uint64_t, uint64_t, uint64_t);
+#endif
+_Static_assert(OS_CONFIG_MODULE_BASE_SIZE_V1 == 24 && sizeof(struct os_event_token_v1) == 16,
+               "config prefix and event token ABI v1");
 static const struct os_config_module_v1 config = {
-    ABI(os_config_module_v1), os_config_replace_v1, os_config_snapshot_v1
+#if OS_CONFIG_EVENTS
+    ABI(os_config_module_v1),
+    .watch = os_config_watch_v1, .ack = os_config_ack_v1,
+#else
+    { OS_MODULE_ABI_V1, OS_CONFIG_MODULE_BASE_SIZE_V1 },
+#endif
+    .replace = os_config_replace_v1, .snapshot = os_config_snapshot_v1,
 };
 #endif
 

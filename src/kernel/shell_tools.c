@@ -219,7 +219,7 @@ static const char *shell_hostname(struct shell_hostname *host) {
 #if OS_CONFIG_SNAPSHOT
     struct os_module_ref_v1 ref;
     const int rc = os_module_acquire_v1(OS_MOD_CONFIG, OS_MODULE_ABI_V1,
-                                       sizeof(struct os_config_module_v1), &ref);
+                                       OS_CONFIG_MODULE_BASE_SIZE_V1, &ref);
     if (rc == OS_MODULE_MISSING || rc == OS_MODULE_NOT_ACTIVE) return host->value;
     /* Do not make a version, registry or snapshot error look like a valid
      * setting, or send an unbounded provider value to the output routines. */
