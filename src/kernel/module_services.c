@@ -477,6 +477,9 @@ struct snapshot_files_v1 {
     os_file_identity_v1 *identity;
     os_file_versioned_capture_v1 *versioned_capture;
     os_file_conditional_replace_v1 *replace_current;
+#if OS_RAMFS_DELETE_NOTIFY
+    os_file_conditional_remove_v1 *remove_current;
+#endif
 };
 #endif
 
@@ -524,6 +527,9 @@ static const struct snapshot_files_v1 ram = {
     NULL, NULL,
 #endif
     os_ramfs_file_identity_v1, os_ramfs_capture_versioned_v1, os_ramfs_replace_current_v1,
+#if OS_RAMFS_DELETE_NOTIFY
+    os_ramfs_remove_current_v1,
+#endif
 };
 #endif
 
@@ -536,6 +542,9 @@ static const struct snapshot_files_v1 fat = {
     NULL, NULL,
 #endif
     NULL, NULL, NULL, NULL, NULL,
+#if OS_RAMFS_DELETE_NOTIFY
+    NULL,
+#endif
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -873,7 +882,8 @@ int32_t os_vfs_provider_replace_current_v1(const uint8_t *path, uint32_t len,
                                           const uint8_t *bytes, uint32_t bytes_len) {
     struct os_module_ref_v1 ref;
     const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
-                                       sizeof(struct snapshot_files_v1), &ref);
+                                       offsetof(struct snapshot_files_v1, replace_current) +
+                                           sizeof(os_file_conditional_replace_v1 *), &ref);
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
@@ -884,6 +894,25 @@ int32_t os_vfs_provider_replace_current_v1(const uint8_t *path, uint32_t len,
     (void)os_module_release_v1(ref.token);
     return status;
 }
+
+#if OS_RAMFS_DELETE_NOTIFY
+extern int32_t os_vfs_remove_ramfs_if_current_v1(
+    uint64_t, const char *, uint32_t, const struct os_ramfs_file_stamp_v1 *);
+
+int32_t os_vfs_provider_remove_current_v1(const uint8_t *path, uint32_t len,
+                                         const struct os_ramfs_file_stamp_v1 *expected) {
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                       sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    const int32_t status = files->remove_current ?
+        files->remove_current(path, len, expected) : OS_VFS_UNAVAILABLE;
+    (void)os_module_release_v1(ref.token);
+    return status;
+}
+#endif
 #endif
 
 static const struct os_vfs_module_v1 vfs = {
@@ -930,6 +959,11 @@ static const struct os_vfs_module_v1 vfs = {
     ramfs_file_identity, capture_ramfs_versioned, os_vfs_replace_ramfs_if_current_v1,
 #else
     NULL, NULL, NULL,
+#endif
+#if OS_RAMFS_DELETE_NOTIFY
+    os_vfs_remove_ramfs_if_current_v1,
+#else
+    NULL,
 #endif
 };
 

@@ -382,6 +382,33 @@ unsafe fn write_file_path(mode: u32, path: *const u8, len: u32,
     { write() }
 }
 
+unsafe extern "C" {
+    #[cfg(os_ramfs_delete_notify)]
+    fn os_vfs_provider_remove_current_v1(path: *const u8, len: u32, expected: *const FileStamp) -> i32;
+}
+
+/// # Safety
+/// The trusted kernel caller holds VFS and supplies valid readable inputs.
+#[cfg(os_ramfs_delete_notify)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_remove_ramfs_if_current_v1(
+    owner: u64, path: *const u8, len: u32, expected: *const FileStamp,
+) -> i32 {
+    if owner == 0 || !unsafe { os_scheduler_service_context_v1() } { return INVALID; }
+    let Some(want) = (unsafe { FileStamp::read(expected) }) else { return INVALID; };
+    let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
+    let check = ramfs_file_path(path);
+    if check != OK { return check; }
+    vfs_ramfs_watch::guarded(|| with_state(|state| {
+        // Do not traverse a bound namespace or attempt any other provider.
+        if state.binding.active() { return READ_ONLY; }
+        if !unsafe { os_vfs_root_ready_v1() } { return UNAVAILABLE; }
+        let status = unsafe { os_vfs_provider_remove_current_v1(path.as_ptr(), len, &want) };
+        if status == OK { state.watch.removed(path); }
+        status
+    })).unwrap_or(BUSY)
+}
+
 /// # Safety
 /// The trusted console service holds a VFS module reference and both path
 /// spans are valid and immutable for this call.

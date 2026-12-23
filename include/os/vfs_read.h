@@ -255,8 +255,9 @@ struct os_vfs_module_v1 {
      * at bind). Reserved DATA and /dev paths are excluded. Committed
      * create/overwrite/replace/append via write_file_path and successful replace_ramfs_if_current notify. With
      * RAMFS_RENAME also enabled, either exact endpoint of a committed
-     * rename_ramfs_noreplace or rename_ramfs_replace notifies. Shell mv, other writers, deletes,
-     * directory operations, ext4 and DATA do not notify.
+     * rename_ramfs_noreplace or rename_ramfs_replace notifies. With
+     * RAMFS_DELETE_NOTIFY enabled, remove_ramfs_if_current also notifies.
+     * Shell mv/rm, other writers, directory operations, ext4 and DATA do not notify.
      *
      * READABLE means re-read with a new normal RAMFS snapshot, not that
      * the file necessarily still exists. Events carry no path, contents,
@@ -280,8 +281,9 @@ struct os_vfs_module_v1 {
      * notify for writes. With RAMFS_RENAME also enabled, committed
      * rename_ramfs_noreplace or rename_ramfs_replace notifies either exact direct parent, once
      * when both endpoints share it. Existing-file writes, other parents,
-     * mkdir, remove and Shell mv do not notify. Watches a logical path,
-     * not an inode: a later direct
+     * mkdir and Shell mv/rm do not notify. With RAMFS_DELETE_NOTIFY, a
+     * committed remove_ramfs_if_current notifies the direct parent once.
+     * Watches a logical path, not an inode: a later direct
      * creation under the same path after recreation can notify. READABLE
      * is only a request to reopen/relist using the normal RAMFS directory
      * FD; not a promise of current existence. Other watch rules above apply. */
@@ -356,6 +358,19 @@ struct os_vfs_module_v1 {
     int32_t (*replace_ramfs_if_current)(uint64_t owner, const char *path, uint32_t len,
                                         const struct os_ramfs_file_stamp_v1 *expected,
                                         const uint8_t *bytes, uint32_t bytes_len);
+
+    /* Optional v1 tail; verify size and callback. Trusted kernel only,
+     * enabled by RAMFS_DELETE_NOTIFY. Requires a nonzero expected identity
+     * and revision for an existing ordinary file at a canonical, non-reserved
+     * RAMFS absolute path. No directory, recursive or volume operation.
+     * Missing, non-regular or mismatched object/version returns STALE.
+     * A matching active editor returns BUSY. Failures do not mutate or
+     * notify. Success retires the object, leaves older snapshots intact
+     * and hints once to the exact-file or direct-parent watch, if present.
+     * Existing Shell removal does not use this interface. Valid readable
+     * inputs held throughout; no disk I/O or user ABI. */
+    int32_t (*remove_ramfs_if_current)(uint64_t owner, const char *path, uint32_t len,
+                                       const struct os_ramfs_file_stamp_v1 *expected);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -388,5 +403,7 @@ typedef int32_t os_file_versioned_capture_v1(const uint8_t *, uint32_t,
 typedef int32_t os_file_conditional_replace_v1(const uint8_t *, uint32_t,
                                                const struct os_ramfs_file_stamp_v1 *,
                                                const uint8_t *, uint32_t);
+typedef int32_t os_file_conditional_remove_v1(const uint8_t *, uint32_t,
+                                              const struct os_ramfs_file_stamp_v1 *);
 
 #endif

@@ -97,6 +97,15 @@ impl Watch {
         if matched { self.advance(); }
     }
 
+    #[cfg(os_ramfs_delete_notify)]
+    pub(super) fn removed(&mut self, file: &[u8]) {
+        let matched = match self.kind {
+            Kind::File => self.matches(file),
+            Kind::Directory => self.parent_matches(file),
+        };
+        if matched { self.advance(); }
+    }
+
     fn advance(&mut self) {
         // Do not wrap or silently acknowledge a newer commit. No error
         // from a notification is returned to a writer after its commit.

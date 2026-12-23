@@ -418,6 +418,16 @@ else ifneq ($(RAMFS_RENAME),0)
 $(error RAMFS_RENAME must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_RENAME=$(RAMFS_RENAME)
+# Explicit trusted-kernel RAMFS removal with the existing watcher.
+RAMFS_DELETE_NOTIFY ?= 0
+ifeq ($(RAMFS_DELETE_NOTIFY),1)
+ifneq ($(SHELL_RAMFS)$(RAMFS_NOTIFY),11)
+$(error RAMFS_DELETE_NOTIFY=1 requires SHELL_RAMFS=1 and RAMFS_NOTIFY=1)
+endif
+else ifneq ($(RAMFS_DELETE_NOTIFY),0)
+$(error RAMFS_DELETE_NOTIFY must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_DELETE_NOTIFY=$(RAMFS_DELETE_NOTIFY)
 # Internal, explicit RAMFS-only import; no default path or boot action.
 CONFIG_IMPORT ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(RAMFS_FDS)),1,0)
 ifeq ($(CONFIG_IMPORT),1)
@@ -703,6 +713,9 @@ endif
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
 ifeq ($(RAMFS_RENAME),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_rename
+endif
+ifeq ($(RAMFS_DELETE_NOTIFY),1)
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_delete_notify
 endif
 ifeq ($(SHELL_RAMFS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_conditional

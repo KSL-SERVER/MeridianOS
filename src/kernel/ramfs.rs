@@ -351,6 +351,24 @@ impl Fs {
             self.publish_file(free, copy)
         }
     }
+    #[cfg(os_ramfs_delete_notify)]
+    fn remove_current(&mut self, path: &[u8], expected: vfs::FileStamp) -> Result<()> {
+        let place = match self.locate(ROOT, path, false) {
+            Err(Missing | NotDir) => return Err(Stale),
+            other => other?,
+        };
+        let id = place.id.ok_or(Stale)?;
+        if self.get(id)?.kind != FILE || self.file_stamps.get(id).ok_or(Invalid)? != &expected {
+            return Err(Stale);
+        }
+        self.writable(place.parent, place.name)?;
+        let node = self.nodes.get_mut(id).ok_or(Invalid)?;
+        let stamp = self.file_stamps.get_mut(id).ok_or(Invalid)?;
+        *node = Node::EMPTY;
+        *stamp = vfs::FileStamp::EMPTY;
+        Ok(())
+    }
+
     fn remove(&mut self, cwd: usize, options: remove_args::Remove<'_>) -> Result<bool> {
         let place = match self.locate(cwd, options.path, false) {
             Err(Missing) if options.force => return Ok(false),
@@ -859,6 +877,30 @@ pub unsafe extern "C" fn os_ramfs_replace_current_v1(
 ) -> i32 {
     let Some(stamp) = (unsafe { vfs::FileStamp::read(expected) }) else { return vfs::INVALID; };
     unsafe { atomic_write(vfs::WRITE_REPLACE_ONLY, path, len, bytes, bytes_len, Some(stamp)) }.status
+}
+
+/// # Safety
+/// Trusted synchronous provider call with valid readable input spans.
+#[cfg(os_ramfs_delete_notify)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_remove_current_v1(
+    path: *const u8, len: u32, expected: *const vfs::FileStamp,
+) -> i32 {
+    let Some(want) = (unsafe { vfs::FileStamp::read(expected) }) else { return vfs::INVALID; };
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let check = vfs::ramfs_file_path(path);
+    if check != vfs::OK { return check; }
+    let mut status = vfs::BUSY;
+    access(0, |fs, _| {
+        status = match fs.remove_current(path, want) {
+            Ok(()) => vfs::OK,
+            Err(Stale) => vfs::STALE,
+            Err(Busy) => vfs::BUSY,
+            Err(_) => vfs::INVALID,
+        };
+        true
+    });
+    status
 }
 
 #[cfg(os_ramfs_notify)]
