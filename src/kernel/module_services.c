@@ -858,14 +858,22 @@ extern struct os_config_snapshot_v1 os_config_snapshot_v1(uint32_t);
 extern struct os_event_token_v1 os_config_watch_v1(uint64_t, uint64_t);
 extern uint32_t os_config_ack_v1(uint64_t, uint64_t, uint64_t, uint64_t);
 #endif
-_Static_assert(OS_CONFIG_MODULE_BASE_SIZE_V1 == 24 && sizeof(struct os_event_token_v1) == 16,
-               "config prefix and event token ABI v1");
+#if OS_CONFIG_IMPORT
+extern uint32_t os_config_import_ramfs_v1(uint64_t, const char *, uint32_t, uint64_t);
+#endif
+_Static_assert(OS_CONFIG_MODULE_BASE_SIZE_V1 == 24 && OS_CONFIG_MODULE_EVENTS_SIZE_V1 == 40 &&
+               sizeof(struct os_event_token_v1) == 16, "config prefixes and event token ABI v1");
 static const struct os_config_module_v1 config = {
-#if OS_CONFIG_EVENTS
+#if OS_CONFIG_IMPORT
     ABI(os_config_module_v1),
-    .watch = os_config_watch_v1, .ack = os_config_ack_v1,
+    .import_ramfs = os_config_import_ramfs_v1,
+#elif OS_CONFIG_EVENTS
+    { OS_MODULE_ABI_V1, OS_CONFIG_MODULE_EVENTS_SIZE_V1 },
 #else
     { OS_MODULE_ABI_V1, OS_CONFIG_MODULE_BASE_SIZE_V1 },
+#endif
+#if OS_CONFIG_EVENTS
+    .watch = os_config_watch_v1, .ack = os_config_ack_v1,
 #endif
     .replace = os_config_replace_v1, .snapshot = os_config_snapshot_v1,
 };

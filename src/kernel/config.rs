@@ -9,6 +9,7 @@ const UNAVAILABLE: u32 = 1;
 const BAD_VERSION: u32 = 2;
 const INVALID: u32 = 3;
 const LIMIT: u32 = 4;
+const STALE_GENERATION: u32 = 5;
 
 #[repr(C)]
 pub struct Settings {
@@ -181,15 +182,29 @@ pub unsafe extern "C" fn os_config_fini_v1(_: *mut c_void) {
     });
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn os_config_replace_v1(input: Settings) -> u32 {
+fn replace(input: Settings, expected: Option<u64>) -> u32 {
     transaction(|s| {
         if s.current.generation == 0 { return UNAVAILABLE; }
+        if let Some(expected) = expected {
+            if s.current.generation != expected { return STALE_GENERATION; }
+        }
         if input.version != VERSION { return BAD_VERSION; }
         if input.size as usize != size_of::<Settings>() || input.reserved != 0 ||
             !supported_locale(input.locale) || !valid_host(&input.hostname) { return INVALID; }
         s.publish(input.hostname, input.locale)
     }).unwrap_or(UNAVAILABLE)
+}
+
+#[no_mangle]
+pub extern "C" fn os_config_replace_v1(input: Settings) -> u32 { replace(input, None) }
+
+// Private same-provider entry for the registered import adapter. Unlike
+// the unconditional replace ABI, this comparison and publish are one step.
+#[cfg(os_config_import)]
+#[no_mangle]
+pub extern "C" fn os_config_replace_if_v1(input: Settings, expected: u64) -> u32 {
+    if expected == 0 { return INVALID; }
+    replace(input, Some(expected))
 }
 
 #[no_mangle]

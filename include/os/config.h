@@ -6,7 +6,11 @@
 
 enum { OS_CONFIG_SCHEMA_V1 = 1, OS_CONFIG_HOST_BYTES = 64 };
 enum { OS_CONFIG_SYSTEM_LOCALE = 0, OS_CONFIG_EN_US = 1, OS_CONFIG_ZH_CN = 2, OS_CONFIG_ZH_TW = 3 };
-enum { OS_CONFIG_OK, OS_CONFIG_UNAVAILABLE, OS_CONFIG_VERSION, OS_CONFIG_INVALID, OS_CONFIG_LIMIT };
+enum {
+    OS_CONFIG_OK, OS_CONFIG_UNAVAILABLE, OS_CONFIG_VERSION, OS_CONFIG_INVALID, OS_CONFIG_LIMIT,
+    OS_CONFIG_STALE, OS_CONFIG_FILE, OS_CONFIG_FORMAT, OS_CONFIG_BUSY
+};
+enum { OS_CONFIG_TEXT_MAX_V1 = 128 };
 
 /* Trusted internal memory representation, not a persistent file or a user
  * ABI. Full replacement requires version 1, exact size, reserved=0, a
@@ -22,7 +26,7 @@ struct os_config_snapshot_v1 {
 };
 
 /* Acquire a provider reference and keep it for every call. Serialized BSP
- * service thread only; callbacks neither block nor perform any I/O. Errors
+ * service thread only; callbacks do not block or access devices. Errors
  * leave the published value and generation unchanged. Queries return a
  * detached copy (all payload fields zero on error). The sole overridable
  * field is locale: pass 0 for stored, or a supported locale for this return
@@ -32,7 +36,7 @@ struct os_config_module_v1 {
     uint32_t (*replace)(struct os_config_settings_v1);
     struct os_config_snapshot_v1 (*snapshot)(uint32_t preferred_locale);
 
-    /* Optional tail: require abi.size through both members. One explicit
+    /* Optional tail: require EVENT-sized abi.size and both pointers. One explicit
      * watch for this provider. Called by the same serialized BSP service
      * thread, acting for the actual identity assigned to the event set.
      * Results use OS_EVENT_* codes; the event owner may wait on a different
@@ -53,9 +57,34 @@ struct os_config_module_v1 {
      * write access. */
     struct os_event_token_v1 (*watch)(uint64_t owner, uint64_t set);
     uint32_t (*ack)(uint64_t owner, uint64_t set, uint64_t source, uint64_t seen_generation);
+
+    /* Optional independent tail: check size AND callback; if enabled without
+     * events, watch/ack are NULL. Explicit RAMFS-only immutable regular file,
+     * not a borrowed cursor, root lookup, mount, or persistent file format.
+     * owner is the caller's existing nonzero kernel identity. path is a
+     * readable canonical absolute kernel span, not NUL-terminated; /dev and
+     * descendants plus the RAMFS descriptor's reserved paths are rejected.
+     *
+     * Read at most 128 bytes, then close before publication. Exactly one of
+     * each line, any order, printable ASCII and LF-terminated:
+     *   version=1
+     *   hostname=meridian
+     *   locale=en-US
+     * locale is en-US, zh-CN or zh-TW. No comments, quoting, escapes, leading
+     * or trailing whitespace, partial files or additional fields.
+     * expected_generation is the actual nonzero generation the caller
+     * observed. Compare again atomically at commit; STALE never publishes.
+     * FILE: missing/invalid path or snapshot read failure; FORMAT: bad
+     * text; LIMIT: file length exceeds the bound; INVALID: bad API argument
+     * or settings rejected by the normal provider. No value is returned or
+     * applied on error. A successful import has the usual generation/event.
+     */
+    uint32_t (*import_ramfs)(uint64_t owner, const char *path, uint32_t path_len,
+                             uint64_t expected_generation);
 };
 
 /* Through snapshot; old consumers need not require the optional tail. */
 #define OS_CONFIG_MODULE_BASE_SIZE_V1 ((uint32_t)offsetof(struct os_config_module_v1, watch))
+#define OS_CONFIG_MODULE_EVENTS_SIZE_V1 ((uint32_t)offsetof(struct os_config_module_v1, import_ramfs))
 
 #endif

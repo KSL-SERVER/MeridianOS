@@ -294,6 +294,17 @@ else ifneq ($(RAMFS_FDS),0)
 $(error RAMFS_FDS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_FDS=$(RAMFS_FDS)
+# Internal, explicit RAMFS-only import; no default path or boot action.
+CONFIG_IMPORT ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(RAMFS_FDS)),1,0)
+ifeq ($(CONFIG_IMPORT),1)
+ifneq ($(CONFIG_SNAPSHOT)$(RAMFS_FDS),11)
+$(error CONFIG_IMPORT=1 requires CONFIG_SNAPSHOT=1 and RAMFS_FDS=1)
+endif
+OBJECTS += $(BUILD)/obj/src/kernel/config/import.c.obj
+else ifneq ($(CONFIG_IMPORT),0)
+$(error CONFIG_IMPORT must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_CONFIG_IMPORT=$(CONFIG_IMPORT)
 RAMFS_DIR_FDS ?= $(SHELL_RAMFS)
 ifeq ($(RAMFS_DIR_FDS),1)
 ifneq ($(SHELL_RAMFS),1)
@@ -349,6 +360,9 @@ endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
 ifeq ($(CONFIG_EVENTS),1)
 $(BUILD)/obj/src/kernel/config.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_config_events
+endif
+ifeq ($(CONFIG_IMPORT),1)
+$(BUILD)/obj/src/kernel/config.rs.obj: RUST_MODULE_FLAGS += --cfg os_config_import
 endif
 $(BUILD)/obj/src/kernel/config.rs.obj: $(SHELL_CONFIG)
 
