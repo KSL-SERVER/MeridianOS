@@ -14,9 +14,10 @@ struct os_ext4_report_v1 {
 enum os_ext4_status_v1 {
     OS_EXT4_OK = 0, OS_EXT4_INVALID, OS_EXT4_UNSUPPORTED, OS_EXT4_DIRTY,
     OS_EXT4_CORRUPT, OS_EXT4_DUPLICATE, OS_EXT4_IO,
-    OS_EXT4_NOT_FOUND, OS_EXT4_NOT_PUBLIC
+    OS_EXT4_NOT_FOUND, OS_EXT4_NOT_PUBLIC, OS_EXT4_IDENTITY, OS_EXT4_TOO_SMALL
 };
-enum { OS_EXT4_PATH_MAX = 256, OS_EXT4_FILE_MAX = 1024, OS_EXT4_PATH_COMPONENTS = 5 };
+enum { OS_EXT4_PATH_MAX = 256, OS_EXT4_FILE_MAX = 1024, OS_EXT4_PATH_COMPONENTS = 5,
+       OS_EXT4_BULK_MAX = 8192 };
 struct os_ext4_file_v1 {
     uint8_t uuid[16];
     uint32_t inode, uid, gid, mode, size;
@@ -25,6 +26,10 @@ struct os_ext4_file_v1 {
 struct os_ext4_path_v1 {
     const uint8_t *path;
     uint32_t length, reserved;
+};
+struct os_ext4_file_info_v1 {
+    uint8_t uuid[16];
+    uint32_t inode, uid, gid, mode, size;
 };
 struct os_ext4_module_v1 {
     struct os_module_iface_v1 abi;
@@ -56,6 +61,21 @@ struct os_ext4_module_v1 {
                                                     const struct os_ext4_path_v1 paths[2],
                                                     enum os_ext4_status_v1 *,
                                                     struct os_ext4_file_v1 files[2]);
+    /* Optional whole-file read; inspect the table size before acquiring.
+     * Requires the exact expected FS UUID in canonical byte order, plus the
+     * PARTUUID key. Uses a single direct initialized extent (1 or 2 blocks).
+     * The caller lends a valid, disjoint, exclusive kernel byte buffer of
+     * 1..OS_EXT4_BULK_MAX bytes until the synchronous BSP call returns. Do
+     * not observe it or publish it during the call. No caller-stack storage
+     * is required; a private static allocation or pages are suitable.
+     * Both statuses must be OK to use info and bytes. On failure a valid
+     * info and a valid in-range buffer are zeroed; unused success tail is
+     * zeroed. Invalid buffer bounds are never written. Not an atomic disk
+     * snapshot, VFS permission decision, content authentication or loader. */
+    enum os_partuuid_status_v1 (*read_public_bulk)(const char *key, uint32_t length,
+        const struct os_ext4_path_v1 *path, const uint8_t expected_uuid[16],
+        enum os_ext4_status_v1 *status, struct os_ext4_file_info_v1 *info,
+        uint8_t *bytes, uint32_t capacity);
 };
 
 /* Private ABI. Valid, aligned, disjoint kernel buffers only. */
@@ -69,4 +89,7 @@ enum os_ext4_status_v1 os_ext4_read_public_file_v1(const struct os_partition_vie
 enum os_ext4_status_v1 os_ext4_read_public_path_v1(const struct os_partition_view_v1 *view,
                                                   const uint8_t *path, uint32_t path_length,
                                                   struct os_ext4_file_v1 *out);
+enum os_ext4_status_v1 os_ext4_read_public_bulk_v1(const struct os_partition_view_v1 *view,
+    const uint8_t *path, uint32_t length, const uint8_t expected_uuid[16],
+    struct os_ext4_file_info_v1 *info, uint8_t *bytes, uint32_t capacity);
 #endif

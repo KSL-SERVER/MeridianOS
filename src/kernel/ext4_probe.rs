@@ -28,26 +28,34 @@ pub struct Report {
 }
 
 const FILE_MAX: usize = 1024;
+const BULK_MAX: u32 = 8192;
 const PATH_MAX: u32 = 256;
 const COMPONENTS: usize = 5;
 
 #[repr(C)]
-pub struct FileReport {
+pub struct FileInfo {
     uuid: Guid,
     inode: u32,
     uid: u32,
     gid: u32,
     mode: u32,
     size: u32,
+}
+
+#[repr(C)]
+pub struct FileReport {
+    info: FileInfo,
     bytes: [u8; FILE_MAX],
 }
 
 const _: () = assert!(size_of::<View>() == 24 && size_of::<Report>() == 32 &&
-                       size_of::<FileReport>() == 1060);
+                       size_of::<FileInfo>() == 36 && size_of::<FileReport>() == 1060);
 
 #[repr(u32)]
-pub enum Status { Ok, Invalid, Unsupported, Dirty, Corrupt, Duplicate, Io, NotFound, NotPublic }
-use Status::{Corrupt, Dirty, Duplicate, Invalid, Io, NotFound, NotPublic, Unsupported};
+pub enum Status { Ok, Invalid, Unsupported, Dirty, Corrupt, Duplicate, Io, NotFound, NotPublic,
+                  Identity, TooSmall }
+use Status::{Corrupt, Dirty, Duplicate, Identity, Invalid, Io, NotFound, NotPublic,
+             TooSmall, Unsupported};
 
 struct Volume<'a>(&'a View, Read);
 impl Volume<'_> {
@@ -168,10 +176,10 @@ fn bitmap(b: &Block, seed: u32, checksum: u32, bits: u32, free: u32, prefix: u32
 
 #[derive(Clone, Copy)]
 struct Inode {
-    block: u32, seed: u32, links: u32, uid: u32, gid: u32, mode: u32, size: u32,
+    block: u32, blocks: u32, seed: u32, links: u32, uid: u32, gid: u32, mode: u32, size: u32,
 }
 
-fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool) -> Check<Inode> {
+fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32) -> Check<Inode> {
     let mut inode: [u8; 256] = field(b, ((number - 1) % 16) as usize * 256)?;
     let seed = crc(crc(sb.seed, &number.to_le_bytes()), &inode[100..104]);
     let sum = split(&inode, 124, 130)?;
@@ -188,18 +196,20 @@ fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool) -> Check<Inode>
     // be exactly one link, even if its other name is outside this directory.
     let size = u32le(&inode, 4)?;
     if (is_directory && size != 4096) ||
-        (!is_directory && (size == 0 || size > FILE_MAX as u32 || links != 1)) ||
-        u32le(&inode, 28)? != 8 ||
+        (!is_directory && (size == 0 || size > max || links != 1)) ||
         u32le(&inode, 32)? != 0x80000 || u16le(&inode, 128)? != 32 ||
         inode[104..120].iter().any(|&x| x != 0) || inode[160..].iter().any(|&x| x != 0) {
         return Err(Unsupported);
     }
+    let blocks = size.div_ceil(4096);
+    if u32le(&inode, 28)? != blocks * 8 { return Err(Unsupported); }
     let block = u32le(&inode, 60)?;
     if u16le(&inode, 40)? != 0xf30a || u16le(&inode, 42)? != 1 ||
         u16le(&inode, 44)? != 4 || u16le(&inode, 46)? != 0 ||
-        u32le(&inode, 52)? != 0 || u16le(&inode, 56)? != 1 || u16le(&inode, 58)? != 0 ||
-        block < sb.table_end || block >= sb.blocks { return Err(Corrupt); }
-    Ok(Inode { block, seed, links, uid: split(&inode, 2, 120)?, gid: split(&inode, 24, 122)?,
+        u32le(&inode, 52)? != 0 || u32::from(u16le(&inode, 56)?) != blocks ||
+        u16le(&inode, 58)? != 0 || block < sb.table_end ||
+        block.checked_add(blocks).is_none_or(|end| end > sb.blocks) { return Err(Corrupt); }
+    Ok(Inode { block, blocks, seed, links, uid: split(&inode, 2, 120)?, gid: split(&inode, 24, 122)?,
                mode: mode & 0xfff, size })
 }
 
@@ -285,9 +295,10 @@ fn same_name(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
-fn check_block_bitmap(bb: &Block, sb: &Super, gd: &Group, block: u32) -> Check<()> {
+fn check_block_bitmap(bb: &Block, sb: &Super, gd: &Group, blocks: core::ops::Range<u32>) -> Check<()> {
     bitmap(bb, sb.seed, gd.bb_crc, 32768, sb.free_blocks, sb.table_end)?;
-    if !allocated(bb, block) || (sb.blocks..32768).any(|n| !allocated(bb, n)) {
+    if blocks.into_iter().any(|n| !allocated(bb, n)) ||
+        (sb.blocks..32768).any(|n| !allocated(bb, n)) {
         return Err(Corrupt);
     }
     Ok(())
@@ -295,7 +306,7 @@ fn check_block_bitmap(bb: &Block, sb: &Super, gd: &Group, block: u32) -> Check<(
 
 fn lookup(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
           dir: &Inode, name: Option<&[u8]>) -> Check<Option<(u32, u8)>> {
-    check_block_bitmap(volume.block(0, 2)?, sb, gd, dir.block)?;
+    check_block_bitmap(volume.block(0, 2)?, sb, gd, dir.block..dir.block + 1)?;
     let mut ids = [0; ENTRIES];
     let found = directory(volume.block(0, dir.block)?, dir, route, sb, gd, &mut ids, name)?;
     let ib = volume.block(0, 3)?;
@@ -305,9 +316,19 @@ fn lookup(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
     Ok(found)
 }
 
-fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, &mut FileReport)>) -> Check<Report> {
+struct Target<'a> {
+    info: &'a mut FileInfo,
+    bytes: &'a mut [u8],
+    limit: u32,
+    expected_uuid: Option<Guid>,
+}
+
+fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, Target<'_>)>) -> Check<Report> {
     let sectors = volume.0.sectors;
     let sb = superblock(volume.block(0, 0)?, sectors)?;
+    if file.as_ref().and_then(|(_, target)| target.expected_uuid).is_some_and(|id| id != sb.uuid) {
+        return Err(Identity);
+    }
     for peer in 1..=volume.0.peers {
         let other = volume.block(peer, 0)?;
         // A matching UUID on another ext-like volume is ambiguous even
@@ -317,7 +338,7 @@ fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, &mut FileReport)>) 
         }
     }
     let gd = group(volume.block(0, 1)?, &sb)?;
-    let root = inode(volume.block(0, 4)?, &sb, 2, true)?;
+    let root = inode(volume.block(0, 4)?, &sb, 2, true, 0)?;
     let mut route = Route::root(root.block);
     let result = if let Some((path, out)) = file {
         walk_file(volume, &sb, &gd, &mut route, &root, path, out)
@@ -334,7 +355,7 @@ fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, &mut FileReport)>) 
 }
 
 fn walk_file(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &mut Route,
-             root: &Inode, mut path: Parts<'_>, out: &mut FileReport) -> Check<()> {
+             root: &Inode, mut path: Parts<'_>, out: Target<'_>) -> Check<()> {
     let mut dir = *root;
     while let Some(name) = path.next() {
         let found = lookup(volume, sb, gd, route, &dir, Some(name))?;
@@ -343,7 +364,7 @@ fn walk_file(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &mut Route,
         let (number, kind) = found.ok_or(NotFound)?;
         match (path.0.is_some(), kind) {
             (true, 2) => {
-                dir = child_inode(volume, sb, number, true)?;
+                dir = child_inode(volume, sb, number, true, 0)?;
                 route.descend(number, dir.block)?;
             }
             (false, 1) => return read_child(volume, sb, gd, route, number, out),
@@ -354,31 +375,34 @@ fn walk_file(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &mut Route,
 }
 
 fn child_inode(volume: &mut Volume<'_>, sb: &Super, number: u32,
-               is_directory: bool) -> Check<Inode> {
+               is_directory: bool, max: u32) -> Check<Inode> {
     // lookup() already checked the directory's inode references and bitmap
     // before any child-inode I/O. Also bound the table arithmetic here.
     if !(11..=sb.inodes).contains(&number) { return Err(Corrupt); }
     let table_block = 4 + (number - 1) / 16;
     if table_block >= sb.table_end { return Err(Corrupt); }
-    inode(volume.block(0, table_block)?, sb, number, is_directory)
+    inode(volume.block(0, table_block)?, sb, number, is_directory, max)
 }
 
 fn read_child(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
-              number: u32, out: &mut FileReport) -> Check<()> {
-    let child = child_inode(volume, sb, number, false)?;
+              number: u32, out: Target<'_>) -> Check<()> {
+    let child = child_inode(volume, sb, number, false, out.limit)?;
     if child.mode & 0xe00 != 0 || child.mode & 4 == 0 { return Err(NotPublic); }
-    if route.blocks.contains(&child.block) { return Err(Corrupt); }
-    check_block_bitmap(volume.block(0, 2)?, sb, gd, child.block)?;
-    let data = volume.block(0, child.block)?;
+    // This sum was checked before accepting the single initialized extent.
+    let range = child.block..child.block + child.blocks;
+    if range.clone().any(|block| route.blocks.contains(&block)) { return Err(Corrupt); }
+    check_block_bitmap(volume.block(0, 2)?, sb, gd, range.clone())?;
     let length = child.size as usize;
-    let src = data.get(..length).ok_or(Corrupt)?;
-    out.bytes.get_mut(..length).ok_or(Corrupt)?.copy_from_slice(src);
-    out.uuid = sb.uuid;
-    out.inode = number;
-    out.uid = child.uid;
-    out.gid = child.gid;
-    out.mode = child.mode;
-    out.size = child.size;
+    let mut target = out.bytes.get_mut(..length).ok_or(TooSmall)?;
+    for block in range {
+        if target.is_empty() { return Err(Corrupt); }
+        let (data, rest) = target.split_at_mut_checked(target.len().min(4096)).ok_or(Corrupt)?;
+        data.copy_from_slice(volume.block(0, block)?.get(..data.len()).ok_or(Corrupt)?);
+        target = rest;
+    }
+    if !target.is_empty() { return Err(Corrupt); }
+    *out.info = FileInfo { uuid: sb.uuid, inode: number, uid: child.uid, gid: child.gid,
+                           mode: child.mode, size: child.size };
     Ok(())
 }
 
@@ -465,10 +489,39 @@ unsafe fn read_path(view: *const View, path: *const u8, length: u32,
                     out: *mut FileReport, max_components: usize) -> Status {
     if out.is_null() || !out.is_aligned() { return Invalid; }
     out.write_bytes(0, 1);
+    let out = &mut *out;
+    let target = Target { info: &mut out.info, bytes: &mut out.bytes,
+                          limit: FILE_MAX as u32, expected_uuid: None };
     let result = file_path(path, length, max_components)
-        .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, Some((name, &mut *out)))));
+        .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, Some((name, target)))));
     match result {
         Ok(_) => Status::Ok,
-        Err(status) => { out.write_bytes(0, 1); status }
+        Err(status) => { (out as *mut FileReport).write_bytes(0, 1); status }
+    }
+}
+
+/// # Safety
+/// Same synchronous, disjoint kernel buffer rules as the flat path. The
+/// result buffer is private to the caller and is not observable until
+/// the platform finishes the partition visitor and its final checks.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_read_public_bulk_v1(view: *const View, path: *const u8,
+    length: u32, expected: *const Guid, info: *mut FileInfo, bytes: *mut u8, capacity: u32) -> Status {
+    let info_ok = !info.is_null() && info.is_aligned();
+    let buffer_ok = !bytes.is_null() && (1..=BULK_MAX).contains(&capacity);
+    if info_ok { info.write_bytes(0, 1); }
+    if buffer_ok { bytes.write_bytes(0, capacity as usize); }
+    if !info_ok || !buffer_ok || expected.is_null() { return Invalid; }
+    let target = Target { info: &mut *info, bytes: core::slice::from_raw_parts_mut(bytes, capacity as usize),
+                          limit: BULK_MAX, expected_uuid: Some(*expected) };
+    let result = file_path(path, length, COMPONENTS)
+        .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, Some((name, target)))));
+    match result {
+        Ok(_) => Status::Ok,
+        Err(status) => {
+            info.write_bytes(0, 1);
+            bytes.write_bytes(0, capacity as usize);
+            status
+        }
     }
 }

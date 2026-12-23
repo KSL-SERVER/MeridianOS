@@ -100,7 +100,9 @@ enum os_partuuid_status_v1 os_storage_partuuid_v1(const char *key, uint32_t leng
 
 #if OS_EXT4_PROBE
 _Static_assert(sizeof(struct os_partition_view_v1) == 24 && sizeof(struct os_ext4_report_v1) == 32 &&
-               offsetof(struct os_ext4_file_v1, bytes) == 36 && sizeof(struct os_ext4_file_v1) == 1060,
+               sizeof(struct os_ext4_file_info_v1) == 36 &&
+               sizeof(struct os_ext4_file_info_v1) == offsetof(struct os_ext4_file_v1, bytes) &&
+               sizeof(struct os_ext4_file_v1) == 1060,
                "ext4 probe ABI");
 static const struct os_module_dep_v1 probe_deps[] = {
     {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)}
@@ -242,9 +244,51 @@ static enum os_partuuid_status_v1 read_public_ext4_pair(const char *key, uint32_
     return rc;
 }
 
+struct bulk_result {
+    const struct os_ext4_path_v1 *path;
+    const uint8_t *uuid;
+    uint8_t *bytes;
+    uint32_t capacity;
+    enum os_ext4_status_v1 status;
+    struct os_ext4_file_info_v1 info;
+};
+
+static void visit_ext4_bulk(const struct os_partition_view_v1 *view, void *context) {
+    struct bulk_result *result = context;
+    result->status = os_ext4_read_public_bulk_v1(view, result->path->path, result->path->length,
+        result->uuid, &result->info, result->bytes, result->capacity);
+}
+
+static enum os_partuuid_status_v1 read_public_ext4_bulk(const char *key, uint32_t length,
+    const struct os_ext4_path_v1 *path, const uint8_t *uuid, enum os_ext4_status_v1 *status,
+    struct os_ext4_file_info_v1 *info, uint8_t *bytes, uint32_t capacity) {
+    const bool buffer_ok = bytes && capacity && capacity <= OS_EXT4_BULK_MAX;
+    const bool info_ok = info && (uintptr_t)info % _Alignof(struct os_ext4_file_info_v1) == 0;
+    if (buffer_ok) __builtin_memset(bytes, 0, capacity);
+    if (info_ok) *info = (struct os_ext4_file_info_v1){0};
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_INVALID;
+    if (!buffer_ok || !info_ok || !uuid || !path || (uintptr_t)path % _Alignof(struct os_ext4_path_v1) ||
+        path->reserved || !os_ext4_nested_path_v1(path->path, path->length)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_IO;
+    if (!probe_storage) return OS_PARTUUID_INCOMPLETE;
+    struct bulk_result tmp = {.path = path, .uuid = uuid, .bytes = bytes, .capacity = capacity,
+                              .status = OS_EXT4_IO};
+    const enum os_partuuid_status_v1 rc = probe_storage->inspect(key, length, visit_ext4_bulk, &tmp);
+    if (rc == OS_PARTUUID_OK) {
+        *status = tmp.status;
+        if (*status == OS_EXT4_OK) {
+            *info = tmp.info;
+            return rc;
+        }
+    }
+    __builtin_memset(bytes, 0, capacity);
+    return rc;
+}
+
 static const struct os_ext4_module_v1 probe = {
     ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file, read_public_ext4_path,
-    read_public_ext4_pair
+    read_public_ext4_pair, read_public_ext4_bulk
 };
 #endif
 
@@ -429,7 +473,7 @@ _Static_assert(sizeof(struct os_vfs_trial_request_v1) == 80 &&
 static int32_t trial_pair(const struct os_vfs_trial_request_v1 *req, struct os_file_snapshot_v1 out[2]) {
     struct os_module_ref_v1 ref;
     const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
-                                                sizeof(struct os_ext4_module_v1), &ref);
+                                                offsetof(struct os_ext4_module_v1, read_public_bulk), &ref);
     if (acquired != OS_MODULE_OK)
         return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct os_ext4_module_v1 *ext4 = (const struct os_ext4_module_v1 *)ref.iface;
