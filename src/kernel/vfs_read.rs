@@ -5,6 +5,8 @@ use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 mod vfs_read_abi;
 mod vfs_trial;
 mod vfs_dir;
+#[cfg(os_ramfs_fds)]
+mod ramfs_fd;
 use vfs_trial::{Binding, DiskRead, Trial};
 use vfs_read_abi::*;
 
@@ -55,11 +57,24 @@ struct Slot {
     file: Snapshot,
     backend: u32,
     unix: UnixMeta,
+    // None identifies the unchanged positional snapshot interface.
+    #[cfg(os_ramfs_fds)]
+    cursor: Option<u32>,
 }
 
 impl Slot {
     const EMPTY: Self = Self { token: 0, owner: 0, file: Snapshot::EMPTY,
-                              backend: 0, unix: UnixMeta::EMPTY };
+                              backend: 0, unix: UnixMeta::EMPTY,
+                              #[cfg(os_ramfs_fds)]
+                              cursor: None };
+
+    fn window(&self, offset: u64, len: u32) -> Result<&[u8], i32> {
+        let size = self.file.len as u64;
+        if offset > size { return Err(RANGE); }
+        let start = offset as usize;
+        let n = u64::from(len).min(size - offset) as usize;
+        self.file.bytes.get(start..start + n).ok_or(IO)
+    }
 }
 
 struct State {
@@ -74,9 +89,18 @@ struct State {
 impl State {
     fn find(&mut self, owner: u64, token: u64) -> Result<&mut Slot, i32> {
         if token == 0 || owner == 0 { return Err(INVALID); }
-        let slot = self.slots.iter_mut().find(|s| s.token == token).ok_or(STALE)?;
+        let slot = self.slots.iter_mut().find(|s| s.token == token && s.positional()).ok_or(STALE)?;
         if slot.owner != owner { return Err(OWNER); }
         Ok(slot)
+    }
+}
+
+impl Slot {
+    fn positional(&self) -> bool {
+        #[cfg(os_ramfs_fds)]
+        { self.cursor.is_none() }
+        #[cfg(not(os_ramfs_fds))]
+        { true }
     }
 }
 
@@ -139,20 +163,30 @@ fn snapshot_open(state: &mut State, owner: u64, backend: u32, path: &[u8], out: 
 
 fn publish_snapshot(slots: &mut [Slot; HANDLES], issued: &mut u64, owner: u64, backend: u32,
                     out: *mut Opened, fill: impl FnOnce(&mut Snapshot, &mut UnixMeta) -> i32) -> i32 {
-    let Some(slot) = slots.iter_mut().find(|s| s.token == 0) else { return FULL; };
-    let Some(token) = issued.checked_add(1) else { return FULL; };
+    let slot = match capture_snapshot(slots, issued, owner, backend, fill) {
+        Ok(slot) => slot, Err(e) => return e,
+    };
+    unsafe { out.write(Opened { token: slot.token, size: slot.file.len, reserved: 0 }); }
+    OK
+}
+
+// Caller holds the VFS state lock through capture and handle publication.
+// Only the bounded VFS pool owns data; a sequential client adds no copy.
+fn capture_snapshot<'a>(slots: &'a mut [Slot; HANDLES], issued: &mut u64, owner: u64, backend: u32,
+                        fill: impl FnOnce(&mut Snapshot, &mut UnixMeta) -> i32) -> Result<&'a mut Slot, i32> {
+    let slot = slots.iter_mut().find(|s| s.token == 0).ok_or(FULL)?;
+    let token = issued.checked_add(1).ok_or(FULL)?;
     let rc = fill(&mut slot.file, &mut slot.unix);
     if rc != OK || slot.file.len as usize > BYTES_MAX || (backend == EXT4 && !slot.unix.valid_ext4()) {
         *slot = Slot::EMPTY;
-        return if rc == OK { IO } else { rc };
+        return Err(if rc == OK { IO } else { rc });
     }
     slot.owner = owner;
     slot.backend = backend;
     if backend != EXT4 { slot.unix = UnixMeta::EMPTY; }
     slot.token = token;
     *issued = token;
-    unsafe { out.write(Opened { token, size: slot.file.len, reserved: 0 }); }
-    OK
+    Ok(slot)
 }
 
 type Ext4Fill = unsafe extern "C" fn(*const u8, u32, *const u8, u32, *mut Snapshot, *mut UnixMeta) -> i32;
@@ -288,15 +322,11 @@ pub unsafe extern "C" fn os_vfs_read_v1(
     if len as usize > BYTES_MAX { return RANGE; }
     with_state(|state| {
         let slot = match state.find(owner, token) { Ok(slot) => slot, Err(e) => return e };
-        let size = slot.file.len as u64;
-        if offset > size { return RANGE; }
-        let n = u64::from(len).min(size - offset) as usize;
-        if n != 0 {
-            let start = offset as usize;
-            let Some(bytes) = slot.file.bytes.get(start..start + n) else { return IO; };
-            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), n); }
+        let bytes = match slot.window(offset, len) { Ok(bytes) => bytes, Err(e) => return e };
+        if !bytes.is_empty() {
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), bytes.len()); }
         }
-        unsafe { got.write(n as u32); }
+        unsafe { got.write(bytes.len() as u32); }
         OK
     })
 }

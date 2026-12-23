@@ -2,6 +2,7 @@
 #define OS_VFS_READ_H
 
 #include <os/module.h>
+#include <os/ramfs_fd.h>
 
 enum {
     OS_VFS_RAMFS_V1 = 1, OS_VFS_DATA_V1 = 2,
@@ -15,7 +16,7 @@ enum {
 };
 
 enum os_vfs_status_v1 {
-    OS_VFS_END = 1, /* directory index equals count */
+    OS_VFS_END = 1, /* directory index equals count or sequential RAMFS EOF */
     OS_VFS_OK = 0, OS_VFS_INVALID = -1, OS_VFS_READ_ONLY = -2,
     OS_VFS_UNAVAILABLE = -3, OS_VFS_NOT_FOUND = -4, OS_VFS_IS_DIR = -5,
     OS_VFS_NOT_DIR = -6, OS_VFS_IO = -7, OS_VFS_RANGE = -8,
@@ -196,6 +197,13 @@ struct os_vfs_module_v1 {
      * unavailable. A disabled DATA route stays UNAVAILABLE; no fallback. */
     int32_t (*write_file_path)(uint64_t owner, uint32_t mode, const char *path, uint32_t path_len,
                                const uint8_t *bytes, uint32_t bytes_len);
+
+    /* Optional RAMFS-only sequential descriptor tail. These are NULL
+     * when cut; check the size and all three members before opening. */
+    int32_t (*ramfs_fd_open)(uint64_t owner, const char *path, uint32_t len,
+                              struct os_ramfs_fd_opened_v1 *out);
+    struct os_ramfs_fd_read_v1 (*ramfs_fd_read)(uint64_t owner, struct os_ramfs_fd_v1 fd, uint32_t len);
+    int32_t (*ramfs_fd_close)(uint64_t owner, struct os_ramfs_fd_v1 fd);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
