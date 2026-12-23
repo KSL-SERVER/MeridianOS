@@ -381,7 +381,7 @@ unsafe fn rename_ramfs(replace: bool, owner: u64, from: *const u8, from_len: u32
     let Some(from) = (unsafe { absolute_path(from, from_len) }) else { return INVALID; };
     let Some(to) = (unsafe { absolute_path(to, to_len) }) else { return INVALID; };
     for path in [from, to] {
-        let status = ramfs_rename_path(path);
+        let status = ramfs_file_path(path);
         if status != OK { return status; }
     }
     let rename = || with_state(|state| {

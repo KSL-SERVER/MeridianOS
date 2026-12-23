@@ -120,8 +120,7 @@ pub fn ramfs_fd_path(path: &[u8]) -> bool {
     canonical(path) && !matches!(path, b"/mnt" | b"/mnt/data") && !path.starts_with(b"/mnt/data/")
 }
 
-#[cfg(os_ramfs_rename)]
-pub fn ramfs_rename_path(path: &[u8]) -> i32 {
+pub fn ramfs_file_path(path: &[u8]) -> i32 {
     if !canonical(path) || path == b"/" ||
        !path.get(1..).is_some_and(|tail| tail.split(|&c| c == b'/').all(valid_name)) { return INVALID; }
     // Deny even when these namespaces have no mounted provider. Do not

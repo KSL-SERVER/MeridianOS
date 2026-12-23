@@ -309,6 +309,15 @@ struct os_vfs_module_v1 {
      * rules are as for no-replace. No file locks, CAS or durable save. */
     int32_t (*rename_ramfs_replace)(uint64_t owner, const char *from, uint32_t from_len,
                                      const char *to, uint32_t to_len);
+
+    /* Optional v1 tail, with RAMFS. A current regular RAMFS file identity,
+     * never a slot, pointer, descriptor or claim that old snapshots came
+     * from the current object. Canonical absolute RAMFS path with existing
+     * parents, no reserved device/data namespaces or mount routing. Value
+     * is nonzero and unique within this boot, but is not a content revision.
+     * Trusted kernel context, nonzero caller label, valid output cleared
+     * on every failure. This neither pins a node nor authorizes an action. */
+    int32_t (*ramfs_file_identity)(uint64_t owner, const char *path, uint32_t len, uint64_t *out);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -334,5 +343,6 @@ typedef struct os_file_write_result_v1 os_file_atomic_write_result_v1(
 typedef int32_t os_file_probe_directory_v1(const uint8_t *path, uint32_t path_len);
 typedef int32_t os_file_rename_noreplace_v1(const uint8_t *from, uint32_t from_len,
                                             const uint8_t *to, uint32_t to_len);
+typedef int32_t os_file_identity_v1(const uint8_t *path, uint32_t len, uint64_t *out);
 
 #endif

@@ -13,6 +13,7 @@
 #include <os/shell_tools.h>
 #include <os/locale.h>
 #include <os/ramfs.h>
+#include <os/scheduler.h>
 #include <os/fat32.h>
 #include <os/fat32_diag.h>
 #include <os/install.h>
@@ -473,6 +474,7 @@ struct snapshot_files_v1 {
 #endif
     os_file_rename_noreplace_v1 *rename_noreplace;
     os_file_rename_noreplace_v1 *rename_replace;
+    os_file_identity_v1 *identity;
 };
 #endif
 
@@ -519,6 +521,7 @@ static const struct snapshot_files_v1 ram = {
 #else
     NULL, NULL,
 #endif
+    os_ramfs_file_identity_v1,
 };
 #endif
 
@@ -530,7 +533,7 @@ static const struct snapshot_files_v1 fat = {
 #if OS_RAMFS_NOTIFY
     NULL, NULL,
 #endif
-    NULL, NULL,
+    NULL, NULL, NULL,
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -814,6 +817,28 @@ extern int32_t os_vfs_rename_ramfs_noreplace_v1(uint64_t, const char *, uint32_t
 extern int32_t os_vfs_rename_ramfs_replace_v1(uint64_t, const char *, uint32_t, const char *, uint32_t);
 #endif
 
+#if OS_SHELL_RAMFS
+static int32_t ramfs_file_identity(uint64_t owner, const char *path, uint32_t len, uint64_t *out) {
+    if (!out || (uintptr_t)out % _Alignof(uint64_t)) return OS_VFS_INVALID;
+    *out = 0;
+    if (!owner || !os_scheduler_service_context_v1()) return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    const int acquired = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                             sizeof(struct snapshot_files_v1), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    uint64_t observed = 0;
+    const int32_t status = files->identity ?
+        files->identity((const uint8_t *)path, len, &observed) : OS_VFS_UNAVAILABLE;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
+    if (status != OS_VFS_OK) return status;
+    if (!observed) return OS_VFS_IO;
+    *out = observed;
+    return OS_VFS_OK;
+}
+#endif
+
 static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
 #if OS_EXT4_PROBE
@@ -853,6 +878,11 @@ static const struct os_vfs_module_v1 vfs = {
     os_vfs_rename_ramfs_noreplace_v1, os_vfs_rename_ramfs_replace_v1,
 #else
     NULL, NULL,
+#endif
+#if OS_SHELL_RAMFS
+    ramfs_file_identity,
+#else
+    NULL,
 #endif
 };
 
@@ -951,7 +981,7 @@ int32_t os_vfs_provider_atomic_write_v1(uint32_t mode, const uint8_t *path, uint
 static int32_t rename_ramfs_provider(bool replace, const uint8_t *from, uint32_t from_len,
                                       const uint8_t *to, uint32_t to_len) {
     struct os_module_ref_v1 ref;
-    const size_t prefix = replace ? sizeof(struct snapshot_files_v1) :
+    const size_t prefix = replace ? offsetof(struct snapshot_files_v1, identity) :
         offsetof(struct snapshot_files_v1, rename_replace);
     const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, prefix, &ref);
     if (rc != OS_MODULE_OK)

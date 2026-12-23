@@ -73,6 +73,11 @@ const EMPTY_SESSION: Session = Session { cwd: ROOT, draft: Node::EMPTY };
 struct Fs {
     nodes: [Node; SLOTS + 1], // zero is the permanent root
     sessions: [Session; TTYS],
+    // This sidecar belongs only to live files, never to copied Nodes or
+    // edit drafts. The counter is boot-local and is not reset by a TTY or
+    // module restart. No part of the slot number is exposed as identity.
+    file_ids: [u64; SLOTS + 1],
+    last_file_id: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -209,6 +214,22 @@ impl Fs {
         self.nodes.iter().skip(1).filter(move |n| n.kind != 0 && n.parent == id)
     }
 
+    fn publish_file(&mut self, id: usize, node: Node) -> Result<()> {
+        let dst = self.nodes.get_mut(id).ok_or(Invalid)?;
+        let identity = self.file_ids.get_mut(id).ok_or(Invalid)?;
+        if node.kind != FILE || !matches!(dst.kind, 0 | FILE) ||
+            (dst.kind == FILE) != (*identity != 0) {
+            return Err(Invalid);
+        }
+        if dst.kind == 0 {
+            let next = self.last_file_id.checked_add(1).ok_or(Full)?;
+            self.last_file_id = next;
+            *identity = next;
+        }
+        *dst = node;
+        Ok(())
+    }
+
     fn write_complete(&mut self, mode: u32, path: &[u8], bytes: &[u8]) -> Result<bool> {
         let place = self.locate(ROOT, path, false)?;
         if let Some(id) = place.id {
@@ -234,7 +255,7 @@ impl Fs {
         }
         if bytes.len() > BLOCK - staged.body.used { return Err(TooLarge); }
         staged.body.append(bytes);
-        *self.get_mut(id)? = staged;
+        self.publish_file(id, staged)?;
         Ok(place.id.is_none())
     }
 
@@ -258,6 +279,7 @@ impl Fs {
         // Obtain both different live nodes before changing either. Both
         // edits are the same RAMFS critical section: no body copy, temporary
         // slot, late failure, or intermediate state visible to readers.
+        let retired = self.file_ids.get_mut(old).ok_or(Invalid)?;
         let (low, high) = (id.min(old), id.max(old));
         let (before, after) = self.nodes.split_at_mut_checked(high).ok_or(Invalid)?;
         let lo = before.get_mut(low).ok_or(Invalid)?;
@@ -265,6 +287,7 @@ impl Fs {
         let (src, overwritten) = if id == low { (lo, hi) } else { (hi, lo) };
         src.rename(dest.parent, dest.name);
         *overwritten = Node::EMPTY;
+        *retired = 0;
         Ok(())
     }
 
@@ -297,21 +320,21 @@ impl Fs {
         };
         self.writable(parent, name)?;
         if self.lookup(parent, name).is_some() { return Err(Exists); }
-        let dest = if mv {
+        if mv {
             self.writable(src.parent, src.name)?;
             let mut ancestor = parent;
             while ancestor != ROOT {
                 if ancestor == id { return Err(Cycle); }
                 ancestor = self.get(ancestor)?.parent;
             }
-            id
+            self.get_mut(id)?.rename(parent, name);
+            Ok(())
         } else {
             let free = self.free()?;
-            *self.get_mut(free)? = *self.get(id)?;
-            free
-        };
-        self.get_mut(dest)?.rename(parent, name);
-        Ok(())
+            let mut copy = *self.get(id)?;
+            copy.rename(parent, name);
+            self.publish_file(free, copy)
+        }
     }
     fn remove(&mut self, cwd: usize, options: remove_args::Remove<'_>) -> Result<bool> {
         let place = match self.locate(cwd, options.path, false) {
@@ -353,8 +376,8 @@ impl Fs {
                 return Err(Busy);
             }
         }
-        for (n, remove) in self.nodes.iter_mut().zip(selected).skip(1) {
-            if remove { *n = Node::EMPTY; }
+        for ((n, identity), remove) in self.nodes.iter_mut().zip(&mut self.file_ids).zip(selected).skip(1) {
+            if remove { *n = Node::EMPTY; *identity = 0; }
         }
         Ok(true)
     }
@@ -376,8 +399,10 @@ impl Fs {
                     Some(existing) => existing,
                     None => self.nodes.iter().position(|n| n.kind == 0).ok_or(Full)?,
                 };
-                *self.nodes.get_mut(id).ok_or(Invalid)? = *draft;
-                *draft = Node::EMPTY;
+                let staged = *draft;
+                self.publish_file(id, staged)?;
+                // This is the same already validated TTY index.
+                if let Some(session) = self.sessions.get_mut(tty) { session.draft = Node::EMPTY; }
                 out.message(Saved);
             }
             b":p" => out.write(body.bytes()),
@@ -457,17 +482,29 @@ impl Fs {
                     out.write(draft.body.bytes());
                     out.write(edit_text::help(out.lang));
                 } else {
-                    let index = match id { Some(i) => i, None => self.free()? };
-                    let entry = self.get_mut(index)?;
-                    if id.is_none() {
+                    let write_body = |entry: &mut Node| {
+                        if cmd == b"write" {
+                            // TTY line limit is strictly smaller than BLOCK.
+                            entry.body.used = 0;
+                            entry.body.append(tail);
+                            entry.body.append(b"\n");
+                        }
+                    };
+                    if let Some(index) = id {
+                        // Existing Shell touch/write does not replace the
+                        // file object. Keep all identity metadata intact.
+                        write_body(self.get_mut(index)?);
+                    } else {
+                        let index = self.free()?;
+                        let mut entry = Node::EMPTY;
                         entry.kind = if cmd == b"mkdir" { DIR } else { FILE };
                         entry.rename(parent, name);
-                    }
-                    if cmd == b"write" {
-                        // TTY line limit is strictly smaller than BLOCK.
-                        entry.body.used = 0;
-                        entry.body.append(tail);
-                        entry.body.append(b"\n");
+                        write_body(&mut entry);
+                        if entry.kind == FILE {
+                            self.publish_file(index, entry)?;
+                        } else {
+                            *self.get_mut(index)? = entry;
+                        }
                     }
                 }
             }
@@ -485,6 +522,8 @@ static HELD: AtomicBool = AtomicBool::new(false);
 static FS: Storage = Storage(UnsafeCell::new(Fs {
     nodes: [Node::EMPTY; SLOTS + 1],
     sessions: [EMPTY_SESSION; TTYS],
+    file_ids: [0; SLOTS + 1],
+    last_file_id: 0,
 }));
 
 fn access(tty: u32, f: impl FnOnce(&mut Fs, usize) -> bool) -> bool {
@@ -627,6 +666,37 @@ pub unsafe extern "C" fn os_ramfs_snapshot_v1(
 }
 
 /// # Safety
+/// Trusted caller owns a valid path span and non-overlapping output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_file_identity_v1(path: *const u8, len: u32, out: *mut u64) -> i32 {
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    unsafe { out.write(0); }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    // RAMFS root is a real directory; leave it to the provider's kind check.
+    if path != b"/" {
+        let status = vfs::ramfs_file_path(path);
+        if status != vfs::OK { return status; }
+    }
+    let mut rc = vfs::BUSY;
+    access(0, |fs, _| {
+        let object = (|| -> Result<u64> {
+            let id = fs.locate(ROOT, path, false)?.id.ok_or(Missing)?;
+            if fs.get(id)?.kind != FILE { return Err(IsDir); }
+            fs.file_ids.get(id).copied().filter(|&id| id != 0).ok_or(Invalid)
+        })();
+        rc = match object {
+            Ok(id) => { unsafe { out.write(id); } vfs::OK }
+            Err(Missing) => vfs::NOT_FOUND,
+            Err(NotDir) => vfs::NOT_DIR,
+            Err(IsDir) => vfs::IS_DIR,
+            Err(_) => vfs::IO,
+        };
+        true
+    });
+    rc
+}
+
+/// # Safety
 /// Trusted caller owns the absolute path and capture storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
@@ -685,7 +755,7 @@ unsafe fn rename_endpoints(replace: bool, from: *const u8, from_len: u32, to: *c
     let Some(from) = (unsafe { vfs::absolute_path(from, from_len) }) else { return vfs::INVALID; };
     let Some(to) = (unsafe { vfs::absolute_path(to, to_len) }) else { return vfs::INVALID; };
     for path in [from, to] {
-        let status = vfs::ramfs_rename_path(path);
+        let status = vfs::ramfs_file_path(path);
         if status != vfs::OK { return status; }
     }
     let mut status = vfs::BUSY;
