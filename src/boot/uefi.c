@@ -1,5 +1,8 @@
 #include "uefi.h"
 #include "loader.h"
+#if OS_UEFI_ROOT_OBSERVE
+#include "uefi_root_observe.h"
+#endif
 #include <os/log.h>
 #include <os/memory.h>
 #include <os/x86_power.h>
@@ -262,6 +265,10 @@ efi_status efi_main(void *image, struct efi_system_table *table) {
 
     efi_status status = get_image(services, image, &boot);
     if (status == 0) status = get_framebuffer(services, &boot);
+#if OS_UEFI_ROOT_OBSERVE
+    // Before the first ExitBootServices attempt and the final map key.
+    if (status == 0) os_uefi_root_observe_v1(services);
+#endif
     if (status == 0) status = exit_firmware(table, image, &boot);
     os_log("UEFI: failed before handoff, status=");
     os_log_hex(status);

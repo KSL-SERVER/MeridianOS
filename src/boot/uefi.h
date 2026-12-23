@@ -12,6 +12,8 @@ typedef uint64_t efi_status;
 #define EFI_LOAD_ERROR EFI_ERROR(1)
 #define EFI_INVALID_PARAMETER EFI_ERROR(2)
 #define EFI_UNSUPPORTED EFI_ERROR(3)
+#define EFI_BUFFER_TOO_SMALL EFI_ERROR(5)
+#define EFI_NOT_FOUND EFI_ERROR(14)
 
 // Version 1 prefix. The actual descriptor stride may include padding.
 #define EFI_CONVENTIONAL_MEMORY 7u
@@ -40,7 +42,10 @@ struct efi_boot_services {
                                  size_t *descriptor_size, uint32_t *version);
     void *pool_events_and_protocols[11];
     efi_status (*handle_protocol)(void *handle, const struct efi_guid *guid, void **result);
-    void *other_protocol_and_image_services[9];
+    void *reserved_notify[2];
+    efi_status (*locate_handle)(uint32_t search_type, const struct efi_guid *protocol,
+                                 void *search_key, size_t *bytes, void **handles);
+    void *path_and_image_services[6];
     efi_status (*exit_boot_services)(void *image, size_t key);
     void *misc_and_driver_services[10];
     efi_status (*locate_protocol)(const struct efi_guid *guid, void *registration, void **result);
@@ -106,6 +111,7 @@ _Static_assert(offsetof(struct efi_runtime_services, reset_system) == 104, "Rese
 _Static_assert(offsetof(struct efi_system_table, boot_services) == 96, "BootServices");
 _Static_assert(offsetof(struct efi_boot_services, get_memory_map) == 56, "GetMemoryMap");
 _Static_assert(offsetof(struct efi_boot_services, handle_protocol) == 152, "HandleProtocol");
+_Static_assert(offsetof(struct efi_boot_services, locate_handle) == 176, "LocateHandle");
 _Static_assert(offsetof(struct efi_boot_services, exit_boot_services) == 232, "ExitBootServices");
 _Static_assert(offsetof(struct efi_boot_services, locate_protocol) == 320, "LocateProtocol");
 _Static_assert(offsetof(struct efi_loaded_image, base) == 64, "ImageBase");

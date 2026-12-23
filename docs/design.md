@@ -257,6 +257,10 @@ S3-INIT 的私有 v1 计划器（`SERVICE_PLAN=0` 可裁剪）只计算未来服
 
 目前内存交接只区分 RAM/保留，MCFG 只给 PCI 配置空间而非根桥转发窗口；不能把保留空间、BAR 数值或页表空洞当作资源归属。未来须从 [UEFI PCI Root Bridge I/O Configuration](https://uefi.org/specs/UEFI/2.11/14_Protocols_PCI_Bus_Support.html) 或核验过的 [ACPI 根桥 _CRS](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html) 捕获段、总线和内存资源描述，同时验证与固件/系统所用内存、设备和缓存别名不重叠。现有 PCI I/O v1 预留地址是 32 位，观察入口也限定在 4 GiB 以下，不能通过截断或放宽页表范围代替完整 64 位预留及撤销。PCID/LA57 和 RAM 排斥策略、本来独立的 VT-d 观察条件均不变。
 
+可选 UEFI_ROOT_OBSERVE=1 只在第一次 ExitBootServices 之前诊断 [UEFI PCI Root Bridge I/O Configuration](https://uefi.org/specs/UEFI/2.11/14_Protocols_PCI_Bus_Support.html#efi-pci-root-bridge-io-protocol-configuration)。使用定长一个句柄的 LocateHandle，不选多个根中的第一个，只接受唯一 segment 0；调用成功只记录状态，不打印地址或保存指针。该标准接口只给出固件拥有的 Resources 指针，不报告可读对象长度；EndTag 是协议内容，不能替代外部边界，GetMemoryMap 亦不能证明池内对象的大小。即使普通 OVMF 返回成功，本批也一字节不读、不回收未知缓冲区，不发布根桥资源窗口。BIOS 不使用 UEFI 协议，不由此推断任何范围。
+
+[有界解析前置](../src/boot/uefi_root_resources.h)只接收可信调用者已能证明的精确可读 span。按 UEFI QWord/EndTag 及 [ACPI 地址资源](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html)校验长度、个数、末尾和校验和，接纳简明的 segment 0、正向解码、无地址翻译、单一根总线描述；检查不同地址空间的范围与溢出、同类型重叠、32/64 位内存及硬件地址位宽。错误清空输出，不从固件返回的无界指针调用、不改变 BootInfo、分配、设备绑定或页表，不放宽高位 BAR 拒绝。解析成功也只表示元数据形状有效，不是资源归属或可映射证明。
+
 传统 Virtio 仅登记 BAR0 起始的 32 个端口，避开低于 `0x1000` 的端口和电源模块已知的 PM1 控制口。AHCI 按页独占 BAR5 所在页，验证端口位图后按最高端口补至多一页，扩展失败不触及端口。可选 EDU 仅登记首个寄存器页，可选空根端口仅登记 MSI-X 专用页。不可缓存映射不得覆盖已有映射、保护页、已捕获的 ECAM 窗口或 PC 高端控制器区；Q35 另核对已启用的 PCIEXBAR。这里不探测或调整 BAR 大小，不覆盖未登记设备的完整解码范围，不支持共享页、热插拔、重载或硬件隔离。
 
 [IOMMU 启动清单](../include/os/iommu.h)属于 DMA 内存准入检查，不是可操作重映射器的驱动。两条引导链沿用 MADT 选定的 ACPI 根；检查 RSDP、根表及直接引用的各 SDT 的范围、长度和校验和，要求唯一的 FADT。根表最多 256 项，每个子表至多 1 MiB，合计至多 2 MiB。只保留标量和位图，不保留固件指针。未报告 DMAR、IVRS 或 VIOT 的完整清单维持可信直连，这是旧式 PC 的兼容假设，不证明硬件不存在。无可用根、检查失败或多份重映射表时不允许新的直接 DMA；IVRS 和 VIOT 只识别声明，不解释其映射关系。

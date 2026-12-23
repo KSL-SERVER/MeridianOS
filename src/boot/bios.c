@@ -88,6 +88,9 @@ _Noreturn void os_bios_entry(const struct bios_e820_entry *map, uint32_t count,
     };
     os_serial_init(&boot.serial);
     os_log("BIOS: booting x86-64\n");
+#if OS_UEFI_ROOT_OBSERVE
+    os_log("RBIO: unavailable on BIOS; no root resource window observed\n");
+#endif
     if (!image_size || image_size > mapped_end - boot.image_base)
         os_panic("BIOS image range invalid");
     struct os_surface scanout;

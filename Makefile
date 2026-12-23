@@ -23,6 +23,7 @@ AHCI ?= 1
 EDU_MSI ?= 0
 RP_MSIX ?= 0
 NVME_PROBE ?= 0
+UEFI_ROOT_OBSERVE ?= 0
 # Read-only Q35 inventory extension. Never activates VT-d or EDU DMA.
 EDU_VTD_PLAN ?= 0
 ifneq ($(EDU_VTD_PLAN),0)
@@ -40,9 +41,9 @@ ifneq ($(TRUST_RDSEED),1)
 $(error TRUST_RDSEED must be 0 or 1)
 endif
 endif
-SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_FAT32) $(SHELL_LOCALE) $(INSTALLER) $(AHCI) $(EDU_MSI) $(RP_MSIX) $(NVME_PROBE)
-ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),9)
-$(error SHELL_TOOLS, SHELL_RAMFS, SHELL_FAT32, SHELL_LOCALE, INSTALLER, AHCI, EDU_MSI, RP_MSIX and NVME_PROBE must each be 0 or 1)
+SHELL_SELECTION := $(SHELL_TOOLS) $(SHELL_RAMFS) $(SHELL_FAT32) $(SHELL_LOCALE) $(INSTALLER) $(AHCI) $(EDU_MSI) $(RP_MSIX) $(NVME_PROBE) $(UEFI_ROOT_OBSERVE)
+ifneq ($(words $(filter 0 1,$(SHELL_SELECTION))),10)
+$(error SHELL_TOOLS, SHELL_RAMFS, SHELL_FAT32, SHELL_LOCALE, INSTALLER, AHCI, EDU_MSI, RP_MSIX NVME_PROBE and UEFI_ROOT_OBSERVE must each be 0 or 1)
 endif
 ifeq ($(EDU_MSI)$(SHELL_TOOLS),10)
 $(error EDU_MSI=1 requires SHELL_TOOLS=1)
@@ -52,7 +53,7 @@ $(error RP_MSIX=1 requires SHELL_TOOLS=1)
 endif
 SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_EXT4_PROBE=$(EXT4_PROBE) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
     -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER) \
-    -DOS_AHCI=$(AHCI) -DOS_EDU_MSI=$(EDU_MSI) -DOS_RP_MSIX=$(RP_MSIX) -DOS_NVME_PROBE=$(NVME_PROBE) -DOS_TRUST_RDSEED=$(TRUST_RDSEED)
+    -DOS_AHCI=$(AHCI) -DOS_EDU_MSI=$(EDU_MSI) -DOS_RP_MSIX=$(RP_MSIX) -DOS_NVME_PROBE=$(NVME_PROBE) -DOS_UEFI_ROOT_OBSERVE=$(UEFI_ROOT_OBSERVE) -DOS_TRUST_RDSEED=$(TRUST_RDSEED)
 ifeq ($(EDU_VTD_PLAN),1)
 SHELL_FLAGS += -DOS_EDU_VTD_PLAN=1
 endif
@@ -123,6 +124,9 @@ SOURCES := $(filter-out src/arch/x86_64/vtd_plan.c,$(SOURCES))
 endif
 ifneq ($(EDU_MSI),1)
 SOURCES := $(filter-out src/arch/x86_64/edu_msi.c,$(SOURCES))
+endif
+ifneq ($(UEFI_ROOT_OBSERVE),1)
+SOURCES := $(filter-out src/boot/uefi_root_observe.c src/boot/uefi_root_resources.c,$(SOURCES))
 endif
 ifneq ($(NVME_PROBE),1)
 SOURCES := $(filter-out src/arch/x86_64/nvme_probe.c,$(SOURCES))
