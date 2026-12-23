@@ -116,8 +116,8 @@ pub unsafe extern "C" fn os_kvmem_init_v1(base: usize, page_size: usize,
     true
 }
 
-// SAFETY: the scheduler serializes these calls with interrupts masked.
-// Stack addresses are reusable only after a different thread has joined.
+// SAFETY: the scheduler and early BSP launcher serialize with IRQs masked.
+// Reuse only after join or after detaching the inactive privilege stack.
 #[no_mangle]
 pub unsafe extern "C" fn os_kstack_alloc_locked_v1(pages: usize) -> Block {
     (*addr_of_mut!(STACKS)).allocate(pages).unwrap_or(EMPTY)

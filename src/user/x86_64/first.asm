@@ -1,5 +1,5 @@
 ; One self-contained, static ELF64. This is the entire early image, not a
-; Linux program. No imports, stack assumptions, system calls or kernel ABI.
+; Linux program. Only the experimental boot launcher understands this exit.
 bits 64
 default rel
 %define BASE 0x8000000000
@@ -22,15 +22,17 @@ dd 1, 6                       ; PT_LOAD, PF_R | PF_W
 dq inputs - $$, BASE + (inputs - $$), 0
 dq file_end - inputs, result + 8 - inputs, PAGE
 
-; Sum the two inputs into the zero-fill tail and park. An eventual process
-; launcher must provide a way to finish; the kernel never calls this entry.
+; Use the writable zero-fill tail and the private descending stack.
+; The private gate terminates this launch; there is no return to the caller.
 entry:
     mov rax, [inputs]
     add rax, [inputs + 8]
     mov [result], rax
-.park:
-    pause
-    jmp .park
+    push qword [result]
+    pop rdx
+    mov rax, 0x100000001       ; private v1 / exit, unsigned byte in RDX
+    int 0x81
+    ud2
 code_end:
 
 times PAGE - ($ - $$) db 0

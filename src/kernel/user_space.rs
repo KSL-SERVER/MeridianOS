@@ -1,6 +1,7 @@
 #![no_std]
 
-// Single-BSP ownership of *inactive* address spaces, not process scheduling.
+// Single-BSP management of inactive spaces. The optional early HAL holds
+// a preemption guard with no live Rust borrow until the kernel root returns.
 // A caller cannot supply a segment plan, select frames or edit mappings.
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of, ptr};
 

@@ -6,6 +6,7 @@
 #include <os/tty_input.h>
 #include "apic.h"
 #include "clock.h"
+#include "interrupt_frame.h"
 #include "pic.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -30,9 +31,14 @@ struct __attribute__((packed)) gate {
 
 _Static_assert(sizeof(struct task_state) == 104, "invalid long-mode TSS");
 _Static_assert(sizeof(struct gate) == 16, "invalid IDT gate");
+_Static_assert(sizeof(struct interrupt_frame) == 56 &&
+               offsetof(struct interrupt_frame, cs) == 24, "interrupt entry ABI");
 
 static uint64_t gdt[] = {
-    0, 0x00af9a000000ffffULL, 0x00cf92000000ffffULL, 0, 0
+    0, 0x00af9a000000ffffULL, 0x00cf92000000ffffULL, 0, 0,
+#if OS_EARLY_RUN
+    0x00cff2000000ffffULL, 0x00affa000000ffffULL, /* user data, long code */
+#endif
 };
 static struct task_state tss;
 static _Alignas(16) uint8_t fault_stack[16384];
@@ -200,9 +206,27 @@ static void keyboard_byte(uint8_t code) {
     enqueue(ch);
 }
 
-struct interrupt_frame {
-    uint64_t vector, error, rip, cs, rflags, rsp, ss;
-};
+#if OS_EARLY_RUN
+/* The BSP has IRQs masked; both TSS and IDT are supervisor-only. No
+ * software vector is callable at CPL3 before arm or after disarm. */
+void os_x86_early_gate_v1(uintptr_t top, bool arm) {
+    _Static_assert(X86_EARLY_VECTOR >= APIC_POOL + APIC_COUNT &&
+                   X86_EARLY_VECTOR < APIC_SPURIOUS, "early vector reserved");
+    struct gate *gate = &idt[X86_EARLY_VECTOR];
+    if (!top || (top & 15) || tss.rsp[0] != (arm ? 0 : top) ||
+        gate->type != (arm ? 0x8e : 0xee))
+        os_panic("early privilege stack ownership");
+    if (arm) {
+        tss.rsp[0] = top;
+        __asm__ volatile("" ::: "memory");
+        gate->type = 0xee;
+    } else {
+        gate->type = 0x8e;
+        __asm__ volatile("" ::: "memory");
+        tss.rsp[0] = 0;
+    }
+}
+#endif
 
 static _Noreturn void exception(const struct interrupt_frame *frame) {
     uint64_t cr2;
@@ -272,7 +296,7 @@ void os_interrupt_dispatch(const struct interrupt_frame *frame) {
     else os_pic_end_v1(line);
     /* No controller service is outstanding when the interrupted stack is parked.
      * Only preempt the current kernel CS with an interruptible return frame;
-     * user transitions need their own stack/privilege handling later. */
+     * the early CPL3 call has a separate RSP0 and a finite IRQ budget. */
     if (handled && line == IRQ_TIMER && frame->cs == 0x08 && (frame->rflags & (1u << 9)))
         os_scheduler_tick_v1();
 }

@@ -18,8 +18,9 @@ struct os_kvmem_v1 {
 struct os_kvmem_v1 os_kvmem_alloc_v1(size_t pages);
 bool os_kvmem_free_v1(struct os_kvmem_v1 block);
 
-/* Scheduler only, IRQs masked. The two inaccessible guards are not counted
- * in the handle. Never release the current thread's stack. */
+/* Scheduler and one-shot early privilege stack only, IRQs masked. The two
+ * inaccessible guards are not counted. Never release a stack while active
+ * or still installed as a hardware interrupt target. */
 struct os_kvmem_v1 os_kstack_alloc_locked_v1(size_t pages);
 bool os_kstack_free_locked_v1(struct os_kvmem_v1 stack);
 

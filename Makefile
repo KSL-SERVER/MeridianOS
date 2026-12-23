@@ -138,6 +138,13 @@ endif
 ifeq ($(INSTALLER),0)
 SOURCES := $(filter-out src/boot/install.c,$(SOURCES))
 endif
+# A private, one-shot Ring 3 call is not part of the normal boot profile.
+EARLY_RUN ?= 0
+ifeq ($(EARLY_RUN),0)
+SOURCES := $(filter-out src/arch/x86_64/early_run.c,$(SOURCES))
+else ifneq ($(EARLY_RUN),1)
+$(error EARLY_RUN must be 0 or 1)
+endif
 OBJECTS := $(addprefix $(BUILD)/obj/,$(addsuffix .obj,$(SOURCES)))
 # First native program: standalone, optionally carried by the two PEs.
 EARLY_ELF ?= 1
@@ -148,7 +155,10 @@ OBJECTS += $(BUILD)/obj/src/kernel/user_space.rs.obj
 else ifneq ($(EARLY_ELF),0)
 $(error EARLY_ELF must be 0 or 1)
 endif
-SHELL_FLAGS += -DOS_EARLY_ELF=$(EARLY_ELF)
+ifeq ($(EARLY_RUN)$(EARLY_ELF),10)
+$(error EARLY_RUN=1 requires EARLY_ELF=1)
+endif
+SHELL_FLAGS += -DOS_EARLY_ELF=$(EARLY_ELF) -DOS_EARLY_RUN=$(EARLY_RUN)
 ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 PIXEL_CPP := src/ui/pixel_codec.cpp
 OBJECTS += $(BUILD)/obj/$(PIXEL_CPP).obj

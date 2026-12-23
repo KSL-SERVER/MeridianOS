@@ -36,6 +36,9 @@ static void stage_early_image(const struct os_boot_info *info) {
         os_log("EARLY: rejected "); os_log(error); os_log("\n");
         return;
     }
+#if OS_EARLY_RUN
+    const uint64_t before = os_pages_free();
+#endif
     struct os_user_space_result_v1 result =
         os_user_space_create_v1(&early_owner, image.data, image.bytes);
     if (result.status != OS_USER_SPACE_OK) {
@@ -52,9 +55,30 @@ static void stage_early_image(const struct os_boot_info *info) {
     // No process owns this staging space yet. Retire it before disk setup,
     // rather than pinning a second copy of the image for the entire boot.
     struct os_user_space_info_v1 layout = os_user_space_query_v1(result.space);
+#if OS_EARLY_RUN
+    const struct os_early_result_v1 run = os_early_run_v1(result.space);
+#endif
     if (!layout.root || !os_user_space_destroy_v1(result.space))
         os_panic("early address space ownership lost");
+#if OS_EARLY_RUN
+    if (os_pages_free() != before) os_panic("early frame accounting");
+    if (run.reason != OS_EARLY_SKIPPED) {
+        os_log("EARLY: CPL="); os_log_uint(run.cpl);
+        switch (run.reason) {
+        case OS_EARLY_EXIT: os_log(" exit="); os_log_uint(run.value); break;
+        case OS_EARLY_UNKNOWN: os_log(" rejected call"); break;
+        case OS_EARLY_BAD_STATUS: os_log(" rejected status"); break;
+        case OS_EARLY_FAULT: os_log(" fault="); os_log_uint(run.value); break;
+        case OS_EARLY_TIMEOUT: os_log(" timeout"); break;
+        case OS_EARLY_BAD_FRAME: os_log(" invalid return frame"); break;
+        default: os_panic("early exit reason");
+        }
+        os_log(" ticks="); os_log_uint(run.ticks);
+        os_log("; kernel restored, frames released\n");
+    } else os_log("EARLY: execution unavailable; released, not run\n");
+#else
     os_log("EARLY: ELF mapped and released; not run\n");
+#endif
     os_log("EARLY: loads="); os_log_uint(layout.loads);
     os_log(" image="); os_log_uint(layout.image_pages);
     os_log(" stack="); os_log_uint(layout.stack_pages);

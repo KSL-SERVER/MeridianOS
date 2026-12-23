@@ -22,7 +22,7 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请使用上例的环境变量。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式，分别写入 `build/qemu-launch.log` 与 `build/qemu-bios-launch.log`。
 
 - `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；`build/meridian-bios.img` 是含 MBR、二阶段引导器和同一个 PE 内核的 Legacy BIOS 裸磁盘镜像。两者均不依赖其他系统内核或 Windows 运行库。
-- [`build/early.img`](docs/bringup.md#单文件早期镜像) 是独立生成的最小原生静态 ELF，暂时随 PE 交接。支持 NX 时，内核将它和用户栈映射到独立页表，复核后立即回收。**尚不执行用户程序**。
+- [`build/early.img`](docs/bringup.md#单文件早期镜像) 是独立生成的最小原生静态 ELF，暂时随 PE 交接。默认只在具备写保护与 NX 时建立、复核并回收独立映射。开发选项 `EARLY_RUN=1` 可在 Ring 3 运行一次内置样本，返回后继续进入内核 TTY；不是通用进程或正式 syscall ABI。
 - UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。`help` 按系统、资源、文件、控制分组。128 MiB 磁盘安装后文件命令使用独立 FAT32 数据分区，无合格数据卷时使用易失 RAMFS；`lang` 切换简体中文、繁体中文与英文；`install` 在 Live ISO/USB 中经两次确认，可在合格的 Virtio 或 AHCI/SATA 文件磁盘上重新分区并安装；VMware 与真机需另行实测。参见[命令与安装用法](docs/bringup.md#shell-命令与安装)。
 - Live 会话默认使用易失 RAMFS，不替硬盘上的系统保存语言或文件；明确挂载可写卷后除外。新版 Live 光盘可用 `upgrade` 升级受支持的旧安装，保留 DATA 和磁盘语言设置，见[升级与限制](docs/bringup.md#用-live-光盘升级现有系统)。
 - [`pci iommu`](docs/bringup.md#只读-iommu-清单) 显示直接 DMA 是否可用。仅受控 Q35 TCG 支持只读确认 VT-d 转换状态。可选的 [EDU 离线规划](docs/bringup.md#可选的-vt-d-离线规划)不启用转换，也不提供硬件隔离。无法核实已声明的重映射器时，跳过存储接管。

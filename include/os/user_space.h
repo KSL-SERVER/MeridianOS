@@ -29,9 +29,23 @@ struct os_user_space_info_v1 {
 struct os_user_space_result_v1 os_user_space_create_v1(const void *owner,
                                                        const uint8_t *data, size_t bytes);
 /* Diagnostic snapshot, not a borrow or permission to activate the root.
- * No process switch exists yet. Invalid handles or damaged mappings give
- * an all-zero snapshot; destroy retains all frames on failed preflight. */
+ * Invalid handles or damaged mappings give an all-zero snapshot.
+ * Destroy retains all frames on failed preflight. */
 struct os_user_space_info_v1 os_user_space_query_v1(struct os_user_space_v1 space);
 bool os_user_space_destroy_v1(struct os_user_space_v1 space);
+
+#if OS_EARLY_RUN
+/* Private boot diagnostic. Only the BSP console may lend its validated
+ * built-in sample, once before device startup. No user pointers or PID. */
+enum {
+    OS_EARLY_SKIPPED, OS_EARLY_EXIT, OS_EARLY_UNKNOWN, OS_EARLY_BAD_STATUS,
+    OS_EARLY_FAULT, OS_EARLY_TIMEOUT, OS_EARLY_BAD_FRAME
+};
+struct os_early_result_v1 {
+    uint32_t reason, value; /* exit status or exception vector, otherwise zero */
+    uint32_t cpl, ticks;
+};
+struct os_early_result_v1 os_early_run_v1(struct os_user_space_v1 space);
+#endif
 
 #endif
