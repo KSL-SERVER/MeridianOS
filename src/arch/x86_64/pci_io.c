@@ -4,6 +4,9 @@
 #include <os/x86_power.h>
 #include "apic.h"
 #include "pci_config.h"
+#if OS_RP_MSIX
+#include "rp_profile.h"
+#endif
 
 _Static_assert(sizeof(struct os_pci_function) == 10 &&
                offsetof(struct os_pci_function, vendor_id) == 6 &&
@@ -12,7 +15,7 @@ _Static_assert(sizeof(struct os_pci_function) == 10 &&
 
 #define NONE ((struct os_pci_window_v1){0})
 
-#if OS_AHCI || OS_EDU_MSI
+#if OS_AHCI || OS_EDU_MSI || OS_RP_MSIX
 /* Validate the complete, page-rounded interval before narrowing it.
  * The mapper independently refuses existing RAM, device and guard pages. */
 static struct os_pci_window_v1 mmio(uint32_t bar, uint32_t raw, uint32_t bytes) {
@@ -29,8 +32,12 @@ struct os_pci_window_v1 os_arch_pci_window_v1(const struct os_pci_function *f,
     if (!f || (uintptr_t)f % _Alignof(struct os_pci_function) ||
         f->device >= 32 || f->function >= 8 || !f->vendor_id || f->vendor_id == UINT16_MAX ||
         f->device_id == UINT16_MAX || (bar != 0 && bar != 5) ||
-        os_pci_read32(f, 0) != ((uint32_t)f->device_id << 16 | f->vendor_id) ||
-        (os_pci_read32(f, 0x0c) & 0x007f0000u) ||
+        os_pci_read32(f, 0) != ((uint32_t)f->device_id << 16 | f->vendor_id)) return NONE;
+#if OS_RP_MSIX
+    // The sole type-1 window: QEMU's one-page, dedicated MSI-X BAR.
+    if (!bar && !extent && rp_profile(f, raw)) return mmio(0, raw, OS_PAGE_SIZE);
+#endif
+    if ((os_pci_read32(f, 0x0c) & 0x007f0000u) ||
         os_pci_read32(f, 0x10 + 4 * bar) != raw) return NONE;
     const uint32_t cls = os_pci_read32(f, 8);
     if (cls >> 8 != ((uint32_t)f->class_code << 16 | (uint32_t)f->subclass << 8 | f->prog_if))

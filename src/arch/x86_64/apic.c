@@ -162,7 +162,7 @@ uint32_t os_apic_message_address_v1(void) {
 }
 
 static bool message_line(uint32_t line) {
-#if OS_EDU_MSI
+#if OS_EDU_MSI || OS_RP_MSIX
     return line == OS_IRQ_MESSAGE_V1;
 #else
     (void)line;

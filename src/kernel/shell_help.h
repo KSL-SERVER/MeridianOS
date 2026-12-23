@@ -85,6 +85,13 @@ static const struct help_topic topics[] = {
         "测试 00:05.0 上的 QEMU EDU 中断，完成后恢复 PCI 设置。",
         "測試 00:05.0 上的 QEMU EDU 中斷，完成後復原 PCI 設定。")},
 #endif
+#if OS_RP_MSIX && !defined(OS_SHELL_HOST_TEST)
+    {"rp", H_RESOURCES, TR("irq", "irq", "irq"),
+     TR("irq: exercise one masked MSI-X.", "irq: 测试一次屏蔽期间的 MSI-X。", "irq: 測試一次遮罩期間的 MSI-X。"),
+     TR("Check pending and delivery on the dedicated empty QEMU root port at 00:06.0.",
+        "核对 QEMU 专用空根端口 00:06.0 的待决位和中断投递。",
+        "核對 QEMU 專用空根連接埠 00:06.0 的待決位和中斷投遞。")},
+#endif
     {"ticks", H_RESOURCES, NO_ARGS,
      TR("Show PIT ticks since boot.", "显示开机以来的 PIT 计时次数。", "顯示開機以來的 PIT 計時次數。")},
     {"threads", H_RESOURCES, NO_ARGS,

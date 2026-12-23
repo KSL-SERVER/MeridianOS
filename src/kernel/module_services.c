@@ -1,6 +1,7 @@
 #include <os/module_services.h>
 #include <os/console.h>
 #include <os/edu_msi.h>
+#include <os/rp_msix.h>
 #include <os/interrupts.h>
 #include <os/log.h>
 #include <os/virtio_blk.h>
@@ -161,6 +162,17 @@ static bool edu_init(void *ctx, const struct os_module_iface_v1 *const *deps, si
 }
 #endif
 
+#if OS_RP_MSIX
+static const struct os_rp_module_v1 rp = {
+    ABI(os_rp_module_v1), os_rp_signal_v1
+};
+
+static bool rp_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx; (void)deps; (void)count;
+    return os_rp_init_v1();
+}
+#endif
+
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
     /* The provider publishes a capability over the already-probed device.
@@ -170,6 +182,10 @@ static const struct os_module_desc_v1 builtins[] = {
     /* One boot-lifetime MMIO mapping. The owner must survive a late IRQ
      * even if a device fault prevents proving the message has drained. */
     DESC(OS_MOD_EDU_MSI, OS_MODULE_PINNED, 0, 0, edu, edu_init, stateless_fini, 0),
+#endif
+#if OS_RP_MSIX
+    // A bound BAR or an undrained message must outlive failed operations.
+    DESC(OS_MOD_RP_MSIX, OS_MODULE_PINNED, 0, 0, rp, rp_init, stateless_fini, 0),
 #endif
 #if OS_SHELL_TOOLS
     DESC(OS_MOD_TOOLS, 0, tty_dep, COUNT(tty_dep), tools, 0, 0, 0),

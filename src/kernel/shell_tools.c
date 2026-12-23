@@ -1,6 +1,7 @@
 #include <os_build_version.h>
 #include <os/clock.h>
 #include <os/edu_msi.h>
+#include <os/rp_msix.h>
 #include <os/module_services.h>
 #include <os/interrupts.h>
 #include <os/locale.h>
@@ -56,6 +57,28 @@ static void signal_edu(struct os_shell *s) {
     } else {
         put(s, status == OS_EDU_HELD ? "EDU MSI: retry blocked; vector retained\n" :
                                       "EDU MSI: unavailable\n");
+    }
+}
+#endif
+
+#if OS_RP_MSIX
+static void signal_rp(struct os_shell *s) {
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_RP_MSIX, OS_MODULE_ABI_V1,
+                             sizeof(struct os_rp_module_v1), &ref) != OS_MODULE_OK) {
+        put(s, "RP MSI-X: unavailable\n");
+        return;
+    }
+    struct os_rp_result_v1 result;
+    unsigned status = ((const struct os_rp_module_v1 *)ref.iface)->signal(&result);
+    (void)os_module_release_v1(ref.token);
+    if (status == OS_RP_DELIVERED) {
+        put(s, "RP 00:06.0 MSI-X vector="); decimal(s, result.vector);
+        put(s, " PBA=1->0 delivered="); decimal(s, result.delivered);
+        put(s, " restored; released\n");
+    } else {
+        put(s, status == OS_RP_HELD ? "RP MSI-X: retry blocked; vector retained\n" :
+                                     "RP MSI-X: unavailable\n");
     }
 }
 #endif
@@ -241,6 +264,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
 #if OS_EDU_MSI
     } else if (equal(line, "edu irq")) {
         signal_edu(s);
+#endif
+#if OS_RP_MSIX
+    } else if (equal(line, "rp irq")) {
+        signal_rp(s);
 #endif
     } else if (equal(line, "pci tree")) {
         const size_t count = os_pci_walk(print_pci_tree, s);

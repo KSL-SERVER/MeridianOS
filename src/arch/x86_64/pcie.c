@@ -21,7 +21,7 @@ struct endpoint {
 static struct endpoint admitted[OS_PCI_SNAPSHOT_LIMIT_V1];
 static size_t count;
 
-#if OS_EDU_MSI
+#if OS_EDU_MSI || OS_RP_MSIX
 /* ACPI 6.5 §5.2.9.3: honor the FADT ban. Do not assume direct MSI in
  * the presence of a remapper. Neither condition disables read-only ECAM. */
 static bool allows_direct_msi(const struct acpi_root *root, os_acpi_view_v1 view,
@@ -70,7 +70,7 @@ void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp
     if (base < 0x80000000u || base > 0xe0000000u || base % WINDOW ||
         !allowed(map, base, base + WINDOW)) return;
     aperture = (uint32_t)base; // No firmware pointers survive the handoff.
-#if OS_EDU_MSI
+#if OS_EDU_MSI || OS_RP_MSIX
     direct_msi = allows_direct_msi(&root, view, map);
 #endif
 }

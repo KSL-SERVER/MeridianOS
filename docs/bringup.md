@@ -89,6 +89,21 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
 PIC 模式、设备不在 00:05.0 或[安全条件](design.md#内存中断与设备)不满足时显示 `unavailable`。
 `retry blocked; vector retained` 表示无法证明通知已排空或配置已恢复；本次启动不再尝试，也不复用该向量。
 
+### 可选的 QEMU 根端口 MSI-X
+
+默认镜像没有 `rp` 命令，也不编入此驱动。以下配置仅用于隔离的 QEMU 10 单核 TCG 实验机。保持端口空闲，不连接下游设备，不热插拔、迁移或直通。不要挂载真实磁盘。
+
+```sh
+make BUILD=build/rp RP_MSIX=1 iso
+qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
+  -device pcie-root-port,bus=pcie.0,addr=6,id=notice,port=86,chassis=77,slot=93,power_controller_present=off \
+  -cdrom build/rp/MeridianOS-x86_64.iso -serial stdio
+```
+
+先用 `pci tree` 检查 `00:06.0` 上独占的一页 BAR0，再执行 `rp irq`。成功示例：`RP 00:06.0 MSI-X vector=65 PBA=1->0 delivered=1 restored; released`。PBA 从 1 变为 0 表示屏蔽期间保留的通知已送出，驱动还要核对实际中断和配置恢复。向量按需分配；与 EDU 同时编入时，计数为两个模块共用的消息项累计分发数。BAR0 保留到关机。
+
+不满足[接入条件](design.md#内存中断与设备)时显示 `unavailable`，原有 PIC、键盘和存储路径不变。`retry blocked; vector retained` 表示无法确认排空或恢复，重启前不再尝试。这个命令不提供通用热插拔功能。
+
 ## Shell 命令与安装
 
 - 提示符显示当前终端的绝对路径，例如根目录下的 `TTY1 OS:/>`，或进入 `/WIN` 后的 `TTY1 OS:/WIN>`。两个虚拟控制台共享文件系统，但各自保留工作目录；路径与各自的 `pwd` 一致。

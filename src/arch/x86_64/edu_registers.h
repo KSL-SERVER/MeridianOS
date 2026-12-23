@@ -2,18 +2,12 @@
 #define OS_X86_EDU_REGISTERS_H
 
 #include "pci_config.h"
+#include "tcg.h"
 #include <os/pci.h>
 
 /* A PCI ID alone cannot distinguish EDU from a real COMBO6 device.
  * This narrows the opt-in profile; CPUID is not an isolation boundary. */
-static bool edu_tcg(void) {
-    uint32_t a = 1, b, c, d;
-    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
-    if (!(c & (1u << 31))) return false;
-    a = 0x40000000;
-    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
-    return b == 0x54474354 && c == 0x43544743 && d == 0x47435447; // TCGTCGTCGTCG
-}
+static bool edu_tcg(void) { return tcg_guest(); }
 
 static uint32_t edu_read(uint32_t page, uint32_t offset) {
     return *(const volatile uint32_t *)(uintptr_t)(page + offset);
