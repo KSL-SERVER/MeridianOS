@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <os/boot.h>
 #include <os/console.h>
+#include <os/early.h>
 #include <os/log.h>
 #include <os/module_services.h>
 #include <os/memory.h>
@@ -14,6 +15,31 @@
 #include <os/timer.h>
 #include <os/virtio_blk.h>
 #include "slab.h"
+
+#if OS_EARLY_ELF
+_Static_assert(sizeof(struct os_early_load_v1) == 24 &&
+               offsetof(struct os_early_load_v1, flags) == 20 &&
+               offsetof(struct os_early_plan_v1, loads) == 16 &&
+               sizeof(struct os_early_plan_v1) == 208, "early ELF v1 ABI");
+
+static void report_early_image(const struct os_boot_info *info) {
+    struct os_early_image_v1 image;
+    const char *error = os_boot_get_early_v1(info, &image);
+    if (error) {
+        os_log("EARLY: rejected "); os_log(error); os_log("\n");
+        return;
+    }
+    const struct os_early_plan_v1 plan = os_early_elf_plan_v1(image.data, image.bytes);
+    if (!plan.count) {
+        os_log("EARLY: rejected ELF profile\n");
+        return;
+    }
+    os_log("EARLY: ELF plan only bytes="); os_log_uint(image.bytes);
+    os_log(" loads="); os_log_uint(plan.count);
+    os_log(" pages="); os_log_uint(plan.pages);
+    os_log(" entry="); os_log_hex(plan.entry); os_log("\n");
+}
+#endif
 
 static void print_memory(void) {
     os_log("MEM total_pages="); os_log_uint(os_pages_total());
@@ -65,6 +91,9 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_log_uint(info->descriptor_count); os_log("\n");
     if (!os_memory_init(info)) os_panic("physical allocator initialization failed");
     if (!os_paging_init(info)) os_panic("page table initialization failed");
+#if OS_EARLY_ELF
+    report_early_image(info);
+#endif
     if (!os_memory_test()) os_panic("memory self-test failed");
     os_log("MM: self-test passed\n");
     print_memory();

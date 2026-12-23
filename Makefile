@@ -87,7 +87,6 @@ FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
 CFLAGS := -std=c17 $(FREESTANDING)
 CXXFLAGS_GUEST := -std=c++17 $(FREESTANDING) -fno-exceptions -fno-rtti \
     -fno-threadsafe-statics -fno-use-cxa-atexit
-ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
 ifeq ($(TRUST_RDSEED),1)
 SOURCES += src/vendor/bearssl/dec32be.c src/vendor/bearssl/enc32be.c \
@@ -118,6 +117,16 @@ ifeq ($(INSTALLER),0)
 SOURCES := $(filter-out src/boot/install.c,$(SOURCES))
 endif
 OBJECTS := $(addprefix $(BUILD)/obj/,$(addsuffix .obj,$(SOURCES)))
+# First native program: standalone, optionally carried by the two PEs.
+EARLY_ELF ?= 1
+EARLY_IMAGE := $(BUILD)/early.img
+ifeq ($(EARLY_ELF),1)
+OBJECTS += $(BUILD)/obj/src/boot/early.asm.obj $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj
+else ifneq ($(EARLY_ELF),0)
+$(error EARLY_ELF must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_EARLY_ELF=$(EARLY_ELF)
+ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 PIXEL_CPP := src/ui/pixel_codec.cpp
 OBJECTS += $(BUILD)/obj/$(PIXEL_CPP).obj
 RUST_TTY := src/kernel/tty_input.rs
@@ -215,6 +224,18 @@ $(BUILD)/obj/%.c.obj: %.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 
+.PHONY: early
+early: $(EARLY_IMAGE)
+
+$(EARLY_IMAGE): src/user/x86_64/first.asm Makefile
+	@mkdir -p $(@D)
+	$(NASM) -f bin -Wall -Werror $< -o $@
+
+$(BUILD)/obj/src/boot/early.asm.obj: src/boot/early.asm $(EARLY_IMAGE) Makefile
+	@mkdir -p $(@D)
+	$(NASM) -f win64 -Wall -Werror -DEARLY_IMAGE='"$(EARLY_IMAGE)"' \
+		-DEARLY_SUM=$$(cksum < '$(EARLY_IMAGE)' | cut -d' ' -f1) $< -o $@
+
 $(BUILD)/obj/src/vendor/bearssl/notice.S.obj: src/vendor/bearssl/LICENSE.txt
 
 $(BUILD)/obj/%.S.obj: %.S Makefile $(SHELL_CONFIG)
@@ -307,7 +328,7 @@ $(LIVE)/payload.obj: src/boot/bios/payload.asm $(EFI) $(BIOS_MBR) $(LIVE)/stage2
 		-DSTAGE_B_SUM=$$(cksum < '$(LIVE)/stage-b.bin' | cut -d' ' -f1) \
 		-DSTAGE_C_SUM=$$(cksum < '$(LIVE)/stage-c.bin' | cut -d' ' -f1) $< -o $@
 
-$(LIVE)/install.obj: src/boot/install.c src/boot/upgrade.inc include/os/install_io.h include/os/install.h include/os/data_layout.h Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
+$(LIVE)/install.obj: src/boot/install.c src/boot/upgrade.inc src/boot/cksum.h include/os/install_io.h include/os/install.h include/os/data_layout.h Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -DOS_LIVE_INSTALLER -DOS_INSTALL_LBA=$(INSTALL_LBA) -c $< -o $@
 

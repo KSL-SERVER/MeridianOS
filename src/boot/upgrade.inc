@@ -4,6 +4,7 @@
  * space and (on BIOS) an EDD stage 2. The authoritative selector is one
  * sector: EFI/BOOT on UEFI, or the MBR on BIOS. */
 #include <os_build_version.h>
+#include "cksum.h"
 
 enum { SLOT_A, SLOT_B, SLOT_C, SLOT_COUNT };
 static const uint32_t cluster[SLOT_COUNT] = {FILE_CLUSTER, OS_UP_CLUSTER_B, OS_UP_CLUSTER_C};
@@ -40,20 +41,6 @@ static uint16_t word(const uint8_t *p) {
 
 static uint32_t dword(const uint8_t *p) {
     return word(p) | (uint32_t)word(p + 2) << 16;
-}
-
-/* POSIX cksum of packaged boot files. Detect accidental corruption; this
- * is NOT authentication, a trusted Live medium remains a prerequisite. */
-static uint32_t media_sum(const uint8_t *p, unsigned n) {
-    uint32_t c = 0;
-    unsigned length = n;
-    while (n || length) {
-        if (n) { c ^= (uint32_t)*p++ << 24; --n; }
-        else { c ^= (uint32_t)length << 24; length >>= 8; }
-        for (unsigned i = 0; i < 8; ++i)
-            c = c << 1 ^ (c >> 31 ? 0x04c11db7u : 0);
-    }
-    return ~c;
 }
 
 static bool digit(char c) { return c >= '0' && c <= '9'; }
