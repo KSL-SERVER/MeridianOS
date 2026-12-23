@@ -1,3 +1,4 @@
+#include <os/config.h>
 #include <os/module_services.h>
 #include <os/console.h>
 #include <os/edu_msi.h>
@@ -798,8 +799,24 @@ static void random_fini(void *ctx) {
 }
 #endif
 
+#if OS_CONFIG_SNAPSHOT
+_Static_assert(sizeof(struct os_config_settings_v1) == 80 &&
+               sizeof(struct os_config_snapshot_v1) == 80 &&
+               offsetof(struct os_config_snapshot_v1, hostname) == 16, "config ABI v1");
+extern bool os_config_init_v1(void *, const struct os_module_iface_v1 *const *, size_t);
+extern void os_config_fini_v1(void *);
+extern uint32_t os_config_replace_v1(struct os_config_settings_v1);
+extern struct os_config_snapshot_v1 os_config_snapshot_v1(uint32_t);
+static const struct os_config_module_v1 config = {
+    ABI(os_config_module_v1), os_config_replace_v1, os_config_snapshot_v1
+};
+#endif
+
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
+#if OS_CONFIG_SNAPSHOT
+    DESC(OS_MOD_CONFIG, 0, 0, 0, config, os_config_init_v1, os_config_fini_v1, 0),
+#endif
 #if OS_TRUST_RDSEED
     DESC(OS_MOD_RANDOM, 0, 0, 0, random_service, random_init, random_fini, 0),
 #endif

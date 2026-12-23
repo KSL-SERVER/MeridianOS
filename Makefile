@@ -180,6 +180,13 @@ RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C p
 RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
 OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.rs.obj
+CONFIG_SNAPSHOT ?= 1
+ifeq ($(CONFIG_SNAPSHOT),1)
+OBJECTS += $(BUILD)/obj/src/kernel/config.rs.obj
+else ifneq ($(CONFIG_SNAPSHOT),0)
+$(error CONFIG_SNAPSHOT must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_CONFIG_SNAPSHOT=$(CONFIG_SNAPSHOT)
 OBJECTS += $(BUILD)/obj/src/kernel/sched_policy.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/sync.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/timer.rs.obj
