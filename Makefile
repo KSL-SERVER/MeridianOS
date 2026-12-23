@@ -263,6 +263,14 @@ else ifneq ($(SERVICE_PLAN),0)
 $(error SERVICE_PLAN must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_SERVICE_PLAN=$(SERVICE_PLAN)
+# Caller-owned pure retry arithmetic: no supervisor or timer dependency.
+SERVICE_RETRY_POLICY ?= 0
+ifeq ($(SERVICE_RETRY_POLICY),1)
+OBJECTS += $(BUILD)/obj/src/kernel/service_retry.rs.obj
+SHELL_FLAGS += -DOS_SERVICE_RETRY_POLICY=1
+else ifneq ($(SERVICE_RETRY_POLICY),0)
+$(error SERVICE_RETRY_POLICY must be 0 or 1)
+endif
 PTY_PAIRS ?= 1
 ifeq ($(PTY_PAIRS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/pty.rs.obj
