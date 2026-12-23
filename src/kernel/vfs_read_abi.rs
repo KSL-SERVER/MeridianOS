@@ -6,6 +6,7 @@ pub const NOT_FOUND: i32 = -4;
 pub const IS_DIR: i32 = -5;
 pub const NOT_DIR: i32 = -6;
 pub const IO: i32 = -7;
+pub const DIR_FULL: i32 = -9;
 pub const BUSY: i32 = -12;
 pub const BYTES_MAX: usize = 1024;
 pub const PATH_MAX: usize = 127;
@@ -24,6 +25,67 @@ impl Snapshot {
         dst.copy_from_slice(bytes);
         self.len = bytes.len() as u32;
         OK
+    }
+}
+
+pub const DIR_ENTRIES: usize = 32;
+const NAME_MAX: usize = 31;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DirEntry {
+    kind: u32,
+    len: u32,
+    name: [u8; NAME_MAX + 1],
+}
+
+impl DirEntry {
+    pub const EMPTY: Self = Self { kind: 0, len: 0, name: [0; NAME_MAX + 1] };
+
+    fn name(&self) -> Option<&[u8]> { self.name.get(..self.len as usize) }
+
+    fn valid(&self) -> bool {
+        matches!(self.kind, 1 | 2) && self.name().is_some_and(valid_name) &&
+            self.name.get(self.len as usize..).is_some_and(|tail| tail.iter().all(|&b| b == 0))
+    }
+}
+
+fn valid_name(name: &[u8]) -> bool {
+    !name.is_empty() && name.len() <= NAME_MAX && name != b"." && name != b".." &&
+        name.iter().all(|&b| (b'!'..=b'~').contains(&b) && b != b'/')
+}
+
+#[repr(C)]
+pub struct DirCapture {
+    pub count: u32,
+    pub entries: [DirEntry; DIR_ENTRIES],
+}
+
+impl DirCapture {
+    pub const EMPTY: Self = Self { count: 0, entries: [DirEntry::EMPTY; DIR_ENTRIES] };
+
+    pub fn push(&mut self, name: &[u8], directory: bool) -> i32 {
+        if !valid_name(name) { return IO; }
+        let Some(slot) = self.entries.get_mut(self.count as usize) else { return DIR_FULL; };
+        let Some(bytes) = slot.name.get_mut(..name.len()) else { return IO; };
+        bytes.copy_from_slice(name);
+        slot.kind = if directory { 2 } else { 1 };
+        slot.len = name.len() as u32;
+        self.count += 1;
+        OK
+    }
+
+    pub fn valid(&self) -> bool {
+        let Some(entries) = self.entries.get(..self.count as usize) else { return false; };
+        for (i, entry) in entries.iter().enumerate() {
+            if !entry.valid() { return false; }
+            let Some(name) = entry.name() else { return false; };
+            if entries.iter().take(i).filter_map(DirEntry::name)
+                .any(|old| old.len() == name.len() && old.iter().zip(name).all(|(l,r)| l == r)) {
+                return false;
+            }
+        }
+        true
     }
 }
 

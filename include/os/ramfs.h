@@ -28,4 +28,5 @@ unsigned os_ramfs_remove_path_v1(unsigned tty, const char *path, size_t len,
 os_read_dir_v1 os_ramfs_read_dir_v1;
 os_write_cwd_v1 os_ramfs_write_cwd_v1;
 os_file_snapshot_read_v1 os_ramfs_snapshot_v1;
+os_dir_snapshot_read_v1 os_ramfs_dir_snapshot_v1;
 #endif

@@ -208,6 +208,10 @@ fn disk_open(state: &mut State, owner: u64, path: &[u8], out: *mut Opened, read:
     status
 }
 
+pub(super) fn bound_dir_status(state: &State) -> i32 {
+    if state.binding.trial != state.trial.token || !state.trial.disk_ready { UNVERIFIED } else { UNSUPPORTED }
+}
+
 pub(super) fn open_bound(state: &mut State, owner: u64, path: &[u8],
                           out: *mut Opened, read: Option<DiskRead>) -> i32 {
     if state.binding.trial != state.trial.token || !state.trial.disk_ready { return UNVERIFIED; }

@@ -987,3 +987,36 @@ pub unsafe extern "C" fn os_fat32_snapshot_v1(
     });
     rc
 }
+
+/// # Safety
+/// Trusted caller owns the absolute path and capture storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_fat32_dir_snapshot_v1(
+    path: *const u8, len: u32, out: *mut vfs::DirCapture,
+) -> i32 {
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let mut rc = vfs::BUSY;
+    access(|s| {
+        let mut captured = vfs::OK;
+        let result = s.place(ROOT, path, false).and_then(Place::directory)
+            .and_then(|dir| s.entries(dir, |name, directory| {
+                if captured == vfs::OK { captured = unsafe { &mut *out }.push(name, directory); }
+            }));
+        rc = match result {
+            Ok(_) => captured,
+            Err(e) => {
+                s.on_error(e);
+                match e {
+                    Unavailable => vfs::UNAVAILABLE,
+                    NoEntry => vfs::NOT_FOUND,
+                    NotDir => vfs::NOT_DIR,
+                    Input => vfs::INVALID,
+                    _ => vfs::IO,
+                }
+            }
+        };
+        true
+    });
+    rc
+}

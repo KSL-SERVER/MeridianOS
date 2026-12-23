@@ -347,6 +347,7 @@ static void locale_fini(void *ctx) {
 struct snapshot_files_v1 {
     struct os_files_module_v1 base;
     os_file_snapshot_read_v1 *snapshot;
+    os_dir_snapshot_read_v1 *directory;
 };
 #endif
 
@@ -354,7 +355,7 @@ struct snapshot_files_v1 {
 static const struct snapshot_files_v1 ram = {
     { ABI(snapshot_files_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
     os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1, os_ramfs_write_cwd_v1,
-      os_ramfs_remove_path_v1 }, os_ramfs_snapshot_v1
+      os_ramfs_remove_path_v1 }, os_ramfs_snapshot_v1, os_ramfs_dir_snapshot_v1
 };
 #endif
 
@@ -362,7 +363,7 @@ static const struct snapshot_files_v1 ram = {
 static const struct snapshot_files_v1 fat = {
     { ABI(snapshot_files_v1), true, os_fat32_open_v1, os_fat32_editing_v1,
     os_fat32_cancel_v1, os_fat32_command_v1, os_fat32_read_dir_v1, os_fat32_write_cwd_v1,
-      os_fat32_remove_path_v1 }, os_fat32_snapshot_v1
+      os_fat32_remove_path_v1 }, os_fat32_snapshot_v1, os_fat32_dir_snapshot_v1
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -571,6 +572,13 @@ static int32_t bind_trial_root(uint64_t owner, uint64_t trial, uint64_t *binding
 }
 #endif
 
+extern int32_t os_vfs_open_dir_v1(uint64_t, uint32_t, const char *, uint32_t, struct os_vfs_dir_opened_v1 *);
+extern int32_t os_vfs_open_dir_path_v1(uint64_t, const char *, uint32_t, struct os_vfs_dir_opened_v1 *);
+extern int32_t os_vfs_read_dir_entry_v1(uint64_t, uint64_t, uint32_t, struct os_vfs_dir_entry_v1 *);
+extern int32_t os_vfs_close_dir_v1(uint64_t, uint64_t);
+_Static_assert(sizeof(struct os_vfs_dir_opened_v1) == 16 && sizeof(struct os_vfs_dir_entry_v1) == 40 &&
+               sizeof(struct os_dir_capture_v1) == 1284, "VFS directory ABI");
+
 static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
 #if OS_EXT4_PROBE
@@ -581,7 +589,8 @@ static const struct os_vfs_module_v1 vfs = {
     os_vfs_open_path_v1, os_vfs_mount_data_v1,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 #endif
-    os_vfs_stat_snapshot_v1
+    os_vfs_stat_snapshot_v1,
+    os_vfs_open_dir_v1, os_vfs_open_dir_path_v1, os_vfs_read_dir_entry_v1, os_vfs_close_dir_v1
 };
 
 static bool vfs_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
@@ -603,7 +612,7 @@ int32_t os_vfs_provider_snapshot_v1(uint32_t backend, const uint8_t *path, uint3
     else if (backend == OS_VFS_DATA_V1) module = OS_MOD_FAT32;
     else return OS_VFS_INVALID;
     struct os_module_ref_v1 ref;
-    int rc = os_module_acquire_v1(module, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    int rc = os_module_acquire_v1(module, OS_MODULE_ABI_V1, offsetof(struct snapshot_files_v1, directory), &ref);
     if (rc != OS_MODULE_OK) {
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     }
@@ -611,6 +620,20 @@ int32_t os_vfs_provider_snapshot_v1(uint32_t backend, const uint8_t *path, uint3
     int32_t status = files->snapshot ? files->snapshot(path, len, out) : OS_VFS_UNAVAILABLE;
     (void)os_module_release_v1(ref.token);
     return status;
+}
+int32_t os_vfs_provider_directory_v1(uint32_t backend, const uint8_t *path, uint32_t len,
+                                     struct os_dir_capture_v1 *out) {
+    uint32_t module;
+    if (backend == OS_VFS_RAMFS_V1) module = OS_MOD_RAMFS;
+    else if (backend == OS_VFS_DATA_V1) module = OS_MOD_FAT32;
+    else return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    int rc = os_module_acquire_v1(module, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    int32_t status = files->directory ? files->directory(path, len, out) : OS_VFS_UNAVAILABLE;
+    return os_module_release_v1(ref.token) == OS_MODULE_OK ? status : OS_VFS_IO;
 }
 #endif
 

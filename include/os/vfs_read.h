@@ -8,9 +8,12 @@ enum {
     OS_VFS_EXT4_V1 = 3, /* metadata only, not an ordinary open() selector */
     OS_VFS_OPEN_READ_V1 = 1, OS_VFS_OPEN_WRITE_V1 = 2,
     OS_VFS_PATH_MAX_V1 = 127, OS_VFS_BYTES_MAX_V1 = 1024, OS_VFS_HANDLES_MAX_V1 = 8,
+    OS_VFS_DIR_HANDLES_MAX_V1 = 4, OS_VFS_DIR_ENTRIES_MAX_V1 = 32, OS_VFS_NAME_MAX_V1 = 31,
+    OS_VFS_DIRENT_FILE_V1 = 1, OS_VFS_DIRENT_DIR_V1 = 2,
 };
 
 enum os_vfs_status_v1 {
+    OS_VFS_END = 1, /* directory index equals count */
     OS_VFS_OK = 0, OS_VFS_INVALID = -1, OS_VFS_READ_ONLY = -2,
     OS_VFS_UNAVAILABLE = -3, OS_VFS_NOT_FOUND = -4, OS_VFS_IS_DIR = -5,
     OS_VFS_NOT_DIR = -6, OS_VFS_IO = -7, OS_VFS_RANGE = -8,
@@ -31,6 +34,12 @@ struct os_vfs_snapshot_stat_v1 {
     uint32_t uid, gid, mode; /* mode has no file-type bits */
 };
 
+
+struct os_vfs_dir_opened_v1 { uint64_t token; uint32_t count, backend; };
+struct os_vfs_dir_entry_v1 {
+    uint32_t kind, name_len;
+    uint8_t name[OS_VFS_NAME_MAX_V1 + 1]; /* name_len bytes, trailing storage zero */
+};
 
 struct os_vfs_trial_check_v1 {
     const char *path;
@@ -150,6 +159,21 @@ struct os_vfs_module_v1 {
      * Valid out is zeroed on any failure, including closed/stale tokens. */
     int32_t (*stat_snapshot)(uint64_t owner, uint64_t token, struct os_vfs_snapshot_stat_v1 *);
 
+    /* Optional directory tail: separate handles, same owner/generation
+     * rules. Explicit backend open bypasses the namespace. open_dir_path
+     * uses the existing absolute routing but does not enumerate synthetic
+     * anchors or merge mount points; root rows are backend contents, not
+     * a mount table. Bound ext4 directories are unsupported; no fallback.
+     * Exceeding the snapshot bound fails with FULL and no partial handle.
+     * read_dir_entry is zero-based and immutable: index == count is END;
+     * greater is RANGE. Valid output records are cleared on any non-OK.
+     * Entry kinds are real backend types; no simulated Unix metadata. */
+    int32_t (*open_dir)(uint64_t owner, uint32_t backend, const char *, uint32_t,
+                        struct os_vfs_dir_opened_v1 *);
+    int32_t (*open_dir_path)(uint64_t owner, const char *, uint32_t, struct os_vfs_dir_opened_v1 *);
+    int32_t (*read_dir_entry)(uint64_t owner, uint64_t token, uint32_t index, struct os_vfs_dir_entry_v1 *);
+    int32_t (*close_dir)(uint64_t owner, uint64_t token);
+
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -158,6 +182,12 @@ struct os_file_snapshot_v1 { uint32_t len; uint8_t bytes[OS_VFS_BYTES_MAX_V1]; }
 /* Private Rust/C extension for the trusted ext4 adapters. The legacy
  * os_file_snapshot_v1 storage and provider ABI stay unchanged. */
 struct os_vfs_unix_meta_v1 { uint32_t supported, uid, gid, mode; };
+/* Private bounded directory provider output, never exposed to users. */
+struct os_dir_capture_v1 {
+    uint32_t count;
+    struct os_vfs_dir_entry_v1 entries[OS_VFS_DIR_ENTRIES_MAX_V1];
+};
+typedef int32_t os_dir_snapshot_read_v1(const uint8_t *, uint32_t, struct os_dir_capture_v1 *);
 typedef int32_t os_file_snapshot_read_v1(const uint8_t *, uint32_t, struct os_file_snapshot_v1 *);
 
 #endif

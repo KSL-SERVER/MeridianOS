@@ -579,3 +579,37 @@ pub unsafe extern "C" fn os_ramfs_snapshot_v1(
     });
     rc
 }
+
+/// # Safety
+/// Trusted caller owns the absolute path and capture storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
+    path: *const u8, len: u32, out: *mut vfs::DirCapture,
+) -> i32 {
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let mut rc = vfs::BUSY;
+    access(0, |fs, _| {
+        let work = (|| -> Result<usize> {
+            let place = fs.locate(ROOT, path, false)?;
+            let id = place.id.ok_or(Missing)?;
+            if fs.get(id)?.kind != DIR { return Err(NotDir); }
+            Ok(id)
+        })();
+        rc = match work {
+            Ok(id) => {
+                let out = unsafe { &mut *out };
+                for node in fs.children(id) {
+                    let status = out.push(node.name.bytes(), node.kind == DIR);
+                    if status != vfs::OK { rc = status; return true; }
+                }
+                vfs::OK
+            }
+            Err(Missing) => vfs::NOT_FOUND,
+            Err(NotDir) => vfs::NOT_DIR,
+            Err(_) => vfs::INVALID,
+        };
+        true
+    });
+    rc
+}

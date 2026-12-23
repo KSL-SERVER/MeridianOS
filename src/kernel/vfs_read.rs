@@ -4,6 +4,7 @@ use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 #[allow(dead_code)]
 mod vfs_read_abi;
 mod vfs_trial;
+mod vfs_dir;
 use vfs_trial::{Binding, DiskRead, Trial};
 use vfs_read_abi::*;
 
@@ -68,6 +69,7 @@ struct State {
     data_mounted: bool,
     trial: Trial,
     binding: Binding,
+    dirs: [vfs_dir::Slot; vfs_dir::HANDLES],
     slots: [Slot; HANDLES],
 }
 
@@ -87,6 +89,7 @@ unsafe impl Sync for Cell {}
 static STATE: Cell = Cell(UnsafeCell::new(State {
     issued: 0, data_mounted: false, trial: Trial::EMPTY, binding: Binding::EMPTY,
     slots: [const { Slot::EMPTY }; HANDLES],
+    dirs: [const { vfs_dir::Slot::EMPTY }; vfs_dir::HANDLES],
 }));
 static LOCK: AtomicBool = AtomicBool::new(false);
 
@@ -112,6 +115,7 @@ pub extern "C" fn os_vfs_reset_v1() {
         // An explicit binding is a namespace policy, not a descriptor.
         // Leave it latched but dead after stop/restart until explicit unbind.
         for slot in &mut state.slots { *slot = Slot::EMPTY; }
+        for dir in &mut state.dirs { *dir = vfs_dir::Slot::EMPTY; }
         OK
     });
 }
@@ -235,20 +239,24 @@ pub unsafe extern "C" fn os_vfs_open_path_impl_v1(
         if state.binding.active() {
             return vfs_trial::open_bound(state, owner, path, out, read);
         }
-        if !unsafe { os_vfs_root_ready_v1() } { return UNAVAILABLE; }
-        if matches!(path, [b'/', b'm', b'n', b't']) { return IS_DIR; }
-        if let Some(suffix) = path.strip_prefix(DATA_PATH) {
-            if suffix.is_empty() || suffix.first() == Some(&b'/') {
-                if !state.data_mounted { return UNAVAILABLE; }
-                return if suffix.is_empty() {
-                    match probe_data() { OK => IS_DIR, rc => rc }
-                } else {
-                    snapshot_open(state, owner, DATA, suffix, out)
-                };
-            }
+        match legacy_route(state, path) {
+            Ok((DATA, [b'/'])) => match probe_data() { OK => IS_DIR, rc => rc },
+            Ok((backend, target)) => snapshot_open(state, owner, backend, target, out),
+            Err(rc) => rc,
         }
-        snapshot_open(state, owner, RAMFS, path, out)
     })
+}
+
+fn legacy_route<'a>(state: &State, path: &'a [u8]) -> Result<(u32, &'a [u8]), i32> {
+    if !unsafe { os_vfs_root_ready_v1() } { return Err(UNAVAILABLE); }
+    if matches!(path, [b'/', b'm', b'n', b't']) { return Err(IS_DIR); }
+    if let Some(suffix) = path.strip_prefix(DATA_PATH) {
+        if suffix.is_empty() || suffix.first() == Some(&b'/') {
+            if !state.data_mounted { return Err(UNAVAILABLE); }
+            return Ok((DATA, if suffix.is_empty() { b"/" } else { suffix }));
+        }
+    }
+    Ok((RAMFS, path))
 }
 
 #[unsafe(no_mangle)]
