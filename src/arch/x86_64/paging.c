@@ -6,6 +6,9 @@
 #include <os/x86_power.h>
 #include "apic.h"
 #include "mmio.h"
+#if OS_NVME_PROBE
+#include "nvme_probe.h"
+#endif
 
 #define PRESENT  UINT64_C(1)
 #define WRITABLE UINT64_C(2)
@@ -376,8 +379,17 @@ static uint64_t observation_leaf(uint64_t physical) {
     return physical | PRESENT | UNCACHED | (vm_flags & NO_EXEC);
 }
 
+static bool observation_admit(const void *owner, uint64_t physical) {
+    if (os_x86_iommu_mmio_admit_v1(owner, physical)) return true;
+#if OS_NVME_PROBE
+    return os_x86_nvme_mmio_admit_v1(owner, physical);
+#else
+    return false;
+#endif
+}
+
 uint32_t os_arch_mmio_install_v1(const void *owner, uint64_t physical, size_t bytes) {
-    if (bytes != OS_PAGE_SIZE || !os_arch_mmio_admit_v1(owner, physical) ||
+    if (bytes != OS_PAGE_SIZE || !observation_admit(owner, physical) ||
         !observation_allowed(physical)) return 0;
     // At most one extra low table frame is pinned, only on first use.
     // Failure must not affect the RAM window or require a new boot.

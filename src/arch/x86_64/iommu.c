@@ -134,11 +134,11 @@ static bool probe_allowed(const struct os_boot_info *boot) {
     return true;
 }
 
-// The sole v1 profile. Open admission only around the checked map request,
+// The VT-d observation profile. Open admission only around the checked map request,
 // not during register reads, after failure, or for later DMA clients.
 static bool admitting;
 
-bool os_arch_mmio_admit_v1(const void *owner, uint64_t physical) {
+bool os_x86_iommu_mmio_admit_v1(const void *owner, uint64_t physical) {
     return admitting && owner == &unit && physical == Q35_VTD_PAGE;
 }
 

@@ -1,6 +1,7 @@
 #include <os/accounts.h>
 #include <os/pty.h>
 #include <os/config.h>
+#include <os/nvme_probe.h>
 #include <os/module_services.h>
 #include <os/console.h>
 #include <os/edu_msi.h>
@@ -902,6 +903,12 @@ static const struct os_accounts_module_v1 accounts = {
 };
 #endif
 
+#if OS_NVME_PROBE
+static const struct os_nvme_probe_module_v1 nvme_probe = {
+    ABI(os_nvme_probe_module_v1), os_nvme_observe_v1
+};
+#endif
+
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
 #if OS_ACCOUNT_DIRECTORY
@@ -919,6 +926,9 @@ static const struct os_module_desc_v1 builtins[] = {
     /* The provider publishes a capability over the already-probed device.
      * It owns no DMA buffers; the platform driver handles probe rollback. */
     DESC(OS_MOD_STORAGE, OS_MODULE_PINNED, 0, 0, storage, storage_init, stateless_fini, &boot),
+#if OS_NVME_PROBE
+    DESC(OS_MOD_NVME_PROBE, 0, 0, 0, nvme_probe, 0, 0, 0),
+#endif
 #if OS_EXT4_PROBE
     DESC(OS_MOD_EXT4_PROBE, 0, probe_deps, COUNT(probe_deps), probe, probe_init, probe_fini, 0),
 #endif

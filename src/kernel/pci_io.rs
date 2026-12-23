@@ -6,6 +6,7 @@ use core::{cell::UnsafeCell, ffi::c_void, ptr};
 
 const PIO: u32 = 1;
 const MMIO: u32 = 2;
+const MMIO_RO: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
@@ -84,7 +85,8 @@ impl Registry {
             if s.lease.token == 0 || s.lease.token == except { return false; }
             let p = s.pci;
             (p.bus == pci.bus && p.dev == pci.dev && p.function == pci.function) ||
-                (s.window.space == w.space && s.window.first < w.limit && w.first < s.window.limit)
+                ((s.window.space == PIO) == (w.space == PIO) &&
+                    s.window.first < w.limit && w.first < s.window.limit)
         })
     }
 }
@@ -96,7 +98,7 @@ pub unsafe extern "C" fn os_pci_io_reserve_v1(pci: *const Function, owner: *cons
     locked(|r| {
         let pci = pci.read();
         let w = os_arch_pci_window_v1(&pci, bar, raw, 0);
-        if !matches!(w.space, PIO | MMIO) || w.bar != bar || w.first == 0 ||
+        if !matches!(w.space, PIO | MMIO | MMIO_RO) || w.bar != bar || w.first == 0 ||
             w.first >= w.limit || r.conflict(pci, w, 0) { return None; }
         let slot = r.slots.iter_mut().find(|s| s.lease.token == 0)?;
         let lease = Lease { owner, token: r.issued.checked_add(1)? };
@@ -111,9 +113,20 @@ pub unsafe extern "C" fn os_pci_io_bind_v1(lease: Lease) -> bool {
     locked(|r| {
         let s = r.lookup(lease)?;
         let w = s.window;
-        if s.bound || os_arch_pci_window_v1(&s.pci, w.bar, s.raw, 0) != w ||
+        if s.bound || w.space == MMIO_RO || os_arch_pci_window_v1(&s.pci, w.bar, s.raw, 0) != w ||
             (w.space == MMIO && !os_arch_pci_map_v1(w.first, w.limit)) { return None; }
         s.bound = true;
+        Some(())
+    }).is_some()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_pci_io_pending_ro_v1(lease: Lease, first: u32, limit: u32) -> bool {
+    locked(|r| {
+        let s = r.lookup(lease)?;
+        let w = s.window;
+        if s.bound || w.space != MMIO_RO || w.first != first || w.limit != limit ||
+            os_arch_pci_window_v1(&s.pci, w.bar, s.raw, 0) != w { return None; }
         Some(())
     }).is_some()
 }

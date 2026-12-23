@@ -249,6 +249,10 @@ S3-INIT 的私有 v1 计划器（`SERVICE_PLAN=0` 可裁剪）只计算未来服
 
 [PCI I/O v1](../include/os/pci_io.h) 只管可信内置驱动实际使用的寄存器窗口。单核线程中最多 16 条预留，按 PCI 功能独占；同一地址空间按半开区间检查重叠。预留和绑定时都复核厂商、设备、类别、头类型与固件分配的 BAR。未绑定时不能访问寄存器，可按所有者与代次撤销。绑定后不再释放：包括未探测到硬盘、后续初始化失败或已隔离的控制器，避免旧端口和常驻映射被再次使用。每个已绑定的 AHCI 控制器占一个控制器槽，最多 4 个。
 
+[NVMe 控制器观察 v1](../include/os/nvme_probe.h) 是默认关闭的静态可选诊断（NVME_PROBE=1）。可信内核服务线程须显式选择启动清单里的段 0、根总线 01/08/02 控制器，仅接纳 [QEMU 的 1b36:0010 配置](https://www.qemu.org/docs/master/specs/pci-ids.html)与 Q35 主桥，不做自动绑定。按 [NVMe PCIe 传输规范 1.1 §3.8.1.10–11](https://nvmexpress.org/wp-content/uploads/NVM-Express-PCI-Express-Transport-Specification-Revision-1.1-2024.08.05-Ratified.pdf#page=19)，核对原有 BAR0/1 是已启用内存解码、16 KiB 对齐、低于 4 GiB 的 64 位非预取 BAR；16 KiB 是该受控模型的规范最低解码区间，不是探测出的实际 BAR 容量。窗口须与 ECAM 和高端控制器区分离，页表须拒绝已有映射/保护洞；已认领功能或 MMIO 范围冲突直接返回。只读预留不能转换成普通可写绑定，临时映射首个 4 KiB 为内核只读、不可执行、不可缓存；撤销前后复核身份、BAR 和 PCI 命令字，撤销失败保留预留且不发布结果。
+
+仅按 [NVMe Base 1.4c §3.1](https://nvmexpress.org/wp-content/uploads/NVM-Express-1_4c-2021.06.28-Ratified.pdf#page=42) 对齐读取 CAP、VS、CSTS；输出 NVMe 版本、当前状态、单个 I/O 队列的声明条目上限、主机页大小范围与门铃间距，不代表队列数、介质容量、LBA 大小或已分配资源。只观察，未复位、未改 PCI 配置、未启用 bus mastering、未映射 DMA、未创建队列或访问门铃，没有 Identify、命名空间和块读写/刷盘。限制在隔离 QEMU、固件可信且不热插拔的实验配置；不是通用 BAR 分配、硬件隔离或真机驱动，也不加入 3A-3 根卷启动条件。
+
 传统 Virtio 仅登记 BAR0 起始的 32 个端口，避开低于 `0x1000` 的端口和电源模块已知的 PM1 控制口。AHCI 按页独占 BAR5 所在页，验证端口位图后按最高端口补至多一页，扩展失败不触及端口。可选 EDU 仅登记首个寄存器页，可选空根端口仅登记 MSI-X 专用页。不可缓存映射不得覆盖已有映射、保护页、已捕获的 ECAM 窗口或 PC 高端控制器区；Q35 另核对已启用的 PCIEXBAR。这里不探测或调整 BAR 大小，不覆盖未登记设备的完整解码范围，不支持共享页、热插拔、重载或硬件隔离。
 
 [IOMMU 启动清单](../include/os/iommu.h)属于 DMA 内存准入检查，不是可操作重映射器的驱动。两条引导链沿用 MADT 选定的 ACPI 根；检查 RSDP、根表及直接引用的各 SDT 的范围、长度和校验和，要求唯一的 FADT。根表最多 256 项，每个子表至多 1 MiB，合计至多 2 MiB。只保留标量和位图，不保留固件指针。未报告 DMAR、IVRS 或 VIOT 的完整清单维持可信直连，这是旧式 PC 的兼容假设，不证明硬件不存在。无可用根、检查失败或多份重映射表时不允许新的直接 DMA；IVRS 和 VIOT 只识别声明，不解释其映射关系。

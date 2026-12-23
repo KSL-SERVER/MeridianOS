@@ -4,6 +4,9 @@
 #include <os/x86_power.h>
 #include "apic.h"
 #include "pci_config.h"
+#if OS_NVME_PROBE
+#include "nvme_probe.h"
+#endif
 #if OS_RP_MSIX
 #include "rp_profile.h"
 #endif
@@ -42,6 +45,11 @@ struct os_pci_window_v1 os_arch_pci_window_v1(const struct os_pci_function *f,
     const uint32_t cls = os_pci_read32(f, 8);
     if (cls >> 8 != ((uint32_t)f->class_code << 16 | (uint32_t)f->subclass << 8 | f->prog_if))
         return NONE;
+
+#if OS_NVME_PROBE
+    if (!bar && !extent && cls >> 8 == 0x010802u)
+        return os_x86_nvme_window_v1(f, raw);
+#endif
 
     if (f->vendor_id == 0x1af4) {
         /* Legacy virtio-blk: registers through CAPACITY+7. Reserve only
