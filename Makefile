@@ -208,6 +208,15 @@ else ifneq ($(PIPE_PAIRS),0)
 $(error PIPE_PAIRS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_PIPE_PAIRS=$(PIPE_PAIRS)
+PIPE_FDS ?= $(PIPE_PAIRS)
+ifeq ($(PIPE_FDS),1)
+ifneq ($(PIPE_PAIRS),1)
+$(error PIPE_FDS=1 requires PIPE_PAIRS=1)
+endif
+else ifneq ($(PIPE_FDS),0)
+$(error PIPE_FDS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_PIPE_FDS=$(PIPE_FDS)
 CIVIL_TIME ?= 1
 ifeq ($(CIVIL_TIME),1)
 OBJECTS += $(BUILD)/obj/src/kernel/civil_time.rs.obj
@@ -285,6 +294,10 @@ ifeq ($(PTY_PAIRS)$(EVENT_SETS),11)
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS := --cfg os_pty_events
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: $(SHELL_CONFIG)
+ifeq ($(PIPE_FDS),1)
+$(BUILD)/obj/src/kernel/pipe.rs.obj: RUST_MODULE_FLAGS := --cfg os_pipe_fds
+endif
+$(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
 
 # Re-evaluate on every build (including a tag change without a checkout).
 # Only touch the header if the value changed, so incremental builds stay cheap.

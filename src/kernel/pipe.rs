@@ -1,6 +1,8 @@
 #![no_std]
 
 mod byte_ring;
+#[cfg(os_pipe_fds)]
+mod pipe_fd;
 use byte_ring::ByteRing;
 use core::{cell::UnsafeCell, mem::size_of};
 
@@ -44,8 +46,8 @@ struct End { generation: u64, owner: u64, live: bool }
 const NO_END: End = End { generation: 0, owner: 0, live: false };
 
 #[derive(Clone, Copy)]
-struct Pipe { reader: End, writer: End, bytes: ByteRing }
-const NO_PIPE: Pipe = Pipe { reader: NO_END, writer: NO_END, bytes: ByteRing::new() };
+struct Pipe { reader: End, writer: End, bytes: ByteRing, private: bool }
+const NO_PIPE: Pipe = Pipe { reader: NO_END, writer: NO_END, bytes: ByteRing::new(), private: false };
 
 impl Pipe {
     fn end(&self, side: u32) -> &End { if side == READER { &self.reader } else { &self.writer } }
@@ -83,10 +85,10 @@ fn guarded<T>(owner: u64, f: impl FnOnce(&mut State) -> Result<T, u32>) -> Resul
 }
 
 impl State {
-    fn access(&mut self, owner: u64, h: Handle, expected: Option<u32>) -> Result<&mut Pipe, u32> {
+    fn access(&mut self, owner: u64, h: Handle, expected: Option<u32>, private: bool) -> Result<&mut Pipe, u32> {
         if h.reserved != 0 || !matches!(h.side, READER | WRITER) { return Err(INVALID); }
         if h.generation == 0 { return Err(STALE); }
-        let p = self.pipes.iter_mut().find(|p| p.end(h.side).generation == h.generation).ok_or(STALE)?;
+        let p = self.pipes.iter_mut().find(|p| p.private == private && p.end(h.side).generation == h.generation).ok_or(STALE)?;
         let e = p.end(h.side);
         if e.owner != owner { return Err(DENIED); }
         if expected.is_some_and(|side| side != h.side) { return Err(DIRECTION); }
@@ -97,12 +99,17 @@ impl State {
 
 #[no_mangle]
 pub extern "C" fn os_pipe_open_v1(reader: u64, writer: u64) -> Pair {
+    open_in(reader, writer, false)
+}
+
+fn open_in(reader: u64, writer: u64, private: bool) -> Pair {
     let result = guarded(reader, |state| {
         if writer == 0 || reader == writer { return Err(INVALID); }
         let generation = state.issued.checked_add(2).ok_or(LIMIT)?;
         let slot = state.pipes.iter_mut().find(|slot| slot.reader.generation == 0).ok_or(LIMIT)?;
         slot.reader = End { generation: generation - 1, owner: reader, live: true };
         slot.writer = End { generation, owner: writer, live: true };
+        slot.private = private;
         state.issued = generation;
         Ok(generation)
     });
@@ -116,9 +123,13 @@ pub extern "C" fn os_pipe_open_v1(reader: u64, writer: u64) -> Pair {
 
 #[no_mangle]
 pub extern "C" fn os_pipe_write_v1(owner: u64, end: Handle, bytes: u32, data: Data) -> u32 {
+    write_in(owner, end, bytes, data, false)
+}
+
+fn write_in(owner: u64, end: Handle, bytes: u32, data: Data, private: bool) -> u32 {
     guarded(owner, |state| {
         let src = data.data.get(..bytes as usize).filter(|s| !s.is_empty()).ok_or(INVALID)?;
-        let p = state.access(owner, end, Some(WRITER))?;
+        let p = state.access(owner, end, Some(WRITER), private)?;
         if !p.reader.live { return Err(BROKEN); }
         p.bytes.push(src).then_some(()).ok_or(FULL)
     }).err().unwrap_or(OK)
@@ -126,10 +137,14 @@ pub extern "C" fn os_pipe_write_v1(owner: u64, end: Handle, bytes: u32, data: Da
 
 #[no_mangle]
 pub extern "C" fn os_pipe_read_v1(owner: u64, end: Handle, limit: u32) -> Read {
+    read_in(owner, end, limit, false)
+}
+
+fn read_in(owner: u64, end: Handle, limit: u32, private: bool) -> Read {
     let mut payload = Data { data: [0; TRANSFER] };
     let result = guarded(owner, |state| {
         let dst = payload.data.get_mut(..limit as usize).filter(|d| !d.is_empty()).ok_or(INVALID)?;
-        let p = state.access(owner, end, Some(READER))?;
+        let p = state.access(owner, end, Some(READER), private)?;
         if p.bytes.len() == 0 { return Err(if p.writer.live { EMPTY } else { EOF }); }
         Ok(p.bytes.pop(dst) as u32)
     });
@@ -141,8 +156,12 @@ pub extern "C" fn os_pipe_read_v1(owner: u64, end: Handle, limit: u32) -> Read {
 
 #[no_mangle]
 pub extern "C" fn os_pipe_close_v1(owner: u64, end: Handle) -> u32 {
+    close_in(owner, end, false)
+}
+
+fn close_in(owner: u64, end: Handle, private: bool) -> u32 {
     guarded(owner, |state| {
-        state.access(owner, end, None)?.close(end.side);
+        state.access(owner, end, None, private)?.close(end.side);
         Ok(())
     }).err().unwrap_or(OK)
 }
