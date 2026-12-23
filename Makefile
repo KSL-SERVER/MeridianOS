@@ -110,6 +110,10 @@ SDK_TARGET := x86_64-unknown-none-elf
 SDK_ABI_HEADER := $(SDK)/include/meridian/abi.h
 SDK_BYTES_HEADER := $(SDK)/include/meridian/bytes.h
 SDK_BYTES_ARCHIVE := $(SDK)/lib/libmeridian_bytes_v1.a
+SDK_SCOPE := $(BUILD)/sdk-scope
+SDK_SCOPE_HEADER := $(SDK_SCOPE)/include/meridian/scope.h
+SDK_SCOPE_ARCHIVE := $(SDK_SCOPE)/lib/libmeridian_scope_v1.a
+SDK_SCOPE_OBJECT := $(BUILD)/sdk-objects/scope.o
 FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
           -fno-stack-protector -mno-stack-arg-probe -mno-red-zone \
           -mno-sse -mno-sse2 -mno-mmx -Wall -Wextra -Werror
@@ -395,7 +399,7 @@ HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
-.PHONY: all sdk sdk-dist iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
+.PHONY: all sdk sdk-dist sdk-scope iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
 
 sdk: $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
@@ -433,6 +437,30 @@ $(SDK)/obj/bytes.o: sdk/src/bytes.c $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) Makefi
 	    -Wall -Wextra -Werror -I"$(SDK)/include" -c "$<" -o "$@"
 
 $(SDK_BYTES_ARCHIVE): $(SDK)/obj/bytes.o
+	@mkdir -p "$(@D)"
+	rm -f "$@.tmp"
+	$(SDK_AR) rcsD "$@.tmp" "$<"
+	mv -f "$@.tmp" "$@"
+
+# Optional standalone C++17 library; not part of the bytes dist or guest.
+sdk-scope: $(SDK_SCOPE_HEADER) $(SDK_SCOPE_ARCHIVE) $(SDK_SCOPE)/share/meridian/SCOPE.md
+
+$(SDK_SCOPE_HEADER): sdk/include/meridian/scope.h
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_SCOPE)/share/meridian/SCOPE.md: sdk/SCOPE.md
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_SCOPE_OBJECT): sdk/src/scope.cpp $(SDK_SCOPE_HEADER) Makefile
+	@mkdir -p "$(@D)"
+	$(CLANGXX) --target=$(SDK_TARGET) -std=c++17 -O2 -ffreestanding -fno-builtin -nostdinc++ \
+	    -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
+	    -fno-stack-protector -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
+	    -Wall -Wextra -Werror -I"$(SDK_SCOPE)/include" -c "$<" -o "$@"
+
+$(SDK_SCOPE_ARCHIVE): $(SDK_SCOPE_OBJECT)
 	@mkdir -p "$(@D)"
 	rm -f "$@.tmp"
 	$(SDK_AR) rcsD "$@.tmp" "$<"

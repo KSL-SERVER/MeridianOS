@@ -21,7 +21,7 @@ Rust 源使用 #![no_std]，以一个子模块从 SDK 目录导入 FFI 声明：
         include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/bytes_v1.rs"));
     }
 
-也可复制 FFI 文件并用普通 mod 引入。用已安装 x86_64-unknown-none 目标 core 的 Rust 工具链（不由 SDK 提供）：
+也可复制 FFI 文件并用普通 mod 引入。用已安装 x86_64-unknown-none 目标 core 的 Rust 工具链（不由 SDK 提供）。采用项目固定版本时，可在自己的宿主工具目录显式执行 rustup target add --toolchain 1.85.1 x86_64-unknown-none；SDK 构建不会安装组件，也不把内核的 x86_64-unknown-uefi 目标当作裸 ELF 工具链：
 
     MERIDIAN_SDK_DIR="$SDK" rustc --edition=2021 --target x86_64-unknown-none --crate-type=lib \
         --emit=obj -C panic=abort buffer.rs -o buffer-rust.o
