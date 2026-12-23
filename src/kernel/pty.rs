@@ -45,6 +45,8 @@ const NO_WATCH: Watch = Watch { set: 0, source: 0 };
 const BUSY: u32 = 10;
 #[cfg(os_pty_events)]
 const EVENT_READABLE: u32 = 1;
+#[cfg(os_pty_writable)]
+const EVENT_WRITABLE: u32 = 2;
 #[cfg(os_pty_events)]
 const EVENT_EOF: u32 = EVENT_READABLE | 4;
 #[cfg(os_pty_events)]
@@ -53,6 +55,11 @@ const EVENT_SOURCE_CLOSED: u32 = 8;
 extern "C" {
     fn os_event_pty_bind_v1(owner: u64, set: u64, flags: u32) -> WatchToken;
     fn os_event_pty_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
+}
+#[cfg(os_pty_writable)]
+extern "C" {
+    fn os_event_pty_write_bind_v1(owner: u64, set: u64, flags: u32) -> WatchToken;
+    fn os_event_pty_write_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
 }
 #[cfg(os_pty_events)]
 fn event_status(status: u32) -> u32 {
@@ -114,12 +121,26 @@ extern "C" {
     fn os_tty_edit_v1(line: &mut Line, key: u32) -> bool;
 }
 
-struct Session { generation: u64, master: End, slave: End, mode: u32, line: Line }
+struct Session {
+    generation: u64, master: End, slave: End, mode: u32, line: Line,
+    #[cfg(os_pty_writable)]
+    write_watch: Watch,
+    #[cfg(os_pty_writable)]
+    write_min: usize,
+}
 impl Session {
     const fn new() -> Self {
-        Self { generation: 0, master: End::new(), slave: End::new(), mode: 0, line: Line::new() }
+        Self {
+            generation: 0, master: End::new(), slave: End::new(), mode: 0, line: Line::new(),
+            #[cfg(os_pty_writable)]
+            write_watch: NO_WATCH,
+            #[cfg(os_pty_writable)]
+            write_min: 0,
+        }
     }
     fn clear(&mut self) {
+        #[cfg(os_pty_writable)]
+        self.publish_write(EVENT_SOURCE_CLOSED);
         self.master.clear(); self.slave.clear(); self.generation = 0;
         self.mode = 0; self.line.discard();
     }
@@ -128,6 +149,27 @@ impl Session {
     fn publish_readiness(&mut self) {
         self.master.publish(self.master.readiness(self.slave.open));
         self.slave.publish(self.slave.readiness(self.master.open));
+        #[cfg(os_pty_writable)]
+        self.publish_write(self.writable(self.write_min));
+    }
+
+    #[cfg(os_pty_writable)]
+    fn writable(&self, min: usize) -> u32 {
+        if !self.master.open || !self.slave.open { EVENT_SOURCE_CLOSED }
+        else if byte_ring::CAPACITY - self.master.rx.len() >= min { EVENT_WRITABLE }
+        else { 0 }
+    }
+
+    #[cfg(os_pty_writable)]
+    fn publish_write(&mut self, flags: u32) {
+        let Watch { set, source } = self.write_watch;
+        if source == 0 { return; }
+        let owner = self.slave.owner as usize as u64;
+        let result = unsafe { os_event_pty_write_level_v1(owner, set, source, flags) };
+        if result != 0 || flags == EVENT_SOURCE_CLOSED {
+            self.write_watch = NO_WATCH;
+            self.write_min = 0;
+        }
     }
 
     fn canonical(&mut self, bytes: &[u8]) -> Result<(), u32> {
@@ -337,6 +379,28 @@ pub unsafe extern "C" fn os_pty_watch_readable_v1(owner: *const c_void, h: Handl
         let result = os_event_pty_bind_v1(owner as usize as u64, set, flags);
         if result.status != OK { return Err(event_status(result.status)); }
         here.watch = Watch { set, source: result.source };
+        Ok(result)
+    }) {
+        Ok(result) => result,
+        Err(status) => WatchToken { source: 0, status, reserved: 0 },
+    }
+}
+
+#[cfg(os_pty_writable)]
+#[no_mangle]
+pub unsafe extern "C" fn os_pty_watch_writable_v1(owner: *const c_void, h: Handle,
+                                                   set: u64, min: u32) -> WatchToken {
+    match guarded(|store| {
+        let s = store.view(owner, &h)?;
+        let (_, peer) = s.ends(owner, h.side)?;
+        if h.side != 2 || min == 0 || min as usize > MAX { return Err(INVALID); }
+        if !peer.open { return Err(CLOSED); }
+        s.publish_write(s.writable(s.write_min));
+        if s.write_watch.source != 0 { return Err(BUSY); }
+        let result = os_event_pty_write_bind_v1(owner as usize as u64, set, s.writable(min as usize));
+        if result.status != OK { return Err(event_status(result.status)); }
+        s.write_watch = Watch { set, source: result.source };
+        s.write_min = min as usize;
         Ok(result)
     }) {
         Ok(result) => result,

@@ -1103,9 +1103,18 @@ extern uint32_t os_pty_set_input_v1(const void *, struct os_pty_handle_v1, uint3
 extern struct os_pty_watch_v1 os_pty_watch_readable_v1(const void *, struct os_pty_handle_v1, uint64_t);
 _Static_assert(sizeof(struct os_pty_watch_v1) == 16, "PTY event ABI v1");
 #endif
+#if OS_PTY_WRITABLE
+extern struct os_pty_watch_v1 os_pty_watch_writable_v1(const void *, struct os_pty_handle_v1,
+                                                       uint64_t, uint32_t);
+#endif
+_Static_assert(OS_PTY_MODULE_READ_EVENTS_SIZE_V1 == 56 && sizeof(struct os_pty_module_v1) == 64,
+               "PTY event prefixes v1");
 static const struct os_pty_module_v1 pty = {
-#if OS_PTY_EVENTS
+#if OS_PTY_WRITABLE
     ABI(os_pty_module_v1),
+    .watch_writable = os_pty_watch_writable_v1,
+#elif OS_PTY_EVENTS
+    { OS_MODULE_ABI_V1, OS_PTY_MODULE_READ_EVENTS_SIZE_V1 },
 #else
     { OS_MODULE_ABI_V1, offsetof(struct os_pty_module_v1, watch_readable) },
 #endif

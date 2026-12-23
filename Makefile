@@ -331,6 +331,15 @@ SHELL_FLAGS += -DOS_PTY_EVENTS=1
 else
 SHELL_FLAGS += -DOS_PTY_EVENTS=0
 endif
+PTY_WRITABLE ?= $(if $(filter 11,$(PTY_PAIRS)$(EVENT_SETS)),1,0)
+ifeq ($(PTY_WRITABLE),1)
+ifneq ($(PTY_PAIRS)$(EVENT_SETS),11)
+$(error PTY_WRITABLE=1 requires PTY_PAIRS=1 and EVENT_SETS=1)
+endif
+else ifneq ($(PTY_WRITABLE),0)
+$(error PTY_WRITABLE must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_PTY_WRITABLE=$(PTY_WRITABLE)
 RAMFS_FDS ?= $(SHELL_RAMFS)
 ifeq ($(RAMFS_FDS),1)
 ifneq ($(SHELL_RAMFS),1)
@@ -489,6 +498,9 @@ $(SDK_SCOPE_ARCHIVE): $(SDK_SCOPE_OBJECT)
 # the same build directory. Keep the default Make target above these rules.
 ifeq ($(PTY_PAIRS)$(EVENT_SETS),11)
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS := --cfg os_pty_events
+endif
+ifeq ($(PTY_WRITABLE),1)
+$(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_writable
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/timer.rs.obj: $(SHELL_CONFIG)
 ifeq ($(WORKER_EVENTS),1)

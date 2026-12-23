@@ -66,10 +66,28 @@ struct os_pty_module_v1 {
      * or an event wait. Poll/wait (event_set.h) returns READABLE for buffered
      * input, READABLE|EOF after peer close and drain, and SOURCE_CLOSED for
      * local close/provider stop. A final terminal level belongs to the old
-     * source; the event owner must remove it when done. No writable signal.
+     * source; the event owner must remove it when done. This read source
+     * never reports writable readiness.
      * The existing read operation remains authoritative and unchanged. */
     struct os_pty_watch_v1 (*watch_readable)(const void *owner, struct os_pty_handle_v1,
                                             uint64_t set);
+    /* Optional independent tail (PTY_WRITABLE=1). Slave only, with the
+     * same dual owner and generation checks as watch_readable. One source
+     * per slave independent of its read watch. min_bytes (1..64) is the
+     * room required for the next whole slave write, including in line/echo
+     * mode: slave writes always feed the master's ordinary byte ring.
+     *
+     * WRITABLE is the current level, including on bind; a full or
+     * insufficient ring clears it. It neither reserves bytes nor replaces
+     * the write result. Either endpoint closing (or provider stop) retires
+     * the write source as SOURCE_CLOSED, never EOF; no new bind to a closed
+     * peer. A master handle cannot bind (INVALID). Remove the old source
+     * or close the set; no registry reference is retained across waits. */
+    struct os_pty_watch_v1 (*watch_writable)(const void *owner, struct os_pty_handle_v1 slave,
+                                            uint64_t set, uint32_t min_bytes);
 };
+
+/* Acquire only the required prefix, and check the optional function. */
+#define OS_PTY_MODULE_READ_EVENTS_SIZE_V1 ((uint32_t)offsetof(struct os_pty_module_v1, watch_writable))
 
 #endif
