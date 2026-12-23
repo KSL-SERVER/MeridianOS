@@ -28,6 +28,15 @@ entry:
     mov rax, [inputs]
     add rax, [inputs + 8]
     mov [result], rax
+    ; The trusted boot caller supplied different bytes to each private
+    ; stack; first and third mailbox bytes occupy different pages.
+    movzx ecx, byte [rsp - 4097]
+    movzx edx, byte [rsp - 4096]
+    mov r8d, ecx
+    add ecx, edx
+    xor r8d, edx
+    mov byte [rsp - 4097], cl
+    mov byte [rsp - 4095], r8b
     push qword [result]
     pop rdx
     mov rax, 0x100000001       ; private v1 / exit, unsigned byte in RDX

@@ -6,6 +6,8 @@
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of, ptr};
 
 mod early_plan;
+mod user_copy;
+use user_copy::{Buffer, Read, COPY_BYTES};
 #[cfg(target_arch = "x86_64")]
 #[path = "../arch/x86_64/user_tables.rs"]
 mod arch;
@@ -20,6 +22,9 @@ const LIMIT: u32 = 3;
 const UNAVAILABLE: u32 = 4;
 const CONFLICT: u32 = 5;
 const NO_MEMORY: u32 = 6;
+const RANGE: u32 = 7;
+const PERMISSION: u32 = 8;
+const _: () = assert!(size_of::<Buffer>() == COPY_BYTES && size_of::<Read>() == COPY_BYTES + 8);
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
@@ -126,4 +131,30 @@ pub unsafe extern "C" fn os_user_space_destroy_v1(handle: Handle) -> bool {
         slot.handle = NONE;
         Ok(())
     }).is_ok()
+}
+
+// A single guarded phase spans both preflight and the infallible copy.
+// No synchronous dispatch or IRQ caller can edit/reap the validated space.
+#[no_mangle]
+pub unsafe extern "C" fn os_user_copy_from_v1(handle: Handle, address: u64, bytes: usize) -> Read {
+    let mut buffer = Buffer { data: [0; COPY_BYTES] };
+    let result = guarded(|s| {
+        let span = s.find(handle)?.map.copy_span(address, bytes, false)?;
+        span.read_into(&mut buffer);
+        Ok(())
+    });
+    match result {
+        Ok(()) => Read { status: OK, bytes: bytes as u32, buffer },
+        Err(status) => Read { status, bytes: 0, buffer },
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_user_copy_to_v1(handle: Handle, address: u64, bytes: usize,
+                                             source: Buffer) -> u32 {
+    guarded(|s| {
+        let span = s.find(handle)?.map.copy_span(address, bytes, true)?;
+        span.write_from(&source);
+        Ok(())
+    }).err().unwrap_or(OK)
 }

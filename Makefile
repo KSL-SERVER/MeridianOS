@@ -307,7 +307,8 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/k
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/vfs_read_abi.rs
 
 $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/early_plan.rs
-$(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs
+$(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs src/kernel/user_copy.rs
+$(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)

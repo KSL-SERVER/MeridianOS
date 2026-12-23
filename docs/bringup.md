@@ -60,6 +60,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
 仅在受控开发环境中尝试 `make BUILD=build/early-run EARLY_RUN=1 all smoke`。它要求 `EARLY_ELF=1`，对普通与 Live PE 的同一内置样本生效。同次启动应有两个不同 ID 和 CR3 根、顺序执行，各保留并回收一份退出记录。观察 COM1：
 
+- `EARLY-COPY: id=1 two-page mailbox verified`：内核在进入样本前写入用户栈上横跨两页的 4 字节，退出后读回复核。两个实例使用相同虚拟地址、不同输入；不在退出门中接收用户地址。只有样本正常返回并匹配预期才记为通过。
 - `EARLY-PROC: id=1 root=… CPL=3 exit=42 ticks=0; status retained`：用户代码把 17 和 25 相加，经过零填充区和用户栈传递结果。返回前可能收到 PIT 中断，正常结果也可为 1–3 tick。
 - `rejected call`、`rejected status`、`fault=<向量>`、`invalid return frame` 或 `timeout`：样本已终止，不向该用户现场返回；正常回收后继续启动。超时依赖 PIT 的实际投递，不是墙钟看门狗。
 - 成功或失败都在切回内核后记录，随后每个 ID 有一条 `reaped; frames released`。

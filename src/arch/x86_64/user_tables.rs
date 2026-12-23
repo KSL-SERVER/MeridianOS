@@ -4,7 +4,7 @@
 use core::ptr;
 use super::{early_plan::Plan, os_panic, os_user_frame_alloc_v1, os_user_frame_free_v1,
             os_user_frame_owned_v1, Info, CONFLICT, IMAGE_PAGES, NO_MEMORY, STACK_PAGES,
-            UNAVAILABLE};
+            UNAVAILABLE, RANGE, LIMIT, PERMISSION, user_copy::{Buffer, COPY_BYTES}};
 
 const PAGE: u64 = 4096;
 const COUNT: usize = 512;
@@ -30,6 +30,27 @@ extern "C" {
 
 #[derive(Clone, Copy)]
 struct Leaf { va: u64, entry: u64 }
+
+#[derive(Clone, Copy)]
+struct Fragment { pa: u64, offset: usize, bytes: usize }
+// Only the validated map creates a span and no runtime operation publishes
+// it. Cap is less than one page, so at most two fragments suffice.
+pub(super) struct CopySpan {
+    fragments: [Fragment; 2],
+}
+impl CopySpan {
+    pub(super) unsafe fn read_into(&self, output: &mut Buffer) {
+        for f in self.fragments.iter().filter(|f| f.bytes != 0) {
+            ptr::copy_nonoverlapping(f.pa as *const u8, output.data.as_mut_ptr().add(f.offset), f.bytes);
+        }
+    }
+    pub(super) unsafe fn write_from(&self, input: &Buffer) {
+        for f in self.fragments.iter().filter(|f| f.bytes != 0) {
+            ptr::copy_nonoverlapping(input.data.as_ptr().add(f.offset), f.pa as *mut u8, f.bytes);
+        }
+    }
+}
+const _: () = assert!(COPY_BYTES <= PAGE as usize);
 
 // Kernel-only journal. No user byte, intermediate PTE or externally
 // supplied pointer ever serves as the free list, even on partial failure.
@@ -173,6 +194,33 @@ impl Map {
             }
         }
         leaves.next().is_none()
+    }
+
+    // Store::find has matched the owner/generation and checked the whole
+    // private tree (including all U/S ancestors, actual PTEs and the
+    // allocator frame types). Resolve only from that same private journal.
+    pub(super) fn copy_span(&self, address: u64, bytes: usize, write: bool)
+        -> Result<CopySpan, u32> {
+        let mut fragments = [Fragment { pa: 0, offset: 0, bytes: 0 }; 2];
+        if bytes > COPY_BYTES { return Err(LIMIT); }
+        if bytes == 0 { return Ok(CopySpan { fragments }); }
+        let end = address.checked_add(bytes as u64).ok_or(RANGE)?;
+        if address < BASE || end > STACK_TOP { return Err(RANGE); }
+        let mut va = address;
+        for frag in &mut fragments {
+            if va == end { break; }
+            let page = va & !(PAGE - 1);
+            let delta = va - page;
+            let leaf = self.leaves.iter().find(|p| p.va == page && p.entry != 0).ok_or(RANGE)?;
+            if leaf.entry & (PRESENT | USER) != PRESENT | USER ||
+                (write && leaf.entry & WRITE == 0) { return Err(PERMISSION); }
+            let len = (end - va).min(PAGE - delta);
+            *frag = Fragment { pa: (leaf.entry & ADDRESS) + delta,
+                               offset: (va - address) as usize, bytes: len as usize };
+            va += len;
+        }
+        if va != end { return Err(RANGE); }
+        Ok(CopySpan { fragments })
     }
 
     pub(super) unsafe fn discard(&mut self) {

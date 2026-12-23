@@ -12,7 +12,7 @@ struct os_user_space_v1 { const void *owner; uint64_t token; };
 enum {
     OS_USER_SPACE_OK = 0, OS_USER_SPACE_CONTEXT = 1, OS_USER_SPACE_BAD_IMAGE = 2,
     OS_USER_SPACE_LIMIT = 3, OS_USER_SPACE_UNAVAILABLE = 4, OS_USER_SPACE_CONFLICT = 5,
-    OS_USER_SPACE_NO_MEMORY = 6
+    OS_USER_SPACE_NO_MEMORY = 6, OS_USER_SPACE_RANGE = 7, OS_USER_SPACE_PERMISSION = 8
 };
 struct os_user_space_result_v1 {
     struct os_user_space_v1 space;
@@ -33,5 +33,18 @@ struct os_user_space_result_v1 os_user_space_create_v1(const void *owner,
  * Destroy retains all frames on failed preflight. */
 struct os_user_space_info_v1 os_user_space_query_v1(struct os_user_space_v1 space);
 bool os_user_space_destroy_v1(struct os_user_space_v1 space);
+
+enum { OS_USER_COPY_BYTES_V1 = 256 };
+struct os_user_buffer_v1 { uint8_t data[OS_USER_COPY_BYTES_V1]; };
+struct os_user_read_v1 { uint32_t status, bytes; struct os_user_buffer_v1 buffer; };
+/* Trusted BSP thread with the kernel root active. Requires the exact live
+ * owner/token. The VA is data, never a C pointer. Both calls validate all
+ * pages before any copy. A zero-length operation checks the context and
+ * live space but ignores the VA. Read errors return bytes=0 and zeros;
+ * write errors leave every user byte unchanged. Read tails are zero. */
+struct os_user_read_v1 os_user_copy_from_v1(struct os_user_space_v1 space,
+                                            uint64_t address, size_t bytes);
+uint32_t os_user_copy_to_v1(struct os_user_space_v1 space, uint64_t address,
+                           size_t bytes, struct os_user_buffer_v1 source);
 
 #endif

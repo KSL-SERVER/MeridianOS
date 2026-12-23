@@ -122,6 +122,17 @@ void os_early_proc_ipc_exit_v1(uint64_t id, struct os_early_result_v1 result) {
 }
 #endif
 
+/* The sample marker contains no process address or payload bytes. */
+void os_early_copy_report_v1(uint64_t id, uint32_t status) {
+    os_log("EARLY-COPY: id="); os_log_uint(id);
+    switch (status) {
+    case 0: os_log(" two-page mailbox verified\n"); break;
+    case 1: os_log(" sample did not exit normally; not verified\n"); break;
+    case 2: os_log(" copy in refused; not run\n"); break;
+    default: os_log(" sample reply mismatch; not verified\n"); break;
+    }
+}
+
 static void report_create_failure(uint32_t code) {
     switch (code) {
     case OS_USER_SPACE_BAD_IMAGE: os_log("EARLY: rejected ELF profile\n"); break;

@@ -1,6 +1,9 @@
 #![no_std]
 use core::{ffi::{c_char, c_void}, mem::size_of, ptr};
 
+mod user_copy;
+use user_copy::{Buffer, Read, COPY_BYTES};
+
 const CAPACITY: usize = 2;
 const PREPARED: u32 = 1;
 const RUNNING: u32 = 2;
@@ -46,6 +49,9 @@ extern "C" {
     fn os_boot_get_early_v1(boot: *const c_void, out: *mut Image) -> *const c_char;
     fn os_user_space_create_v1(owner: *const c_void, data: *const u8, bytes: usize) -> Created;
     fn os_user_space_query_v1(space: Space) -> Layout;
+    fn os_user_copy_from_v1(space: Space, address: u64, bytes: usize) -> Read;
+    fn os_user_copy_to_v1(space: Space, address: u64, bytes: usize, source: Buffer) -> u32;
+    fn os_early_copy_report_v1(id: u64, status: u32);
     fn os_user_space_destroy_v1(space: Space) -> bool;
     fn os_x86_early_run_space_v1(space: Space) -> Result;
     fn os_panic(msg: *const c_char) -> !;
@@ -82,6 +88,34 @@ pub unsafe extern "C" fn os_early_proc_prepare_v1(boot: *const c_void) -> Prepar
     Prepared { id, status: 0, reserved: 0 }
 }
 
+// Only the baked-in sample uses this private mailbox. Kernel copies occur
+// before entry and after return on the kernel root, never in the trap.
+unsafe fn run_sample(id: u64, saved: Record) -> Result {
+    let layout = os_user_space_query_v1(saved.space);
+    let Some(va) = layout.stack_top.checked_sub(4097) else {
+        os_early_copy_report_v1(id, 2);
+        return Result::default();
+    };
+    let a = 16 + id as u8;
+    let b = 42 - a;
+    let mut input = Buffer { data: [0; COPY_BYTES] };
+    input.data[..4].copy_from_slice(&[a, b, 0, 0xa5]);
+    if layout.root != saved.root || os_user_copy_to_v1(saved.space, va, 4, input) != 0 {
+        os_early_copy_report_v1(id, 2);
+        return Result::default();
+    }
+    let result = os_x86_early_run_space_v1(saved.space);
+    if result.reason == 1 { // OS_EARLY_EXIT, the existing private exit gate
+        let got = os_user_copy_from_v1(saved.space, va, 4);
+        let ok = got.status == 0 && got.bytes == 4 && result.value == 42 &&
+            got.buffer.data[..4] == [42, b, a ^ b, 0xa5];
+        os_early_copy_report_v1(id, if ok { 0 } else { 3 });
+    } else {
+        os_early_copy_report_v1(id, 1);
+    }
+    result
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn os_early_proc_run_v1(id: u64) -> bool {
     if !os_scheduler_service_context_v1() { return false; }
@@ -89,7 +123,7 @@ pub unsafe extern "C" fn os_early_proc_run_v1(id: u64) -> bool {
     let saved = p.read();
     if saved.state != PREPARED { return false; }
     p.write(Record { state: RUNNING, ..saved });
-    let result = os_x86_early_run_space_v1(saved.space);
+    let result = run_sample(id, saved);
     // Unavailable hardware or RSP0 stack is a terminal skipped result,
     // distinct from successful status zero. This ID cannot run again.
     // The process never receives the IPC token. Submit and retire only
