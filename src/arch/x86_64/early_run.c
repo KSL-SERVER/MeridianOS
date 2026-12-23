@@ -3,14 +3,12 @@
 #include <os/log.h>
 #include <os/memory.h>
 #include <os/scheduler.h>
-#include <os/user_space.h>
+#include <os/early_proc.h>
 #include "interrupt_frame.h"
 
-/* Only the built-in, trusted development image, once, on the BSP before
- * storage setup. Never use this as an untrusted process execution API. */
+/* One trusted sample at a time under the boot-only ledger. */
 enum { BUDGET = 4, PRIVILEGE_PAGES = 4 };
-static bool attempted;
-static struct {
+static struct early_launch {
     uintptr_t saved, top;
     uint64_t root, start, low, high;
     struct os_early_result_v1 result;
@@ -40,9 +38,9 @@ static bool baseline(void) {
              msr(0xc0000100) || msr(0xc0000101));
 }
 
-struct os_early_result_v1 os_early_run_v1(struct os_user_space_v1 space) {
+struct os_early_result_v1 os_x86_early_run_space_v1(struct os_user_space_v1 space) {
     struct os_early_result_v1 result = {0};
-    if (attempted || !os_scheduler_service_context_v1() || !os_preempt_disable_v1())
+    if (launch.saved || launch.top || !os_scheduler_service_context_v1() || !os_preempt_disable_v1())
         return result;
 
     /* Validate owner, token, current kernel root, WP/NXE and every mapping.
@@ -53,7 +51,7 @@ struct os_early_result_v1 os_early_run_v1(struct os_user_space_v1 space) {
         const uint64_t kernel = os_page_root();
         const struct os_kvmem_v1 stack = os_kstack_alloc_locked_v1(PRIVILEGE_PAGES);
         if (stack.base) {
-            attempted = true;
+            launch = (struct early_launch){0};
             launch.root = map.root;
             launch.high = map.stack_top;
             launch.low = map.stack_top - (uint64_t)map.stack_pages * OS_PAGE_SIZE;
@@ -67,7 +65,7 @@ struct os_early_result_v1 os_early_run_v1(struct os_user_space_v1 space) {
                 !os_kstack_free_locked_v1(stack))
                 os_panic("early kernel context lost");
             result = launch.result;
-            launch.saved = launch.top = 0;
+            launch = (struct early_launch){0};
         }
     }
     os_arch_interrupts_enable_v1();

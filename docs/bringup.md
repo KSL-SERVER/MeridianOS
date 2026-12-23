@@ -58,11 +58,12 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
 调度器就绪后、存储驱动接管前，COM1 的 `EARLY: ELF mapped and released; not run` 表示已从校验过的镜像创建独立页表，复核后回收。默认样本的下一行应有 `loads=2 image=2 stack=4 tables=5`，后三项是页数。默认构建不进入 Ring 3，也不从文件系统读取应用。
 
-仅在受控开发环境中尝试 `make BUILD=build/early-run EARLY_RUN=1 all smoke`。它要求 `EARLY_ELF=1`，对普通与 Live PE 的同一内置样本生效。观察 COM1：
+仅在受控开发环境中尝试 `make BUILD=build/early-run EARLY_RUN=1 all smoke`。它要求 `EARLY_ELF=1`，对普通与 Live PE 的同一内置样本生效。同次启动应有两个不同 ID 和 CR3 根、顺序执行，各保留并回收一份退出记录。观察 COM1：
 
-- `EARLY: CPL=3 exit=42 ticks=0; kernel restored, frames released`：用户代码把 17 和 25 相加，经过零填充区和用户栈传递结果。返回前可能收到 PIT 中断，正常结果也可为 1–3 tick。
+- `EARLY-PROC: id=1 root=… CPL=3 exit=42 ticks=0; status retained`：用户代码把 17 和 25 相加，经过零填充区和用户栈传递结果。返回前可能收到 PIT 中断，正常结果也可为 1–3 tick。
 - `rejected call`、`rejected status`、`fault=<向量>`、`invalid return frame` 或 `timeout`：样本已终止，不向该用户现场返回；正常回收后继续启动。超时依赖 PIT 的实际投递，不是墙钟看门狗。
-- `execution unavailable`：当前执行环境不符合受限配置或未取得独立内核栈，不执行样本。见[执行边界](design.md#单次早期执行)。校验和不能认证来源，不要替换成不受信输入。
+- 成功或失败都在切回内核后记录，随后每个 ID 有一条 `reaped; frames released`。
+- `execution unavailable`：当前执行环境不符合受限配置或未取得独立内核栈，不执行样本。见[执行边界](design.md#早期执行与退出记录)。校验和不能认证来源，不要替换成不受信输入。
 
 `EARLY: protected paging unavailable` 表示不能确认写保护和 NX 生效，不建立用户映射。`EARLY: rejected` 表示拒绝样本的交接、校验和或 ELF 内容。地址冲突、超出限额或内存不足也会记录原因并继续进入维护 TTY。损坏启动必需的 PE 布局或已发布地址空间的内核归属记录则停止。
 
