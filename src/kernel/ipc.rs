@@ -1,0 +1,231 @@
+#![no_std]
+use core::{cell::UnsafeCell, ffi::c_char, mem::size_of, ptr};
+
+const PRINCIPALS: usize = 16;
+const ENDPOINTS: usize = 8;
+const DEPTH: usize = 8;
+const BYTES: usize = 64;
+const OK: u32 = 0;
+const CONTEXT: u32 = 1;
+const INVALID: u32 = 2;
+const STALE: u32 = 3;
+const DENIED: u32 = 4;
+const LIMIT: u32 = 5;
+const BUSY: u32 = 6;
+const FULL: u32 = 7;
+const EMPTY: u32 = 8;
+
+#[repr(C)]
+pub struct Token { token: u64, status: u32, reserved: u32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Message { bytes: u32, reserved: u32, data: [u8; BYTES] }
+#[repr(C)]
+pub struct Read { status: u32, reserved: u32, message: Message }
+#[repr(C)]
+pub struct Info { status: u32, pending: u32, capacity: u32, granted: u32 }
+const _: () = assert!(size_of::<Token>() == 16 && size_of::<Message>() == 72 &&
+                     size_of::<Read>() == 80 && size_of::<Info>() == 16);
+const ZERO: Message = Message { bytes: 0, reserved: 0, data: [0; BYTES] };
+
+#[derive(Clone, Copy)]
+struct Grant { principal: u64, token: u64 }
+const NO_GRANT: Grant = Grant { principal: 0, token: 0 };
+
+struct Endpoint {
+    token: u64,
+    owner: u64,
+    sender: Grant,
+    receiver: Grant,
+    head: usize,
+    count: usize,
+    queue: [Message; DEPTH],
+}
+impl Endpoint {
+    const fn empty() -> Self {
+        Self { token: 0, owner: 0, sender: NO_GRANT, receiver: NO_GRANT,
+               head: 0, count: 0, queue: [ZERO; DEPTH] }
+    }
+    fn clear(&mut self) {
+        // Clear all inline bytes before relinquishing this receiver. The
+        // volatile store keeps the wipe even on optimized builds.
+        for slot in &mut self.queue { unsafe { ptr::write_volatile(slot, ZERO) }; }
+        self.head = 0;
+        self.count = 0;
+    }
+    fn close(&mut self) {
+        self.clear();
+        self.sender = NO_GRANT;
+        self.receiver = NO_GRANT;
+        self.owner = 0;
+        self.token = 0;
+    }
+    fn revoke(&mut self, direction: u32) -> Result<(), u32> {
+        let grant = self.grant(direction)?;
+        if grant.token == 0 { return Err(STALE); }
+        *grant = NO_GRANT;
+        if direction == 2 { self.clear(); }
+        Ok(())
+    }
+    fn grant(&mut self, direction: u32) -> Result<&mut Grant, u32> {
+        match direction { 1 => Ok(&mut self.sender), 2 => Ok(&mut self.receiver), _ => Err(INVALID) }
+    }
+    fn send(&mut self, msg: &Message) -> Result<(), u32> {
+        let bytes = msg.bytes as usize;
+        if !(1..=BYTES).contains(&bytes) || msg.reserved != 0 { return Err(INVALID); }
+        if self.receiver.token == 0 { return Err(STALE); }
+        if self.count == DEPTH { return Err(FULL); }
+        let index = (self.head + self.count) % DEPTH;
+        let Some(slot) = self.queue.get_mut(index) else { return Err(INVALID); };
+        // Copy only the declared prefix; never store the caller's tail.
+        unsafe { ptr::copy_nonoverlapping(msg.data.as_ptr(), slot.data.as_mut_ptr(), bytes); }
+        slot.bytes = msg.bytes;
+        self.count += 1;
+        Ok(())
+    }
+    fn receive(&mut self) -> Result<Message, u32> {
+        if self.count == 0 { return Err(EMPTY); }
+        let Some(slot) = self.queue.get_mut(self.head) else { return Err(INVALID); };
+        let msg = *slot;
+        unsafe { ptr::write_volatile(slot, ZERO); }
+        self.head = (self.head + 1) % DEPTH;
+        self.count -= 1;
+        Ok(msg)
+    }
+}
+
+struct Store { issued: u64, principals: [u64; PRINCIPALS], endpoints: [Endpoint; ENDPOINTS] }
+struct Bsp(UnsafeCell<Store>);
+// SAFETY: only scheduler-thread callers on one CPU, guarded against
+// dispatch. IRQ/NMI never access these tables. No callbacks in a borrow.
+unsafe impl Sync for Bsp {}
+static STATE: Bsp = Bsp(UnsafeCell::new(Store {
+    issued: 0, principals: [0; PRINCIPALS], endpoints: [const { Endpoint::empty() }; ENDPOINTS],
+}));
+extern "C" {
+    fn os_preempt_disable_v1() -> bool;
+    fn os_preempt_enable_v1() -> bool;
+    fn os_panic(message: *const c_char) -> !;
+}
+
+fn guarded<T>(f: impl FnOnce(&mut Store) -> Result<T, u32>) -> Result<T, u32> {
+    unsafe {
+        if !os_preempt_disable_v1() { return Err(CONTEXT); }
+        let result = f(&mut *STATE.0.get());
+        if !os_preempt_enable_v1() { os_panic(c"IPC preemption guard".as_ptr()); }
+        result
+    }
+}
+fn status(r: Result<(), u32>) -> u32 { r.err().unwrap_or(OK) }
+fn token(r: Result<u64, u32>) -> Token {
+    match r {
+        Ok(token) => Token { token, status: OK, reserved: 0 },
+        Err(status) => Token { token: 0, status, reserved: 0 },
+    }
+}
+impl Store {
+    fn live(&self, principal: u64) -> Result<(), u32> {
+        if principal != 0 && self.principals.contains(&principal) { Ok(()) } else { Err(STALE) }
+    }
+    fn endpoint(&mut self, who: u64, token: u64) -> Result<&mut Endpoint, u32> {
+        self.live(who)?;
+        if token == 0 { return Err(STALE); }
+        self.endpoints.iter_mut().find(|ep| ep.token == token).ok_or(STALE)
+    }
+    fn owned(&mut self, owner: u64, token: u64) -> Result<&mut Endpoint, u32> {
+        let ep = self.endpoint(owner, token)?;
+        if ep.owner != owner { return Err(DENIED); }
+        Ok(ep)
+    }
+    fn authorized(&mut self, who: u64, ep: u64, grant: u64, direction: u32) -> Result<&mut Endpoint, u32> {
+        let ep = self.endpoint(who, ep)?;
+        let live = ep.grant(direction)?;
+        if grant == 0 || live.token != grant { return Err(STALE); }
+        if live.principal != who { return Err(DENIED); }
+        Ok(ep)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_register_v1() -> Token {
+    token(guarded(|s| {
+        let id = s.issued.checked_add(1).ok_or(LIMIT)?;
+        let slot = s.principals.iter_mut().find(|p| **p == 0).ok_or(LIMIT)?;
+        *slot = id; s.issued = id; Ok(id)
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_retire_v1(principal: u64) -> u32 {
+    status(guarded(|s| {
+        if principal == 0 { return Err(STALE); }
+        let slot = s.principals.iter_mut().find(|p| **p == principal).ok_or(STALE)?;
+        for ep in &mut s.endpoints {
+            if ep.owner == principal { ep.close(); }
+            else {
+                if ep.sender.principal == principal { ep.sender = NO_GRANT; }
+                if ep.receiver.principal == principal { ep.receiver = NO_GRANT; ep.clear(); }
+            }
+        }
+        *slot = 0;
+        Ok(())
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_open_v1(owner: u64) -> Token {
+    token(guarded(|s| {
+        s.live(owner)?;
+        let id = s.issued.checked_add(1).ok_or(LIMIT)?;
+        let slot = s.endpoints.iter_mut().find(|ep| ep.token == 0).ok_or(LIMIT)?;
+        slot.token = id; slot.owner = owner; s.issued = id; Ok(id)
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_close_v1(owner: u64, endpoint: u64) -> u32 {
+    status(guarded(|s| { s.owned(owner, endpoint)?.close(); Ok(()) }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_grant_v1(owner: u64, endpoint: u64, peer: u64, dir: u32) -> Token {
+    token(guarded(|s| {
+        s.live(peer)?;
+        let id = s.issued.checked_add(1).ok_or(LIMIT)?;
+        let entry = s.owned(owner, endpoint)?.grant(dir)?;
+        if entry.token != 0 { return Err(BUSY); }
+        *entry = Grant { principal: peer, token: id };
+        s.issued = id;
+        Ok(id)
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_revoke_v1(owner: u64, endpoint: u64, dir: u32) -> u32 {
+    status(guarded(|s| s.owned(owner, endpoint)?.revoke(dir)))
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_send_v1(who: u64, endpoint: u64, grant: u64, msg: Message) -> u32 {
+    status(guarded(|s| s.authorized(who, endpoint, grant, 1)?.send(&msg)))
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_receive_v1(who: u64, endpoint: u64, grant: u64) -> Read {
+    match guarded(|s| s.authorized(who, endpoint, grant, 2)?.receive()) {
+        Ok(message) => Read { status: OK, reserved: 0, message },
+        Err(status) => Read { status, reserved: 0, message: ZERO },
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn os_ipc_query_v1(owner: u64, endpoint: u64) -> Info {
+    match guarded(|s| {
+        let ep = s.owned(owner, endpoint)?;
+        let granted = (ep.sender.token != 0) as u32 | (((ep.receiver.token != 0) as u32) << 1);
+        Ok(Info { status: OK, pending: ep.count as u32, capacity: DEPTH as u32, granted })
+    }) {
+        Ok(info) => info,
+        Err(status) => Info { status, pending: 0, capacity: 0, granted: 0 },
+    }
+}

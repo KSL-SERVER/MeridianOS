@@ -174,6 +174,14 @@ OBJECTS += $(BUILD)/obj/src/kernel/timer.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/irq.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/kvmem.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/mmio.rs.obj
+# Internal, optional bounded IPC primitive; no boot initialization.
+IPC_ENDPOINTS ?= 1
+ifeq ($(IPC_ENDPOINTS),1)
+OBJECTS += $(BUILD)/obj/src/kernel/ipc.rs.obj
+else ifneq ($(IPC_ENDPOINTS),0)
+$(error IPC_ENDPOINTS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/pci_io.rs.obj
