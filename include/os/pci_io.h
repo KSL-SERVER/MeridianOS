@@ -13,6 +13,19 @@ struct os_pci_window_v1 {
     uint32_t space, bar;
 };
 
+/* Configuration-only, pure 64-bit memory BAR normalization. The driver
+ * supplies a documented power-of-two minimum aperture (not a measured
+ * BAR size) and the CPU physical width (32..52). Return a half-open
+ * minimum interval or all zeros for invalid input. No PCI I/O, resource
+ * proof, lease, permission, power-state change or mapping is implied. */
+enum { OS_PCI_MEM64_PREFETCH_V1 = 1 };
+struct os_pci_mem64_extent_v1 {
+    uint64_t first, limit;
+    uint32_t flags, reserved;
+};
+struct os_pci_mem64_extent_v1 os_pci_mem64_normalize_v1(
+    uint32_t mlbar, uint32_t mubar, uint64_t minimum_bytes, uint32_t physical_bits);
+
 /* Pass the BAR index and its original unmodified register value. Reserve
  * checks identity, shape and software ownership but authorizes NO I/O.
  * Bind rechecks the device and maps one MMIO page if necessary; a RO

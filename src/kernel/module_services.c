@@ -905,7 +905,7 @@ static const struct os_accounts_module_v1 accounts = {
 
 #if OS_NVME_PROBE
 static const struct os_nvme_probe_module_v1 nvme_probe = {
-    ABI(os_nvme_probe_module_v1), os_nvme_observe_v1
+    ABI(os_nvme_probe_module_v1), os_nvme_observe_v1, os_nvme_describe_bar_v1
 };
 #endif
 

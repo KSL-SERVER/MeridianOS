@@ -9,6 +9,26 @@ const MMIO: u32 = 2;
 const MMIO_RO: u32 = 3;
 
 #[repr(C)]
+pub struct Mem64Extent { first: u64, limit: u64, flags: u32, reserved: u32 }
+const NO_EXTENT: Mem64Extent = Mem64Extent { first: 0, limit: 0, flags: 0, reserved: 0 };
+const _: () = assert!(core::mem::size_of::<Mem64Extent>() == 24);
+
+#[no_mangle]
+pub extern "C" fn os_pci_mem64_normalize_v1(
+    low: u32, high: u32, minimum_bytes: u64, physical_bits: u32,
+) -> Mem64Extent {
+    // Only type 2 (64-bit memory); bit 3 is a separate property.
+    if low & 7 != 4 || minimum_bytes < 16 || !minimum_bytes.is_power_of_two() ||
+        !(32..=52).contains(&physical_bits) { return NO_EXTENT; }
+    let first = (u64::from(high) << 32) | u64::from(low & !15);
+    if first == 0 || first & (minimum_bytes - 1) != 0 { return NO_EXTENT; }
+    let Some(limit) = first.checked_add(minimum_bytes) else { return NO_EXTENT; };
+    if limit > (1u64 << physical_bits) { return NO_EXTENT; }
+    Mem64Extent { first, limit, flags: (low >> 3) & 1, reserved: 0 }
+}
+
+
+#[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct Function {
     bus: u8, dev: u8, function: u8, class: u8, subclass: u8, interface: u8,

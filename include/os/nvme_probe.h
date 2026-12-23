@@ -2,7 +2,7 @@
 #define OS_NVME_PROBE_H
 
 #include <os/module.h>
-#include <os/pci.h>
+#include <os/pci_io.h>
 
 enum os_nvme_probe_status_v1 {
     OS_NVME_PROBE_OK, OS_NVME_PROBE_INVALID, OS_NVME_PROBE_NOT_FOUND,
@@ -21,6 +21,17 @@ struct os_nvme_probe_result_v1 {
     uint32_t reserved2;
 };
 
+enum {
+    OS_NVME_BAR_CONFIG_LOW_V1 = 1,
+    OS_NVME_BAR_CONFIG_HIGH_NEEDS_RESOURCES_V1 = 2,
+};
+struct os_nvme_bar_config_v1 {
+    struct os_pci_mem64_extent_v1 minimum;
+    uint32_t placement, physical_bits, mlbar, mubar;
+    uint16_t pci_command, reserved;
+    uint32_t reserved2;
+};
+
 /* Private statically linked OS_MOD_NVME_PROBE v1, NVME_PROBE=1. No probe
  * at boot, no block-device registration. Trusted serialized BSP service
  * callers only; pass a function value from the existing PCI inventory,
@@ -34,8 +45,15 @@ struct os_nvme_probe_module_v1 {
     struct os_module_iface_v1 abi;
     enum os_nvme_probe_status_v1 (*observe)(const struct os_pci_function *,
                                             struct os_nvme_probe_result_v1 *);
+    /* Optional table tail, configuration space only. Neither placement
+     * says the interval is assignable or accessible. In particular the
+     * high placement remains unsupported by observe(). */
+    enum os_nvme_probe_status_v1 (*describe_bar)(const struct os_pci_function *,
+                                                 struct os_nvme_bar_config_v1 *);
 };
 
 enum os_nvme_probe_status_v1 os_nvme_observe_v1(const struct os_pci_function *,
                                                 struct os_nvme_probe_result_v1 *);
+enum os_nvme_probe_status_v1 os_nvme_describe_bar_v1(const struct os_pci_function *,
+                                                     struct os_nvme_bar_config_v1 *);
 #endif
