@@ -1,7 +1,10 @@
-// Private C ABI adapter: joins two existing validators but not their policies.
+// Private C ABI adapter for explicit disk diagnostics; not a program loader.
 #include <os/early.h>
 #include <os/ext4_elf.h>
 #include <os/module_services.h>
+#include <os/log.h>
+#include <os/scheduler.h>
+#include <os/user_space.h>
 
 _Static_assert((int)OS_EXT4_BULK_MAX <= (int)OS_EARLY_MAX_BYTES, "ELF input bounds");
 _Static_assert(sizeof(struct os_ext4_elf_report_v1) == 24, "disk ELF report ABI");
@@ -17,7 +20,8 @@ static bool valid_uuid(const uint8_t uuid[16]) {
 }
 #endif
 
-struct os_ext4_elf_report_v1 os_ext4_elf_validate_v1(const char *key, uint32_t length,
+static struct os_ext4_elf_report_v1 inspect_elf(bool map, const struct os_boot_info *boot,
+    const char *key, uint32_t length,
     const uint8_t expected_uuid[16], const struct os_ext4_path_v1 *path,
     struct os_ext4_elf_workspace_v1 *workspace) {
     struct os_ext4_elf_report_v1 out = {.status = OS_EXT4_ELF_INVALID};
@@ -28,6 +32,15 @@ struct os_ext4_elf_report_v1 os_ext4_elf_validate_v1(const char *key, uint32_t l
     if (!valid_uuid(expected_uuid) || path->reserved ||
         !os_ext4_nested_path_v1(path->path, path->length)) return out;
     out.status = OS_EXT4_ELF_UNAVAILABLE;
+    struct os_early_image_v1 sample = {0};
+    if (map) {
+        if (!os_scheduler_service_context_v1()) return out;
+        if (os_boot_get_early_v1(boot, &sample) || !sample.data || !sample.bytes ||
+            sample.bytes > sizeof(workspace->bytes)) {
+            out.status = OS_EXT4_ELF_NO_SAMPLE;
+            return out;
+        }
+    }
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
                              offsetof(struct os_ext4_module_v1, read_public_bulk) +
@@ -59,15 +72,57 @@ struct os_ext4_elf_report_v1 os_ext4_elf_validate_v1(const char *key, uint32_t l
             out.ext4 = OS_EXT4_IDENTITY;
             goto clear;
         }
-    const struct os_early_plan_v1 plan = os_early_elf_plan_v1(workspace->bytes, info.size);
-    out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_REJECTED};
-    if (plan.count)
-        out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_OK,
-            .bytes = info.size, .loads = plan.count, .pages = plan.pages};
+    if (map) {
+        bool equal = info.size == sample.bytes;
+        for (size_t i = 0; equal && i < sample.bytes; ++i)
+            equal = workspace->bytes[i] == sample.data[i];
+        if (!equal) {
+            out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_DIFFERENT};
+            goto clear;
+        }
+        // Compare all file bytes before allocation. Map the immutable PE
+        // reference, never mutable storage bytes, even after exact equality.
+        static const uint8_t owner;
+        const struct os_user_space_result_v1 built =
+            os_user_space_create_v1(&owner, sample.data, sample.bytes);
+        if (built.status != OS_USER_SPACE_OK) {
+            out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_MAP_FAILED};
+            goto clear;
+        }
+        const struct os_user_space_info_v1 view = os_user_space_query_v1(built.space);
+        if (!os_user_space_destroy_v1(built.space)) {
+            __builtin_memset(workspace, 0, sizeof(*workspace));
+            os_panic("disk sample map ownership lost");
+        }
+        out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_MAP_FAILED};
+        if (view.root && view.loads && view.image_pages)
+            out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_OK,
+                .bytes = info.size, .loads = view.loads, .pages = view.image_pages};
+    } else {
+        const struct os_early_plan_v1 plan = os_early_elf_plan_v1(workspace->bytes, info.size);
+        out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_REJECTED};
+        if (plan.count)
+            out = (struct os_ext4_elf_report_v1){.status = OS_EXT4_ELF_OK,
+                .bytes = info.size, .loads = plan.count, .pages = plan.pages};
+    }
 clear:
     __builtin_memset(workspace, 0, sizeof(*workspace));
 #else
+    (void)map;
+    (void)boot;
     out.status = OS_EXT4_ELF_UNAVAILABLE;
 #endif
     return out;
+}
+
+struct os_ext4_elf_report_v1 os_ext4_elf_validate_v1(const char *key, uint32_t length,
+    const uint8_t expected_uuid[16], const struct os_ext4_path_v1 *path,
+    struct os_ext4_elf_workspace_v1 *workspace) {
+    return inspect_elf(false, NULL, key, length, expected_uuid, path, workspace);
+}
+
+struct os_ext4_elf_report_v1 os_ext4_elf_map_sample_v1(const struct os_boot_info *boot,
+    const char *key, uint32_t length, const uint8_t expected_uuid[16],
+    const struct os_ext4_path_v1 *path, struct os_ext4_elf_workspace_v1 *workspace) {
+    return inspect_elf(true, boot, key, length, expected_uuid, path, workspace);
 }

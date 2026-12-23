@@ -79,6 +79,7 @@ graph TD
 | 启动与部署清单 | v1（待定） | 早期镜像交接、根卷定位、Live 资源、成套版本切换与恢复 | S3-BOOT / S3-INST / S3-RECOVERY 规划 |
 | [`os_boot_get_early_v1` / `os_early_elf_plan_v1`](../include/os/early.h) | 内部 v1 | 已验证驻留镜像中的只读视图、静态 ELF 装载计划 | 3A-2，解析器本身不映射、不执行 |
 | [`os_ext4_elf_validate_v1`](../include/os/ext4_elf.h) | 内部 v1 | 显式 PARTUUID、FS UUID 与路径，完整只读文件通过既有静态 ELF 校验后仅返回统计 | 3A-2/3A-3，未映射、未执行、不影响根卷 |
+| [`os_ext4_elf_map_sample_v1`](../include/os/ext4_elf.h) | 私有 v1 | 仅对与当前内置样本逐字节相等的文件验证独立映射和回收 | 3A-2/3A-3，不执行、不选根 |
 | [`os_user_space_{create,query,destroy}_v1`](../include/os/user_space.h) | 内部 v1 | 受限静态 ELF 的独立页表、用户栈与回收 | 3A-2，尚无进程切换 |
 | 进程、事件与映射 | v1（待定） | 异步通知、等待、共享对象与缓存同步 | S3-PROC / S3-EVENT / S3-SHM / S3-CACHE 规划 |
 | 配置与服务管理 | v1（待定） | 配置变更、网络策略、时间与区域设置 | S3-CONFIG / S3-NET-MGR / S3-TIME 规划 |
