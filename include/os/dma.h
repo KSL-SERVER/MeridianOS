@@ -10,7 +10,7 @@ struct os_pci_function;
 /* Internal single-BSP ABI. Trusted built-in drivers only, in interruptible
  * thread context. DIRECT is an explicit opt-in to coherent, non-isolated DMA.
  * ISOLATED currently fails closed: an ACPI table alone does not make a domain.
- * Open after resetting the device with bus mastering disabled. Bindings are
+ * Open after reset or verified quiescence, with bus mastering off. Bindings are
  * exclusive per PCI function and must outlive all their buffers. Keep owner
  * storage valid until close; these handles are not user-mode capabilities. */
 enum { OS_DMA_DIRECT_V1 = 1, OS_DMA_ISOLATED_V1 = 2 };
