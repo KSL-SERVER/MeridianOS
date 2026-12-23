@@ -337,6 +337,9 @@ static bool complete(struct os_shell *s, struct os_tty_line_v1 *line) {
             !argument(cmd, "ls") && !argument(cmd, "touch") && !argument(cmd, "rm")) return false;
         for (unsigned i = token; i < line->cursor; ++i)
             if (text[i] == '/') c.start = i + 1;
+        /* An empty component before a slash already has meaning. Inserting
+         * a name there could turn an absolute path into a relative one. */
+        if (slash && c.start == c.end) return false;
         unsigned parent = c.start - token;
         if (!os_shell_files_read_dir_v1(s->index, parent ? text + token : ".",
                                          parent ? parent : 1, candidate, &c)) return false;
