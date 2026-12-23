@@ -115,6 +115,20 @@ static bool safe_window(const struct os_boot_info *boot) {
     return true;
 }
 
+/* Exclude both the captured MCFG and any active Q35 aperture, even
+ * when ECAM access was disabled by a mismatch or missing firmware data.
+ * Unsupported Q35 layouts cannot authorize an MMIO claim. */
+bool os_x86_pci_bar_allowed_v1(uint32_t first, uint32_t limit) {
+    if (!initialized || first >= limit ||
+        (aperture && !disjoint(first, limit - first))) return false;
+    if (!supported_host()) return true;
+    const uint32_t low = os_pci_read32(&host, 0x60);
+    if (!(low & 1)) return true;
+    if (os_pci_read32(&host, 0x64) || (low & (WINDOW - 1)) != 1) return false;
+    const uint32_t base = low & ~(WINDOW - 1u);
+    return limit <= base || first >= (uint64_t)base + WINDOW;
+}
+
 /* Optional built-in device admission: exclude the entire chipset window,
  * not only the individual ECAM pages currently mapped. */
 bool os_x86_q35_msi_allowed_v1(uint32_t base, uint32_t size) {

@@ -50,6 +50,58 @@ static struct os_pci_function functions[OS_PCI_SNAPSHOT_LIMIT_V1];
 static struct os_pci_inventory_v1 inventory;
 static bool initialized;
 
+struct upstream {
+    uint16_t parent; // cached function index + 1
+    uint8_t last, depth;
+};
+static struct upstream buses[256];
+static bool topology;
+
+/* In BDF order each parent must precede its descendants. Disjoint sibling
+ * windows plus containment in the parent's interval exclude crossing and
+ * ambiguous routes. Do not write bridge registers or follow pointers. */
+static bool capture_topology(void) {
+    for (size_t i = 0; i < inventory.count; ++i) {
+        const struct os_pci_function *f = &functions[i];
+        const struct upstream *up = &buses[f->bus];
+        if (f->bus && !up->parent) return false;
+        const uint32_t header = os_pci_read32(f, 0x0c) >> 16 & 0x7f;
+        const bool bridge = f->class_code == 6 && f->subclass == 4;
+        if (!header && !bridge) continue;
+        if (!bridge || header != 1 ||
+            os_pci_read32(f, 0) != ((uint32_t)f->device_id << 16 | f->vendor_id) ||
+            os_pci_read32(f, 8) >> 8 != (0x060400u | f->prog_if)) return false;
+        const uint32_t route = os_pci_read32(f, 0x18);
+        const uint8_t first = route >> 8, last = route >> 16;
+        if (!first && !last) continue; // unconfigured
+        if ((uint8_t)route != f->bus || first <= f->bus || last < first ||
+            (f->bus && last > up->last) || buses[first].parent) return false;
+        for (unsigned b = 1; b <= last; ++b) {
+            const struct upstream *peer = &buses[b];
+            if (peer->parent && first <= peer->last &&
+                functions[peer->parent - 1].bus == f->bus) return false;
+        }
+        buses[first] = (struct upstream){(uint16_t)(i + 1), last, (uint8_t)(up->depth + 1)};
+    }
+    return true;
+}
+
+struct os_pci_path_v1 os_pci_parent_v1(const struct os_pci_function *f) {
+    if (!topology || !f || (uintptr_t)f % _Alignof(struct os_pci_function))
+        return (struct os_pci_path_v1){0};
+    for (size_t i = 0; i < inventory.count; ++i) {
+        const struct os_pci_function *p = &functions[i];
+        if (f->bus != p->bus || f->device != p->device || f->function != p->function ||
+            f->vendor_id != p->vendor_id || f->device_id != p->device_id ||
+            f->class_code != p->class_code || f->subclass != p->subclass || f->prog_if != p->prog_if)
+            continue;
+        if (!p->bus) return (struct os_pci_path_v1){.kind = OS_PCI_ROOT_V1};
+        const struct upstream *up = &buses[p->bus];
+        return (struct os_pci_path_v1){functions[up->parent - 1], OS_PCI_BRIDGE_V1, up->depth};
+    }
+    return (struct os_pci_path_v1){0};
+}
+
 static void remember(const struct os_pci_function *f, void *context) {
     size_t *next = context;
     if (*next < OS_PCI_SNAPSHOT_LIMIT_V1)
@@ -61,6 +113,7 @@ const struct os_pci_inventory_v1 *os_pci_inventory_init_v1(void) {
         size_t saved = 0;
         inventory.count = scan(remember, &saved);
         inventory.cached = saved == inventory.count;
+        topology = inventory.cached && capture_topology();
         initialized = true; // A complete, empty inventory is valid too.
     }
     return &inventory;

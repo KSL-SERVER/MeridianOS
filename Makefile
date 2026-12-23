@@ -112,6 +112,7 @@ OBJECTS += $(BUILD)/obj/src/kernel/irq.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/kvmem.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
+OBJECTS += $(BUILD)/obj/src/kernel/pci_io.rs.obj
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif

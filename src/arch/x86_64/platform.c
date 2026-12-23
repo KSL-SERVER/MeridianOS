@@ -11,6 +11,11 @@ void os_x86_power_init_v1(const struct os_acpi_power_v1 *power) {
     acpi = *power;
 }
 
+bool os_x86_power_io_conflict_v1(uint32_t first, uint32_t limit) {
+    return (acpi.pm1a && first < (uint32_t)acpi.pm1a + 2 && acpi.pm1a < limit) ||
+           (acpi.pm1b && first < (uint32_t)acpi.pm1b + 2 && acpi.pm1b < limit);
+}
+
 /* Shell process context only, with the PIT running and IRQs enabled. */
 static void wait_for_power(void) {
     const uint64_t start = os_ticks();

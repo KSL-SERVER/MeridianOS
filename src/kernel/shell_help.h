@@ -69,10 +69,13 @@ static const struct help_topic topics[] = {
     {"mem", H_RESOURCES, NO_ARGS,
      TR("Show page counts and the page table root address.",
         "显示内存页数和页表根地址。", "顯示記憶體頁數與頁表根位址。")},
-    {"pci", H_RESOURCES, TR("[caps|ext]", "[caps|ext]", "[caps|ext]"),
-     TR("caps: read capability IDs, offsets and MSI/MSI-X limits. ext: PCIe extended IDs, offsets and versions.",
-        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。",
-        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。"),
+    {"pci", H_RESOURCES, TR("[caps|ext|tree]", "[caps|ext|tree]", "[caps|ext|tree]"),
+     TR("caps: capability IDs, offsets and MSI/MSI-X limits. ext: PCIe extended IDs, offsets and versions.\n"
+        "tree: boot parents and bound I/O windows.",
+        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。\n"
+        "tree: 显示开机时的上级设备和保留的 I/O 地址。",
+        "caps: 列出 Cap ID@位置 和 MSI/MSI-X 上限。ext: PCIe ID@位置 和版本。\n"
+        "tree: 顯示開機時的上級裝置和保留的 I/O 位址。"),
      TR("List PCI functions with device, vendor and class IDs.",
         "列出 PCI 设备的功能、厂商和类别编号。", "列出 PCI 裝置的功能、廠商與類別編號。")},
 #if OS_EDU_MSI && !defined(OS_SHELL_HOST_TEST)

@@ -5,6 +5,7 @@
 #include <os/interrupts.h>
 #include <os/log.h>
 #include <os/memory.h>
+#include <os/pci_io.h>
 
 /* AHCI 1.3.1 §§3, 4, 10: direct SATA devices only, polling, non-NCQ
  * slot zero. The BSP owns the port after firmware handoff. No interrupts,
@@ -57,6 +58,7 @@ _Static_assert(offsetof(struct control, received) == 1024 &&
                offsetof(struct control, table) == 1280, "AHCI DMA offsets");
 
 struct hba {
+    struct os_pci_io_lease_v1 window;
     struct os_pci_function pci;
     struct os_dma_device_v1 dma;
     volatile uint32_t *regs;
@@ -111,8 +113,10 @@ static bool stop(volatile uint32_t *p) {
 static bool same_pci(const struct hba *c) {
     const struct os_pci_function *f = &c->pci;
     const uint32_t id = f->vendor_id | (uint32_t)f->device_id << 16;
-    return os_pci_read32(f, 0) == id && os_pci_read32(f, 8) >> 8 == 0x010601 &&
-           !(os_pci_read32(f, 0x0c) & 0x007f0000u) && os_pci_read32(f, 0x24) == c->abar;
+    return c->window.token && c->window.owner == c &&
+           os_pci_read32(f, 0) == id && os_pci_read32(f, 8) >> 8 == 0x010601 &&
+           !(os_pci_read32(f, 0x0c) & 0x007f0000u) &&
+           (os_pci_read32(f, 0x20) & 7) != 4 && os_pci_read32(f, 0x24) == c->abar;
 }
 
 static bool same_controller(const struct hba *c, bool master) {
@@ -519,8 +523,8 @@ static void controller(const struct os_pci_function *f, void *unused) {
     if (found > OS_INSTALL_DISK_LIMIT || !f->vendor_id || f->vendor_id == UINT16_MAX ||
         f->vendor_id == 0x1af4 || f->device_id == UINT16_MAX) return;
     unsigned index = 0;
-    while (index < OS_INSTALL_DISK_LIMIT && (controllers[index].dma.token ||
-           controllers[index].quarantined)) ++index;
+    /* Even an empty controller retains its MMIO mapping until reboot. */
+    while (index < OS_INSTALL_DISK_LIMIT && controllers[index].window.token) ++index;
     if (index == OS_INSTALL_DISK_LIMIT) {
         /* Never turn an incomplete inventory into a writable target list. */
         found = OS_INSTALL_DISK_LIMIT + 1;
@@ -530,8 +534,11 @@ static void controller(const struct os_pci_function *f, void *unused) {
     *c = (struct hba){.pci = *f, .abar = os_pci_read32(f, 0x24)};
     /* AHCI BAR5: 32-bit, non-prefetchable, >=1 KiB aligned. Firmware
      * assigns the aperture; never relocate or probe by writing the BAR. */
-    const uint32_t page = c->abar & ~(OS_PAGE_SIZE - 1u);
-    if (!page || (c->abar & 0x3ff) || !same_pci(c) || !os_x86_map_mmio_page_v1(page)) return;
+    c->window = os_pci_io_acquire_v1(f, c, 5, c->abar);
+    if (!same_pci(c)) {
+        os_log("AHCI: MMIO window rejected\n");
+        return;
+    }
     const uint16_t command = os_pci_read32(f, 4);
     if (!(command & PCI_MEMORY)) {
         os_pci_set_command(f, (command & ~PCI_MASTER) | PCI_MEMORY);
@@ -546,9 +553,10 @@ static void controller(const struct os_pci_function *f, void *unused) {
         c->cap == UINT32_MAX || (unsigned)__builtin_popcount(c->mask) > (c->cap & 31) + 1)
         return;
     const unsigned last = 31u - __builtin_clz(c->mask);
-    const uint64_t end = (uint64_t)c->abar + 0x100 + 0x80 * (last + 1);
-    if (end > (UINT64_C(1) << 32) ||
-        (end - page > OS_PAGE_SIZE && !os_x86_map_mmio_page_v1(page + OS_PAGE_SIZE))) return;
+    if (!os_pci_io_extend_v1(c->window, 0x100 + 0x80 * (last + 1))) {
+        os_log("AHCI: port window rejected\n");
+        return;
+    }
     c->handoff = c->version >= 0x10200 && (h[CAP2] & 1);
     if (c->handoff) {
         h[BOHC] = OS_OWNED;

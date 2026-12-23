@@ -59,6 +59,9 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   `ID@偏移` 均为十六进制，例如 `05@80` 代表在配置空间的 `0x80` 看到 MSI。
   `MSI-max` 和 `MSI-X-max` 是设备声明的十进制消息数或表项数，不是已分配的向量。
   `-` 表示没有能力链，`malformed`、`unsupported` 和 `unavailable` 分别表示链异常、布局不支持和无法可靠读取。
+- `pci tree` 按总线、设备、功能号列出直接父桥与桥层数。总线 0 显示 `parent=root depth=0`；快照超过 256 个功能或桥路由不符合受控布局时显示 `parent=unknown`，不影响原 `pci` 枚举。
+  `BAR0 PIO=[0xd000,0xd020)` 表示独占 32 个端口，不含上界；`BAR5 MMIO=[…)` 按映射页显示。范围表示内核仍保留该窗口，不代表设备可用或硬件的完整 BAR 大小。
+  `PIO window rejected`、`AHCI: MMIO window rejected` 或 `AHCI: port window rejected` 表示地址、身份、占用或映射检查未通过，不要绕过检查访问该设备。
 - QEMU Q35 主桥通过[地址与内存图复核](design.md#内存中断与设备)时，启动日志显示 `PCIe: segment=0 ECAM=... admitted=N`。
   `pci ext` 显示十六进制扩展编号和偏移及十进制版本（如 `0001@100v2`）。每个功能最多显示前 16 个头，超过时另报总数。
   `-` 表示已登记且没有扩展能力，`unsupported` 表示未登记，不能据此断言设备没有能力。

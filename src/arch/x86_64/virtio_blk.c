@@ -6,7 +6,7 @@
 #include <os/locale.h>
 #include <os/shell_modules.h>
 #include <os/log.h>
-#include <os/pci.h>
+#include <os/pci_io.h>
 #include <os/virtio_blk.h>
 #if OS_AHCI
 #include <os/ahci.h>
@@ -71,6 +71,7 @@ _Static_assert(sizeof(struct os_dma_device_v1) == 16 &&
 
 enum disk_kind { UNRECOGNIZED, DEMO, TARGET, INSTALLED, BLANK, PROTECTED };
 struct drive {
+    struct os_pci_io_lease_v1 ports;
     struct os_dma_device_v1 dma;
     struct os_dma_buffer_v1 control, payload;
     struct os_dma_mapping_v1 ring;
@@ -169,6 +170,23 @@ static bool data_writable_lba(uint32_t lba) {
 #define data_writable_lba(lba) false
 #endif
 
+/* A failed queue keeps its I/O reservation. Never reset or notify a
+ * replacement function through the old port number. */
+static bool same_transport(void) {
+    const struct os_pci_function *f = &unit->pci;
+    return unit->ports.token && unit->ports.owner == unit &&
+           (!unit->io || unit->io == (unit->bar & ~31u)) &&
+           os_pci_read32(f, 0) == ((uint32_t)f->device_id << 16 | f->vendor_id) &&
+           !(os_pci_read32(f, 0x0c) & 0x007f0000u) &&
+           os_pci_read32(f, 0x10) == unit->bar && os_pci_read32(f, 0x2c) == unit->subsystem &&
+           os_pci_read32(f, 8) == unit->revision;
+}
+
+static bool queue_ports(void) {
+    return unit->io && same_transport() &&
+           (os_pci_read32(&unit->pci, 4) & (PCI_IO | PCI_MASTER)) == (PCI_IO | PCI_MASTER);
+}
+
 static bool fail(const char *why) {
     unit->failure = why;
     unit->state = OS_INSTALL_DISK_ERROR;
@@ -182,8 +200,10 @@ static bool fail(const char *why) {
     if (unit->io) {
         // After queue publication, even a reset may be unconfirmed. Never
         // unmap or recycle any of this failed device's buffers this boot.
-        os_out8(unit->io + STATUS, 0);
-        os_pci_set_command(&unit->pci, unit->previous_command & ~PCI_MASTER);
+        if (same_transport()) {
+            if (os_pci_read32(&unit->pci, 4) & PCI_IO) os_out8(unit->io + STATUS, 0);
+            os_pci_set_command(&unit->pci, unit->previous_command & ~PCI_MASTER);
+        }
         unit->io = 0;
     }
     os_log("VIRTIO-BLK: FAIL "); os_log(why); os_log("\n");
@@ -227,6 +247,7 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
         return ok || fail("request failed");
     }
 #endif
+    if (!queue_ports()) return fail("PIO ownership changed");
     if (os_in8(unit->io + STATUS) != READY) return fail("Virtio device not ready");
     /* One request in flight. A release publishes the entire chain before
      * the index, acquire pairs completion with the device's writes. The
@@ -313,6 +334,7 @@ static bool marked_target(void) {
 
 static bool check_fixture(void) {
     static const uint8_t marker[BYTES] = "MERIDIAN_VIRTIO_BLK_TEST_V1";
+    if (!queue_ports()) return fail("PIO ownership changed");
     if (os_in32(unit->io + CAPACITY) != SECTORS || os_in32(unit->io + CAPACITY + 4) != 0)
         return fail("expected a 2 MiB test disk");
     if (!transfer(MARKER_LBA, false))
@@ -355,16 +377,13 @@ static bool setup_virtio(unsigned index) {
     unit->bar = os_pci_read32(&unit->pci, 0x10);
     unit->subsystem = os_pci_read32(&unit->pci, 0x2c);
     unit->revision = os_pci_read32(&unit->pci, 8);
-    if ((unit->bar & 31) != 1 || unit->bar < 0x1000 || unit->bar > 0xffe1 ||
-        (unit->revision & 0xff) != 0 || unit->subsystem >> 16 != 2)
-        return false;
-    /* Never claim overlapping I/O windows, even if a firmware BAR is wrong. */
-    for (unsigned i = 0; i < index; ++i) {
-        if (drives[i].io && ((unit->bar & ~31u) == (drives[i].bar & ~31u))) return false;
-    }
+    unit->ports = os_pci_io_acquire_v1(&unit->pci, unit, 0, unit->bar);
+    if (!same_transport()) return fail("PIO window rejected");
     unit->previous_command = (uint16_t)os_pci_read32(&unit->pci, 4);
     const uint16_t command = unit->previous_command | PCI_IO | PCI_DISABLE_INTX;
     os_pci_set_command(&unit->pci, command & ~PCI_MASTER);
+    if (!same_transport() || (os_pci_read32(&unit->pci, 4) & (PCI_IO | PCI_MASTER)) != PCI_IO)
+        return fail("PIO activation rejected");
     unit->io = (uint16_t)(unit->bar & ~3u);
     os_out8(unit->io + STATUS, 0); // Drop any firmware queue before enabling DMA.
     const uint64_t start = os_ticks();
@@ -408,13 +427,15 @@ static bool setup_virtio(unsigned index) {
     unit->avail = (void *)(unit->shared->queue + available_at);
     unit->completed = (void *)(unit->shared->queue + used_at);
     unit->avail->flags = NO_INTERRUPT;
+    if (!same_transport() || (os_pci_read32(&unit->pci, 4) & (PCI_IO | PCI_MASTER)) != PCI_IO)
+        return fail("PIO ownership changed");
     os_out32(unit->io + QUEUE_PFN, (uint32_t)(base >> 12));
     if (os_in32(unit->io + QUEUE_PFN) != (base >> 12))
         return fail("queue address rejected");
     os_pci_set_command(&unit->pci, command | PCI_MASTER);
+    if (!queue_ports()) return fail("DMA activation rejected");
     os_out8(unit->io + STATUS, READY);
-    if ((os_pci_read32(&unit->pci, 4) & (PCI_IO | PCI_MASTER)) != (PCI_IO | PCI_MASTER) ||
-        os_in8(unit->io + STATUS) != READY)
+    if (!queue_ports() || os_in8(unit->io + STATUS) != READY)
         return fail("DMA activation rejected");
     os_log("DMA v1: vd"); os_log_uint(index);
     os_log(" coherent direct queue; no IOMMU isolation\n");
@@ -617,11 +638,7 @@ static bool recheck_device(bool *changed) {
         return os_ahci_recheck_v1(unit->sata_index, changed) ||
                fail(*changed ? "disk identity changed" : "disk identity read failed");
 #endif
-    const uint32_t id = unit->pci.vendor_id | (uint32_t)unit->pci.device_id << 16;
-    const bool same = os_pci_read32(&unit->pci, 0) == id &&
-           os_pci_read32(&unit->pci, 0x10) == unit->bar &&
-           os_pci_read32(&unit->pci, 0x2c) == unit->subsystem &&
-           os_pci_read32(&unit->pci, 8) == unit->revision &&
+    const bool same = queue_ports() &&
            os_in8(unit->io + STATUS) == READY &&
            os_in32(unit->io + QUEUE_PFN) == (unit->ring.bus >> 12) &&
            os_in32(unit->io + HOST_FEATURES) == unit->features &&

@@ -5,7 +5,7 @@
 #include <os/interrupts.h>
 #include <os/locale.h>
 #include <os/memory.h>
-#include <os/pci.h>
+#include <os/pci_io.h>
 #include <os/platform.h>
 #include <os/scheduler.h>
 #include <os/shell_files.h>
@@ -20,9 +20,13 @@ static bool equal(const char *a, const char *b) {
 
 static void msg(struct os_shell *s, const char *key) { os_shell_message_v1(s, key); }
 
-static void print_pci_id(const struct os_pci_function *f, struct os_shell *s) {
+static void print_bdf(const struct os_pci_function *f, struct os_shell *s) {
     number(s, f->bus, 16, 2); put(s, ":"); number(s, f->device, 16, 2);
-    put(s, "."); number(s, f->function, 16, 1); put(s, " ");
+    put(s, "."); number(s, f->function, 16, 1);
+}
+
+static void print_pci_id(const struct os_pci_function *f, struct os_shell *s) {
+    print_bdf(f, s); put(s, " ");
     number(s, f->vendor_id, 16, 4); put(s, ":"); number(s, f->device_id, 16, 4);
 }
 
@@ -57,6 +61,23 @@ static void signal_edu(struct os_shell *s) {
 #endif
 
 // The pinned Shell fixture supplies os_pci_walk, not a configuration bus.
+static void print_pci_tree(const struct os_pci_function *f, void *context) {
+    struct os_shell *s = context;
+    const struct os_pci_path_v1 path = os_pci_parent_v1(f);
+    const struct os_pci_window_v1 w = os_pci_io_query_v1(f);
+    print_pci_id(f, s);
+    put(s, " parent=");
+    if (path.kind == OS_PCI_BRIDGE_V1) print_bdf(&path.parent, s);
+    else put(s, path.kind == OS_PCI_ROOT_V1 ? "root" : "unknown");
+    if (path.kind != OS_PCI_UNKNOWN_V1) { put(s, " depth="); decimal(s, path.depth); }
+    if (w.space) {
+        put(s, " BAR"); decimal(s, w.bar);
+        put(s, w.space == OS_PCI_PIO_V1 ? " PIO=[0x" : " MMIO=[0x");
+        number(s, w.first, 16, 1); put(s, ",0x"); number(s, w.limit, 16, 1); put(s, ")");
+    }
+    put(s, "\n");
+}
+
 static void print_pci_caps(const struct os_pci_function *f, void *context) {
     struct os_shell *s = context;
     struct os_pci_caps_v1 caps;
@@ -221,6 +242,9 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     } else if (equal(line, "edu irq")) {
         signal_edu(s);
 #endif
+    } else if (equal(line, "pci tree")) {
+        const size_t count = os_pci_walk(print_pci_tree, s);
+        put(s, "PCI functions="); decimal(s, count); put(s, "\n");
     } else if (equal(line, "pci caps") || equal(line, "pci ext")) {
         const size_t count = os_pci_walk(line[4] == 'e' ? print_pcie_caps : print_pci_caps, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");

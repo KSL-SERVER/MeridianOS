@@ -1,0 +1,74 @@
+#include <os/arch.h>
+#include <os/memory.h>
+#include <os/pci_io.h>
+#include <os/x86_power.h>
+#include "apic.h"
+#include "pci_config.h"
+
+_Static_assert(sizeof(struct os_pci_function) == 10 &&
+               offsetof(struct os_pci_function, vendor_id) == 6 &&
+               sizeof(struct os_pci_io_lease_v1) == 16 &&
+               sizeof(struct os_pci_window_v1) == 16, "PCI I/O v1 ABI");
+
+#define NONE ((struct os_pci_window_v1){0})
+
+#if OS_AHCI || OS_EDU_MSI
+/* Validate the complete, page-rounded interval before narrowing it.
+ * The mapper independently refuses existing RAM, device and guard pages. */
+static struct os_pci_window_v1 mmio(uint32_t bar, uint32_t raw, uint32_t bytes) {
+    uint32_t first = raw & ~(OS_PAGE_SIZE - 1u);
+    uint64_t limit = ((uint64_t)raw + bytes + OS_PAGE_SIZE - 1) & ~(uint64_t)(OS_PAGE_SIZE - 1);
+    if (first < 0x100000 || limit > PC_IOAPIC_BASE ||
+        !os_x86_pci_bar_allowed_v1(first, (uint32_t)limit)) return NONE;
+    return (struct os_pci_window_v1){first, (uint32_t)limit, OS_PCI_MMIO_V1, bar};
+}
+#endif
+
+struct os_pci_window_v1 os_arch_pci_window_v1(const struct os_pci_function *f,
+                                              uint32_t bar, uint32_t raw, uint32_t extent) {
+    if (!f || (uintptr_t)f % _Alignof(struct os_pci_function) ||
+        f->device >= 32 || f->function >= 8 || !f->vendor_id || f->vendor_id == UINT16_MAX ||
+        f->device_id == UINT16_MAX || (bar != 0 && bar != 5) ||
+        os_pci_read32(f, 0) != ((uint32_t)f->device_id << 16 | f->vendor_id) ||
+        (os_pci_read32(f, 0x0c) & 0x007f0000u) ||
+        os_pci_read32(f, 0x10 + 4 * bar) != raw) return NONE;
+    const uint32_t cls = os_pci_read32(f, 8);
+    if (cls >> 8 != ((uint32_t)f->class_code << 16 | (uint32_t)f->subclass << 8 | f->prog_if))
+        return NONE;
+
+    if (f->vendor_id == 0x1af4) {
+        /* Legacy virtio-blk: registers through CAPACITY+7. Reserve only
+         * the low 32 ports, not a guessed size of the entire BAR. */
+        if (f->device_id != 0x1001 || cls != 0x01000000 || bar || extent ||
+            os_pci_read32(f, 0x2c) >> 16 != 2 ||
+            (raw & 31) != 1 || raw < 0x1000 || raw > 0xffe1) return NONE;
+        const uint32_t first = raw & ~31u;
+#if OS_SHELL_TOOLS
+        if (os_x86_power_io_conflict_v1(first, first + 32)) return NONE;
+#endif
+        return (struct os_pci_window_v1){first, first + 32, OS_PCI_PIO_V1, 0};
+    }
+#if OS_AHCI
+    /* Type 0, non-prefetchable 32-bit ABAR; only the host header and
+     * up to 32 direct port register blocks. No speculative second page. */
+    if (bar == 5 && cls >> 8 == 0x010601 && !(raw & 0x3ff)) {
+        /* Reject a possible high half of a 64-bit BAR4. */
+        if ((os_pci_read32(f, 0x20) & 7) == 4) return NONE;
+        if (extent && (extent < 0x180 || extent > 0x1100 || extent % 0x80)) return NONE;
+        return mmio(bar, raw, extent ? extent : 0x100);
+    }
+#endif
+#if OS_EDU_MSI
+    /* Only the first register page of the opt-in Q35 test device. */
+    if (!bar && !extent && !f->bus && f->device == 5 && !f->function &&
+        f->vendor_id == 0x1234 && f->device_id == 0x11e8 && cls == 0x00ff0010 &&
+        os_pci_read32(f, 0x2c) == 0x11001af4 && raw >= 0x80000000 &&
+        raw <= PC_IOAPIC_BASE - (1u << 20) && !(raw & 0xfffff) &&
+        os_x86_q35_msi_allowed_v1(raw, 1u << 20)) return mmio(bar, raw, OS_PAGE_SIZE);
+#endif
+    return NONE;
+}
+
+bool os_arch_pci_map_v1(uint32_t first, uint32_t limit) {
+    return first < limit && limit - first == OS_PAGE_SIZE && os_x86_map_mmio_page_v1(first);
+}

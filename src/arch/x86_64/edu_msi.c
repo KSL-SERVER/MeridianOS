@@ -2,7 +2,7 @@
 #include <os/edu_msi.h>
 #include <os/interrupts.h>
 #include <os/irq.h>
-#include <os/pci.h>
+#include <os/pci_io.h>
 #include <os/scheduler.h>
 #include "apic.h"
 #include "edu_registers.h"
@@ -27,6 +27,7 @@ static struct {
     uint32_t page, state;
     uint16_t command;
     os_irq_token_v1 lease;
+    struct os_pci_io_lease_v1 window;
     bool initialized, ready;
 } device;
 
@@ -71,8 +72,9 @@ bool os_edu_init_v1(void) {
         device.page < 0x80000000 || device.page > PC_IOAPIC_BASE - SIZE ||
         device.page % SIZE || !pristine() ||
         os_pci_capabilities_v1(&target.value, &caps) != OS_PCI_CAPS_OK ||
-        caps.count != 1 || caps.msi_offset != 0x40 || caps.msi_control != MSI_64 ||
-        !os_x86_map_mmio_page_v1(device.page) || !quiet()) return false;
+        caps.count != 1 || caps.msi_offset != 0x40 || caps.msi_control != MSI_64) return false;
+    device.window = os_pci_io_acquire_v1(&target.value, &device, 0, device.page);
+    if (!device.window.token || !pristine() || !quiet()) return false;
     device.ready = true;
     return true;
 }

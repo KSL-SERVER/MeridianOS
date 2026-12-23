@@ -12,6 +12,7 @@ struct os_acpi_power_v1 {
 bool os_x86_acpi_power_v1(struct os_acpi_power_v1 *power, os_acpi_view_v1 view,
                           const void *map, uint64_t rsdp);
 void os_x86_power_init_v1(const struct os_acpi_power_v1 *power);
+bool os_x86_power_io_conflict_v1(uint32_t first, uint32_t limit);
 
 /* RuntimeServices remain in physical addressing mode. Activate ResetSystem
  * only if all runtime regions are mapped into the new kernel page tables. */

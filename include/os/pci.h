@@ -20,6 +20,17 @@ struct os_pci_inventory_v1 {
 };
 const struct os_pci_inventory_v1 *os_pci_inventory_init_v1(void);
 
+/* Boot topology only: one segment-zero root at bus 0, type-1 bridges
+ * with strictly increasing, nested bus numbers. An incomplete snapshot
+ * or inconsistent routing yields UNKNOWN, never an inferred parent.
+ * This is not authority to access an address behind a bridge. */
+enum { OS_PCI_UNKNOWN_V1 = 0, OS_PCI_ROOT_V1 = 1, OS_PCI_BRIDGE_V1 = 2 };
+struct os_pci_path_v1 {
+    struct os_pci_function parent; // valid only for BRIDGE
+    uint8_t kind, depth;
+};
+struct os_pci_path_v1 os_pci_parent_v1(const struct os_pci_function *f);
+
 /* Read-only enumeration in BDF order. Function pointers passed to visitors
  * are borrowed for the duration of that call only. */
 size_t os_pci_walk(os_pci_visit visit, void *context);
