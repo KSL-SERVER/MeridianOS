@@ -6,7 +6,8 @@
 enum { OS_ANON_SLOTS_V1 = 8, OS_ANON_PAGES_V1 = 4, OS_ANON_TRANSFER_V1 = 64 };
 enum {
     OS_ANON_OK, OS_ANON_CONTEXT, OS_ANON_INVALID, OS_ANON_STALE, OS_ANON_OWNER,
-    OS_ANON_LIMIT, OS_ANON_RANGE, OS_ANON_NO_MEMORY, OS_ANON_UNAVAILABLE, OS_ANON_BUSY
+    OS_ANON_LIMIT, OS_ANON_RANGE, OS_ANON_NO_MEMORY, OS_ANON_UNAVAILABLE, OS_ANON_BUSY,
+    OS_ANON_QUOTA
 };
 
 struct os_anon_handle_v1 { uint64_t generation; uint32_t status, bytes; };
@@ -40,6 +41,20 @@ struct os_anon_read_v1 os_anon_read_v1(uint64_t owner, uint64_t generation, uint
 uint32_t os_anon_write_v1(uint64_t owner, uint64_t generation, uint32_t offset, uint32_t count,
                           struct os_anon_data_v1 data);
 uint32_t os_anon_close_v1(uint64_t owner, uint64_t generation);
+
+/* Optional ANON_QUOTAS=1 (default off; requires ANON_OBJECTS=1).
+ * A trusted owner can inspect its own rounded physical usage. The fixed
+ * eight-page per-owner ceiling is not a reservation: the eight global
+ * object slots and the normal contiguous-page allocator still apply.
+ * Open over the owner budget fails with OS_ANON_QUOTA before allocating;
+ * global slot exhaustion still returns LIMIT when within the owner
+ * budget, and a backing allocation failure still returns NO_MEMORY.
+ * No separate registration, charge for read views or retained usage
+ * after a successful close. On query error all numeric usage is zero.
+ * Object and view calls retain their existing identities and contracts. */
+enum { OS_ANON_OWNER_PAGES_V1 = 8 };
+struct os_anon_usage_v1 { uint32_t status, pages, limit, objects; };
+struct os_anon_usage_v1 os_anon_usage_v1(uint64_t owner);
 
 /* Optional kernel thread-only read view (ANON_VIEWS=1). The logical object
  * owner explicitly chooses one distinct, live cooperative scheduler

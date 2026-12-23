@@ -313,6 +313,15 @@ else ifneq ($(ANON_VIEWS),0)
 $(error ANON_VIEWS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_ANON_VIEWS=$(ANON_VIEWS)
+ANON_QUOTAS ?= 0
+ifeq ($(ANON_QUOTAS),1)
+ifneq ($(ANON_OBJECTS),1)
+$(error ANON_QUOTAS=1 requires ANON_OBJECTS=1)
+endif
+SHELL_FLAGS += -DOS_ANON_QUOTAS=1
+else ifneq ($(ANON_QUOTAS),0)
+$(error ANON_QUOTAS must be 0 or 1)
+endif
 EVENT_SETS ?= 1
 ifeq ($(EVENT_SETS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/event_set.rs.obj
@@ -594,6 +603,9 @@ endif
 $(BUILD)/obj/src/kernel/ipc.rs.obj: $(SHELL_CONFIG)
 ifeq ($(ANON_VIEWS),1)
 $(BUILD)/obj/src/kernel/anon_object.rs.obj: RUST_MODULE_FLAGS += --cfg os_anon_views
+endif
+ifeq ($(ANON_QUOTAS),1)
+$(BUILD)/obj/src/kernel/anon_object.rs.obj: RUST_MODULE_FLAGS += --cfg os_anon_quotas
 endif
 $(BUILD)/obj/src/kernel/anon_object.rs.obj: $(SHELL_CONFIG)
 
