@@ -40,4 +40,21 @@ struct os_ipc_read_v1 os_ipc_receive_v1(uint64_t principal, uint64_t endpoint, u
 /* The owner alone can query; granted is the SEND|RECV mask. */
 struct os_ipc_info_v1 os_ipc_query_v1(uint64_t owner, uint64_t endpoint);
 
+/* Optional with IPC_EVENTS=1 (requires IPC_ENDPOINTS=EVENT_SETS=1).
+ * The current receive grant is required, even for the endpoint owner.
+ * Supply your own kernel-assigned event_owner, which may be distinct
+ * from your IPC principal; the event set must belong to that identity.
+ * A grant has at most one live watch (repeat returns BUSY). No event
+ * carries data, credentials, endpoint identity or a receive reservation.
+ *
+ * READABLE is a nonempty FIFO, immediately on bind if already nonempty.
+ * Poll/wait do not consume it; receive separately, and the last message
+ * withdraws the level. Sender revoke/retirement preserves queued data.
+ * Receive revoke/retirement or endpoint close/owner retirement wipes
+ * old data and retires the associated source as SOURCE_CLOSED, not EOF.
+ * Remove it or close the set to reclaim the event slot; a replacement
+ * grant cannot publish into the old source. No implicit pin or watch. */
+struct os_ipc_token_v1 os_ipc_watch_readable_v1(uint64_t principal, uint64_t endpoint,
+    uint64_t receive_grant, uint64_t event_owner, uint64_t set);
+
 #endif

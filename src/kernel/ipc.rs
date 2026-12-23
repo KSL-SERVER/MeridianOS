@@ -32,6 +32,21 @@ const ZERO: Message = Message { bytes: 0, reserved: 0, data: [0; BYTES] };
 struct Grant { principal: u64, token: u64 }
 const NO_GRANT: Grant = Grant { principal: 0, token: 0 };
 
+#[cfg(os_ipc_events)]
+const EVENT_READABLE: u32 = 1;
+#[cfg(os_ipc_events)]
+const EVENT_CLOSED: u32 = 8;
+#[cfg(os_ipc_events)]
+#[derive(Clone, Copy)]
+struct Watch { owner: u64, set: u64, source: u64 }
+#[cfg(os_ipc_events)]
+const NO_WATCH: Watch = Watch { owner: 0, set: 0, source: 0 };
+#[cfg(os_ipc_events)]
+extern "C" {
+    fn os_event_ipc_bind_v1(owner: u64, set: u64, flags: u32) -> Token;
+    fn os_event_ipc_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
+}
+
 struct Endpoint {
     token: u64,
     owner: u64,
@@ -40,11 +55,17 @@ struct Endpoint {
     head: usize,
     count: usize,
     queue: [Message; DEPTH],
+    #[cfg(os_ipc_events)]
+    watch: Watch,
 }
 impl Endpoint {
     const fn empty() -> Self {
-        Self { token: 0, owner: 0, sender: NO_GRANT, receiver: NO_GRANT,
-               head: 0, count: 0, queue: [ZERO; DEPTH] }
+        Self {
+            token: 0, owner: 0, sender: NO_GRANT, receiver: NO_GRANT,
+            head: 0, count: 0, queue: [ZERO; DEPTH],
+            #[cfg(os_ipc_events)]
+            watch: NO_WATCH,
+        }
     }
     fn clear(&mut self) {
         // Clear all inline bytes before relinquishing this receiver. The
@@ -53,20 +74,38 @@ impl Endpoint {
         self.head = 0;
         self.count = 0;
     }
-    fn close(&mut self) {
+    fn retire_receiver(&mut self) {
         self.clear();
-        self.sender = NO_GRANT;
         self.receiver = NO_GRANT;
+        #[cfg(os_ipc_events)]
+        self.publish(EVENT_CLOSED);
+    }
+    fn close(&mut self) {
+        self.retire_receiver();
+        self.sender = NO_GRANT;
         self.owner = 0;
         self.token = 0;
     }
     fn revoke(&mut self, direction: u32) -> Result<(), u32> {
         let grant = self.grant(direction)?;
         if grant.token == 0 { return Err(STALE); }
-        *grant = NO_GRANT;
-        if direction == 2 { self.clear(); }
+        if direction == 2 { self.retire_receiver(); }
+        else { *grant = NO_GRANT; }
         Ok(())
     }
+    #[cfg(os_ipc_events)]
+    fn readiness(&self) -> u32 { if self.count != 0 { EVENT_READABLE } else { 0 } }
+
+    #[cfg(os_ipc_events)]
+    fn publish(&mut self, flags: u32) {
+        let Watch { owner, set, source } = self.watch;
+        if source == 0 { return; }
+        // Never hold a set reference or invoke a consumer. The event
+        // side cannot access the IPC store while this guard is held.
+        let result = unsafe { os_event_ipc_level_v1(owner, set, source, flags) };
+        if result != OK || flags == EVENT_CLOSED { self.watch = NO_WATCH; }
+    }
+
     fn grant(&mut self, direction: u32) -> Result<&mut Grant, u32> {
         match direction { 1 => Ok(&mut self.sender), 2 => Ok(&mut self.receiver), _ => Err(INVALID) }
     }
@@ -81,6 +120,8 @@ impl Endpoint {
         unsafe { ptr::copy_nonoverlapping(msg.data.as_ptr(), slot.data.as_mut_ptr(), bytes); }
         slot.bytes = msg.bytes;
         self.count += 1;
+        #[cfg(os_ipc_events)]
+        if self.count == 1 { self.publish(EVENT_READABLE); }
         Ok(())
     }
     fn receive(&mut self) -> Result<Message, u32> {
@@ -90,6 +131,8 @@ impl Endpoint {
         unsafe { ptr::write_volatile(slot, ZERO); }
         self.head = (self.head + 1) % DEPTH;
         self.count -= 1;
+        #[cfg(os_ipc_events)]
+        if self.count == 0 { self.publish(0); }
         Ok(msg)
     }
 }
@@ -164,7 +207,7 @@ pub extern "C" fn os_ipc_retire_v1(principal: u64) -> u32 {
             if ep.owner == principal { ep.close(); }
             else {
                 if ep.sender.principal == principal { ep.sender = NO_GRANT; }
-                if ep.receiver.principal == principal { ep.receiver = NO_GRANT; ep.clear(); }
+                if ep.receiver.principal == principal { ep.retire_receiver(); }
             }
         }
         *slot = 0;
@@ -228,4 +271,29 @@ pub extern "C" fn os_ipc_query_v1(owner: u64, endpoint: u64) -> Info {
         Ok(info) => info,
         Err(status) => Info { status, pending: 0, capacity: 0, granted: 0 },
     }
+}
+
+#[cfg(os_ipc_events)]
+#[no_mangle]
+pub extern "C" fn os_ipc_watch_readable_v1(who: u64, endpoint: u64, recv_grant: u64,
+                                           event_owner: u64, set: u64) -> Token {
+    token(guarded(|store| {
+        let ep = store.authorized(who, endpoint, recv_grant, 2)?;
+        if event_owner == 0 || set == 0 { return Err(INVALID); }
+        // Reap independently detached watches even if the FIFO has not
+        // changed. Validate ownership and publish the current level before
+        // another owner can mutate this endpoint under the same guard.
+        ep.publish(ep.readiness());
+        if ep.watch.source != 0 { return Err(BUSY); }
+        let bound = unsafe { os_event_ipc_bind_v1(event_owner, set, ep.readiness()) };
+        match bound.status {
+            OK => {
+                ep.watch = Watch { owner: event_owner, set, source: bound.token };
+                Ok(bound.token)
+            }
+            // These private v1 result values agree across both interfaces.
+            INVALID | STALE | DENIED | LIMIT => Err(bound.status),
+            _ => Err(CONTEXT),
+        }
+    }))
 }

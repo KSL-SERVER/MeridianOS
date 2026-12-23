@@ -296,6 +296,15 @@ else ifneq ($(EVENT_SETS),0)
 $(error EVENT_SETS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_EVENT_SETS=$(EVENT_SETS)
+IPC_EVENTS ?= $(if $(filter 11,$(IPC_ENDPOINTS)$(EVENT_SETS)),1,0)
+ifeq ($(IPC_EVENTS),1)
+ifneq ($(IPC_ENDPOINTS)$(EVENT_SETS),11)
+$(error IPC_EVENTS=1 requires IPC_ENDPOINTS=1 and EVENT_SETS=1)
+endif
+else ifneq ($(IPC_EVENTS),0)
+$(error IPC_EVENTS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_IPC_EVENTS=$(IPC_EVENTS)
 # Configuration publication and its event bridge also build independently.
 CONFIG_EVENTS ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(EVENT_SETS)),1,0)
 ifeq ($(CONFIG_EVENTS),1)
@@ -525,6 +534,10 @@ ifeq ($(PIPE_FD_WRITABLE),1)
 $(BUILD)/obj/src/kernel/pipe.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pipe_fd_writable
 endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
+ifeq ($(IPC_EVENTS),1)
+$(BUILD)/obj/src/kernel/ipc.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_events
+endif
+$(BUILD)/obj/src/kernel/ipc.rs.obj: $(SHELL_CONFIG)
 ifeq ($(ANON_VIEWS),1)
 $(BUILD)/obj/src/kernel/anon_object.rs.obj: RUST_MODULE_FLAGS += --cfg os_anon_views
 endif
