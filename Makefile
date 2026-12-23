@@ -24,6 +24,12 @@ ifneq ($(MBR_CHAIN_DIAG)$(SHELL_TOOLS),11)
 $(error MBR_CHAIN_DIAG must be 0 or 1 and requires SHELL_TOOLS=1)
 endif
 endif
+GPT_COPY_DIAG ?= 0
+ifneq ($(GPT_COPY_DIAG),0)
+ifneq ($(GPT_COPY_DIAG)$(SHELL_TOOLS),11)
+$(error GPT_COPY_DIAG must be 0 or 1 and requires SHELL_TOOLS=1)
+endif
+endif
 FAT32_DIR_DIAG ?= 0
 ifneq ($(FAT32_DIR_DIAG),0)
 ifneq ($(FAT32_DIR_DIAG)$(SHELL_TOOLS)$(SHELL_FAT32),111)
@@ -85,7 +91,7 @@ ifeq ($(EDU_VTD_PLAN),1)
 SHELL_FLAGS += -DOS_EDU_VTD_PLAN=1
 endif
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
-LIVE_STORAGE_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG) -DOS_MBR_CHAIN_DIAG=$(MBR_CHAIN_DIAG)
+LIVE_STORAGE_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG) -DOS_MBR_CHAIN_DIAG=$(MBR_CHAIN_DIAG) -DOS_GPT_COPY_DIAG=$(GPT_COPY_DIAG)
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
 # Pass literal input to the recipe as data, never as Make or shell source.
 override VERSION := $(value VERSION)
@@ -854,6 +860,12 @@ $(LIVE)/storage.obj: src/arch/x86_64/virtio_blk.c Makefile $(SHELL_CONFIG)
 DEPS += $(LIVE)/storage.d
 
 LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/boot/install.c.obj,$(OBJECTS)) $(LIVE)/storage.obj
+ifeq ($(GPT_COPY_DIAG),1)
+$(LIVE)/partuuid.obj: src/kernel/partuuid.rs src/kernel/gpt_copy_diag.rs rust-toolchain.toml Makefile $(SHELL_CONFIG)
+	@mkdir -p $(@D)
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --cfg os_gpt_copy_diag --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/partuuid.rs.obj,$(LIVE)/partuuid.obj,$(LIVE_OBJECTS))
+endif
 ifeq ($(MBR_CHAIN_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/arch/x86_64/mbr_chain.c.obj
 endif

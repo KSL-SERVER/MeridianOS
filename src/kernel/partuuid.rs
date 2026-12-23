@@ -4,6 +4,9 @@
 // visible rows and primary-only probe cannot establish global uniqueness.
 use core::{cell::UnsafeCell, slice, sync::atomic::{AtomicBool, Ordering}};
 
+#[cfg(os_gpt_copy_diag)]
+mod gpt_copy_diag;
+
 const DISKS: usize = 4;
 const ENTRIES: usize = 128;
 const ROWS: usize = 16;
@@ -84,14 +87,16 @@ fn le32(b: &[u8], at: usize) -> Result<u32, Status> { Ok(u32::from_le_bytes(fiel
 fn le64(b: &[u8], at: usize) -> Result<u64, Status> { Ok(u64::from_le_bytes(field(b, at)?)) }
 fn empty(b: &[u8]) -> bool { b.iter().all(|&x| x == 0) }
 
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
+#[inline(always)]
+fn crc32_extend(mut crc: u32, bytes: &[u8]) -> u32 {
     for &b in bytes {
         crc ^= u32::from(b);
         for _ in 0..8 { crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb88320 } else { 0 }; }
     }
-    !crc
+    crc
 }
+
+fn crc32(bytes: &[u8]) -> u32 { !crc32_extend(u32::MAX, bytes) }
 
 struct Disk { index: u32, count: u32, read: Read }
 impl Disk {

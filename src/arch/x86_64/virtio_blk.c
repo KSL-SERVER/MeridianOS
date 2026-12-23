@@ -16,9 +16,14 @@
 #endif
 
 #include "block_geometry.h"
-#if OS_MBR_CHAIN_DIAG
+#if OS_MBR_CHAIN_DIAG || OS_GPT_COPY_DIAG
 #include <os/scheduler.h>
+#endif
+#if OS_MBR_CHAIN_DIAG
 #include "mbr_chain.h"
+#endif
+#if OS_GPT_COPY_DIAG
+#include "gpt_copy_diag.h"
 #endif
 
 _Static_assert(sizeof(struct os_install_disk_v1) == 32, "inventory v1 stride");
@@ -1384,6 +1389,69 @@ enum os_mbr_status_v1 os_disk_mbr_inspect_v1(const struct os_install_disk_v1 *se
                 *out = report;
             }
         }
+    }
+    unit = previous;
+    return result;
+}
+#endif
+
+#if OS_GPT_COPY_DIAG
+_Static_assert(BYTES == 512 && sizeof(struct os_gpt_copy_report_v1) == 16, "GPT copy ABI");
+
+struct gpt_copy_target {
+    struct drive *disk;
+    uint32_t epoch;
+    bool excluded, invalidated;
+};
+
+static const uint8_t *read_gpt_copy_sector(void *context, uint32_t lba) {
+    struct gpt_copy_target *t = context;
+    if (unit != t->disk || unit->epoch != t->epoch || unit->capacity < 68 ||
+        lba >= unit->capacity || (lba > 33 && lba < unit->capacity - 33)) {
+        t->invalidated = true;
+        return NULL;
+    }
+    const uint8_t *sector = read_sectors(lba, 1);
+    if (sector && !lba &&
+        (match(sector + 440, (const uint8_t *)"MRDN", 4) ||
+         match(sector + 440, (const uint8_t *)"MRDU", 4) ||
+         match(sector + 384, (const uint8_t *)"MERIDIAN_DATA_MBR_V1", 20))) {
+        t->excluded = true;
+        return NULL;
+    }
+    return sector;
+}
+
+enum os_gpt_copy_status_v1 os_disk_gpt_copy_check_v1(const struct os_install_disk_v1 *selected,
+                                                     struct os_gpt_copy_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_gpt_copy_report_v1)) return OS_GPT_COPY_INVALID_V1;
+    *out = (struct os_gpt_copy_report_v1){0};
+    if (!selected || (uintptr_t)selected % _Alignof(struct os_install_disk_v1) ||
+        !selected->ordinal) return OS_GPT_COPY_INVALID_V1;
+    if (!os_disk_live_v1() || !os_scheduler_service_context_v1() ||
+        selected->ordinal > found || found > OS_INSTALL_DISK_LIMIT)
+        return OS_GPT_COPY_UNAVAILABLE_V1;
+
+    struct drive *const previous = unit, *const dev = &drives[selected->ordinal - 1];
+    if (dev->kind != PROTECTED || dev == local_disk || dev == mounted ||
+        dev->data_ready || dev->capacity < 68 ||
+        (dev->type != OS_INSTALL_DISK_VIRTIO && dev->type != OS_INSTALL_DISK_AHCI))
+        return OS_GPT_COPY_UNAVAILABLE_V1;
+
+    enum os_gpt_copy_status_v1 result = OS_GPT_COPY_IDENTITY_V1;
+    if (disk_selected(selected)) {
+        struct gpt_copy_target target = {.disk = dev, .epoch = dev->epoch};
+        struct os_gpt_copy_report_v1 report;
+        result = os_gpt_copy_scan_v1(dev->capacity, read_gpt_copy_sector, &target, &report);
+        const bool endpoint = target.epoch == dev->epoch && disk_selected(selected);
+        if (target.excluded) result = OS_GPT_COPY_UNAVAILABLE_V1;
+        else if (target.invalidated) result = OS_GPT_COPY_IDENTITY_V1;
+        else if (result == OS_GPT_COPY_IO_V1) {
+            // The failed stage is an observation, not certification of any
+            // endpoint, header, or peer. The parser discarded all passes.
+            *out = report;
+        } else if (!endpoint) result = OS_GPT_COPY_IDENTITY_V1;
+        else if (result == OS_GPT_COPY_OK_V1) *out = report;
     }
     unit = previous;
     return result;
