@@ -162,7 +162,6 @@ ifeq ($(EARLY_RUN)$(EARLY_ELF),10)
 $(error EARLY_RUN=1 requires EARLY_ELF=1)
 endif
 SHELL_FLAGS += -DOS_EARLY_ELF=$(EARLY_ELF) -DOS_EARLY_RUN=$(EARLY_RUN)
-ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 PIXEL_CPP := src/ui/pixel_codec.cpp
 OBJECTS += $(BUILD)/obj/$(PIXEL_CPP).obj
 RUST_TTY := src/kernel/tty_input.rs
@@ -185,6 +184,7 @@ else ifneq ($(IPC_ENDPOINTS),0)
 $(error IPC_ENDPOINTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
+ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/pci_io.rs.obj

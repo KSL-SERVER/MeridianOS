@@ -49,6 +49,8 @@ extern "C" {
     fn os_user_space_destroy_v1(space: Space) -> bool;
     fn os_x86_early_run_space_v1(space: Space) -> Result;
     fn os_panic(msg: *const c_char) -> !;
+    fn os_early_proc_ipc_admit_v1(id: u64);
+    fn os_early_proc_ipc_exit_v1(id: u64, result: Result);
 }
 
 // BSP console only, without yielding or asynchronous entry. Foreign calls
@@ -76,6 +78,7 @@ pub unsafe extern "C" fn os_early_proc_prepare_v1(boot: *const c_void) -> Prepar
     if (*p).state != 0 { os_panic(c"early process record occupied".as_ptr()); }
     p.write(Record { state: PREPARED, space: c.space, root: layout.root, result: EMPTY.result });
     ISSUED = i + 1;
+    os_early_proc_ipc_admit_v1(id);
     Prepared { id, status: 0, reserved: 0 }
 }
 
@@ -89,6 +92,10 @@ pub unsafe extern "C" fn os_early_proc_run_v1(id: u64) -> bool {
     let result = os_x86_early_run_space_v1(saved.space);
     // Unavailable hardware or RSP0 stack is a terminal skipped result,
     // distinct from successful status zero. This ID cannot run again.
+    // The process never receives the IPC token. Submit and retire only
+    // after restoring kernel CR3 and the original console context, before
+    // the process becomes eligible for reclamation.
+    os_early_proc_ipc_exit_v1(id, result);
     p.write(Record { state: EXITED, result, ..saved });
     true
 }

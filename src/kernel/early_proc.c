@@ -1,12 +1,126 @@
 #include <os/early_proc.h>
 #include <os/early.h>
 #include <os/log.h>
+#if OS_IPC_ENDPOINTS
+#include <os/ipc.h>
+#endif
 #include <os/memory.h>
 
 _Static_assert(sizeof(struct os_early_prepared_v1) == 16 &&
                sizeof(struct os_early_result_v1) == 16 &&
                sizeof(struct os_early_proc_view_v1) == 40 &&
                offsetof(struct os_early_proc_view_v1, result) == 24, "early process ABI");
+
+#if OS_IPC_ENDPOINTS
+/* A single trusted kernel observer; nothing in this record is mapped into
+ * user space. Pending exit summaries are not the authoritative ledger. */
+static struct {
+    uint64_t owner, endpoint, receive, peer[2];
+    unsigned sent;
+} channel;
+
+struct notice { uint64_t id; struct os_early_result_v1 result; };
+_Static_assert(sizeof(struct notice) == 24 && sizeof(struct notice) <= OS_IPC_BYTES_V1,
+               "internal exit notice");
+
+static void retire(uint64_t principal) {
+    if (principal && os_ipc_retire_v1(principal) != OS_IPC_OK)
+        os_panic("early IPC identity could not retire");
+}
+
+static void watch_end(void) {
+    retire(channel.peer[0]);
+    retire(channel.peer[1]);
+    retire(channel.owner); /* close the endpoint, clear any remaining messages */
+    channel.peer[0] = channel.peer[1] = 0;
+    channel.owner = channel.endpoint = channel.receive = 0;
+    channel.sent = 0;
+}
+
+static void watch_begin(void) {
+    if (channel.owner || channel.peer[0] || channel.peer[1])
+        os_panic("early IPC watcher already active");
+    channel.owner = os_ipc_register_v1().token;
+    if (channel.owner) {
+        channel.endpoint = os_ipc_open_v1(channel.owner).token;
+        if (channel.endpoint) {
+            channel.receive = os_ipc_grant_v1(channel.owner, channel.endpoint, channel.owner,
+                                             OS_IPC_RECV_V1).token;
+            if (channel.receive) return;
+        }
+    }
+    watch_end();
+    os_log("EARLY-IPC: observer unavailable; ledger only\n");
+}
+
+/* Private hooks, called by the Rust lifecycle ledger on the BSP console,
+ * once per admitted ID and once after its hardware exit or launch refusal. */
+void os_early_proc_ipc_admit_v1(uint64_t id) {
+    if (id == 0 || id > 2 || channel.peer[id - 1])
+        os_panic("early IPC invalid admission");
+    if (!channel.receive) return;
+    channel.peer[id - 1] = os_ipc_register_v1().token;
+    if (!channel.peer[id - 1]) os_log("EARLY-IPC: identity unavailable; ledger only for this sample\n");
+}
+
+void os_early_proc_ipc_exit_v1(uint64_t id, struct os_early_result_v1 result) {
+    if (id == 0 || id > 2) os_panic("early IPC invalid exit");
+    const uint64_t peer = channel.peer[id - 1];
+    if (!peer) return;
+    const uint64_t grant = os_ipc_grant_v1(channel.owner, channel.endpoint, peer,
+                                         OS_IPC_SEND_V1).token;
+    uint32_t status = OS_IPC_STALE;
+    if (grant) {
+        const struct notice note = {id, result};
+        const uint8_t *src = (const uint8_t *)&note;
+        struct os_ipc_message_v1 msg = {.bytes = sizeof note};
+        for (size_t i = 0; i < sizeof note; ++i) msg.data[i] = src[i];
+        status = os_ipc_send_v1(peer, channel.endpoint, grant, msg);
+    }
+    /* Sender retirement must leave earlier committed data intact and free
+     * the single SEND slot even if grant or send never succeeded. */
+    retire(peer);
+    channel.peer[id - 1] = 0;
+    if (status == OS_IPC_OK) channel.sent |= 1u << (id - 1);
+    else os_log("EARLY-IPC: notification unavailable; ledger only for this sample\n");
+}
+
+static void watch_drain(const uint64_t ids[2]) {
+    if (!channel.receive) return;
+    const struct os_ipc_info_v1 view = os_ipc_query_v1(channel.owner, channel.endpoint);
+    const unsigned expected = (channel.sent & 1u) + ((channel.sent >> 1) & 1u);
+    if (view.status != OS_IPC_OK || view.granted != OS_IPC_RECV_V1 || view.pending != expected ||
+        channel.peer[0] || channel.peer[1])
+        os_panic("early IPC sender retirement inconsistent");
+    for (size_t i = 0; i < 2 && ids[i]; ++i) {
+        if (!(channel.sent & (1u << i))) continue;
+        const struct os_ipc_read_v1 got = os_ipc_receive_v1(channel.owner, channel.endpoint,
+                                                           channel.receive);
+        struct notice note;
+        uint8_t *dst = (uint8_t *)&note;
+        if (got.status != OS_IPC_OK || got.message.bytes != sizeof note)
+            os_panic("early IPC exit summary length");
+        for (size_t j = 0; j < sizeof note; ++j) dst[j] = got.message.data[j];
+        const struct os_early_proc_view_v1 record = os_early_proc_query_v1(ids[i]);
+        if (record.state != OS_EARLY_EXITED || note.id != ids[i] ||
+            note.result.reason != record.result.reason || note.result.value != record.result.value ||
+            note.result.cpl != record.result.cpl || note.result.ticks != record.result.ticks)
+            os_panic("early IPC exit summary mismatch");
+        os_log("EARLY-IPC: id="); os_log_uint(ids[i]);
+        os_log(" exit observed after sender retirement\n");
+    }
+    if (os_ipc_receive_v1(channel.owner, channel.endpoint, channel.receive).status != OS_IPC_EMPTY)
+        os_panic("early IPC extra exit summaries");
+}
+#else
+static void watch_begin(void) { os_log("EARLY-IPC: not built; ledger only\n"); }
+static void watch_end(void) {}
+static void watch_drain(const uint64_t ids[2]) { (void)ids; }
+void os_early_proc_ipc_admit_v1(uint64_t id) { (void)id; }
+void os_early_proc_ipc_exit_v1(uint64_t id, struct os_early_result_v1 result) {
+    (void)id; (void)result;
+}
+#endif
 
 static void report_create_failure(uint32_t code) {
     switch (code) {
@@ -42,9 +156,11 @@ void os_early_proc_boot_v1(const struct os_boot_info *boot) {
     const char *error = os_boot_get_early_v1(boot, &image);
     if (error) { os_log("EARLY: rejected "); os_log(error); os_log("\n"); return; }
     const uint64_t before = os_pages_free();
+    watch_begin();
     const struct os_early_prepared_v1 a = os_early_proc_prepare_v1(boot);
     if (!a.id) {
         report_create_failure(a.status);
+        watch_end();
         if (os_pages_free() != before) os_panic("early process preparation leaked");
         return;
     }
@@ -59,6 +175,8 @@ void os_early_proc_boot_v1(const struct os_boot_info *boot) {
     for (size_t i = 0; i < 2 && ids[i]; ++i)
         if (!os_early_proc_run_v1(ids[i])) os_panic("early process launch state");
 
+    watch_drain(ids);
+    watch_end();
     for (size_t i = 0; i < 2 && ids[i]; ++i) {
         const struct os_early_proc_view_v1 r = os_early_proc_query_v1(ids[i]);
         if (r.id != ids[i] || r.state != OS_EARLY_EXITED) os_panic("early process exit record");

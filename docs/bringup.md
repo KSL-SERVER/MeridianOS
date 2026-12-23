@@ -65,6 +65,8 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 - 成功或失败都在切回内核后记录，随后每个 ID 有一条 `reaped; frames released`。
 - `execution unavailable`：当前执行环境不符合受限配置或未取得独立内核栈，不执行样本。见[执行边界](design.md#早期执行与退出记录)。校验和不能认证来源，不要替换成不受信输入。
 
+同时启用 `IPC_ENDPOINTS=1` 时，`EARLY-IPC: id=1 exit observed after sender retirement` 表示内核观察端点在样本发送身份退役后仍收到已提交的退出摘要；其内容必须与保留账本吻合。没有令牌交给样本。用 `IPC_ENDPOINTS=0` 或身份/端点不足时显示 `ledger only`，不影响退出和回收。
+
 `EARLY: protected paging unavailable` 表示不能确认写保护和 NX 生效，不建立用户映射。`EARLY: rejected` 表示拒绝样本的交接、校验和或 ELF 内容。地址冲突、超出限额或内存不足也会记录原因并继续进入维护 TTY。损坏启动必需的 PE 布局或已发布地址空间的内核归属记录则停止。
 
 独立构建不等于外置部署。普通 PE 还会作为安装源出现在 Live PE 里。分别核对两个文件的实际长度、按介质块取整的 Legacy 暂存区及 PE `SizeOfImage`：安装槽限 1 MiB，打包工具限 1,031,680 字节，暂存区为 `[1 MiB, 2 MiB)`，两链的驻留上限为 32 MiB。UEFI 使用固件加载地址，不经过 Legacy 暂存区。
