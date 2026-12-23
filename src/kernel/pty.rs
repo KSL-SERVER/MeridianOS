@@ -1,8 +1,10 @@
 #![no_std]
+
+mod byte_ring;
+use byte_ring::ByteRing as Queue;
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of, ptr};
 
 const PAIRS: usize = 4;
-const RING: usize = 128;
 const MAX: usize = 64;
 const OK: u32 = 0;
 const UNAVAILABLE: u32 = 1;
@@ -25,42 +27,12 @@ pub struct Data { data: [u8; MAX] }
 #[repr(C)]
 pub struct Read { status: u32, bytes: u32, payload: Data }
 const _: () = assert!(size_of::<Handle>() == 16 && size_of::<Pair>() == 40 &&
-                     size_of::<Data>() == 64 && size_of::<Read>() == 72 && RING.is_power_of_two());
+                     size_of::<Data>() == 64 && size_of::<Read>() == 72);
 
-#[derive(Clone, Copy)]
-struct Queue { data: [u8; RING], head: usize, count: usize }
-impl Queue {
-    const fn new() -> Self { Self { data: [0; RING], head: 0, count: 0 } }
-    fn discard(&mut self) {
-        unsafe { ptr::write_volatile(&mut self.data, [0; RING]); }
-        self.head = 0; self.count = 0;
-    }
-    fn send(&mut self, src: &[u8]) -> Result<(), u32> {
-        let bytes = src.len();
-        if bytes > RING - self.count { return Err(FULL); }
-        let mut tail = (self.head + self.count) & (RING - 1);
-        for &value in src {
-            // Both source span and circular destination were bounded.
-            unsafe { *self.data.get_unchecked_mut(tail) = value; }
-            tail = (tail + 1) & (RING - 1);
-        }
-        self.count += bytes;
-        Ok(())
-    }
-    fn receive(&mut self, limit: usize, dst: &mut Data) -> u32 {
-        let got = self.count.min(limit);
-        for value in dst.data.iter_mut().take(got) {
-            unsafe {
-                let slot = self.data.get_unchecked_mut(self.head);
-                *value = *slot;
-                ptr::write_volatile(slot, 0);
-            }
-            self.head = (self.head + 1) & (RING - 1);
-        }
-        self.count -= got;
-        got as u32
-    }
+fn send(queue: &mut Queue, data: &[u8]) -> Result<(), u32> {
+    queue.push(data).then_some(()).ok_or(FULL)
 }
+
 #[cfg(os_pty_events)]
 #[repr(C)]
 pub struct WatchToken { source: u64, status: u32, reserved: u32 }
@@ -111,7 +83,7 @@ impl End {
     #[cfg(os_pty_events)]
     fn readiness(&self, peer_open: bool) -> u32 {
         if !self.open { EVENT_SOURCE_CLOSED }
-        else if self.rx.count != 0 { EVENT_READABLE }
+        else if self.rx.len() != 0 { EVENT_READABLE }
         else if !peer_open { EVENT_EOF }
         else { 0 }
     }
@@ -170,18 +142,18 @@ impl Session {
                 match action >> 8 {
                     0 if byte.is_ascii_graphic() || byte == b' ' => {
                         if !unsafe { os_tty_edit_v1(&mut trial, byte as u32) } { return Err(FULL); }
-                        if enable_echo { echo.send(&[byte])?; }
+                        if enable_echo { send(&mut echo, &[byte])?; }
                     }
                     5 if trial.length > 0 => {
                         if !unsafe { os_tty_edit_v1(&mut trial, 0x117) } { return Err(INVALID); }
-                        if enable_echo { echo.send(b"\x08 \x08")?; }
+                        if enable_echo { send(&mut echo, b"\x08 \x08")?; }
                     }
                     5 => (), // erase at the beginning: no edit and no echo
                     3 => {
                         let line = trial.bytes.get(..trial.length as usize).ok_or(INVALID)?;
-                        out.send(line)?;
-                        out.send(b"\n")?;
-                        if enable_echo { echo.send(b"\n")?; }
+                        send(&mut out, line)?;
+                        send(&mut out, b"\n")?;
+                        if enable_echo { send(&mut echo, b"\n")?; }
                         trial.discard();
                     }
                     _ => return Err(INVALID),
@@ -296,7 +268,7 @@ pub unsafe extern "C" fn os_pty_write_v1(owner: *const c_void, h: Handle, bytes:
         let canonical = h.side == 1 && s.mode != 0;
         let (_, peer) = s.ends(owner, h.side)?;
         if !peer.open { return Err(CLOSED); }
-        if canonical { s.canonical(source)?; } else { peer.rx.send(source)?; }
+        if canonical { s.canonical(source)?; } else { send(&mut peer.rx, source)?; }
         #[cfg(os_pty_events)]
         s.publish_readiness();
         Ok(())
@@ -310,8 +282,8 @@ pub unsafe extern "C" fn os_pty_read_v1(owner: *const c_void, h: Handle, limit: 
         if limit == 0 || limit as usize > MAX { return Err(INVALID); }
         let s = store.view(owner, &h)?;
         let (here, peer) = s.ends(owner, h.side)?;
-        if here.rx.count == 0 { return Err(if peer.open { EMPTY } else { EOF }); }
-        let got = here.rx.receive(limit as usize, &mut payload);
+        if here.rx.len() == 0 { return Err(if peer.open { EMPTY } else { EOF }); }
+        let got = here.rx.pop(payload.data.get_mut(..limit as usize).ok_or(INVALID)?) as u32;
         #[cfg(os_pty_events)]
         s.publish_readiness();
         Ok(got)

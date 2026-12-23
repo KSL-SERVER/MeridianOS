@@ -201,6 +201,13 @@ else ifneq ($(PTY_PAIRS),0)
 $(error PTY_PAIRS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_PTY_PAIRS=$(PTY_PAIRS)
+PIPE_PAIRS ?= 1
+ifeq ($(PIPE_PAIRS),1)
+OBJECTS += $(BUILD)/obj/src/kernel/pipe.rs.obj
+else ifneq ($(PIPE_PAIRS),0)
+$(error PIPE_PAIRS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_PIPE_PAIRS=$(PIPE_PAIRS)
 CIVIL_TIME ?= 1
 ifeq ($(CIVIL_TIME),1)
 OBJECTS += $(BUILD)/obj/src/kernel/civil_time.rs.obj
@@ -376,6 +383,7 @@ $(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs src/ke
 $(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
+$(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/pipe.rs.obj: src/kernel/byte_ring.rs
 
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
