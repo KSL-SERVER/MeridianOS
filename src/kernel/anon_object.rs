@@ -15,6 +15,8 @@ const LIMIT: u32 = 5;
 const RANGE: u32 = 6;
 const NO_MEMORY: u32 = 7;
 const UNAVAILABLE: u32 = 8;
+#[cfg(os_anon_views)]
+const BUSY: u32 = 9;
 
 #[repr(C)]
 pub struct Handle { generation: u64, status: u32, bytes: u32 }
@@ -89,6 +91,8 @@ extern "C" {
     fn os_thread_current_v1() -> u64;
     #[cfg(os_anon_views)]
     fn os_thread_cooperative_live_v1(id: u64) -> bool;
+    #[cfg(os_anon_views)]
+    fn os_thread_retired_v1(id: u64) -> bool;
 }
 
 fn guarded<T>(call: impl FnOnce(&mut Store) -> Result<T, u32>) -> Result<T, u32> {
@@ -230,6 +234,21 @@ pub extern "C" fn os_anon_view_revoke_v1(owner: u64, generation: u64, ticket: u6
     guarded(|s| {
         let obj = s.get(owner, generation)?;
         if ticket == 0 || obj.view.ticket != ticket { return Err(STALE); }
+        obj.view = NO_VIEW;
+        Ok(())
+    }).err().unwrap_or(OK)
+}
+
+#[cfg(os_anon_views)]
+#[no_mangle]
+pub extern "C" fn os_anon_view_reap_v1(owner: u64, generation: u64, ticket: u64) -> u32 {
+    guarded(|s| {
+        let obj = s.get(owner, generation)?;
+        if ticket == 0 || obj.view.ticket != ticket { return Err(STALE); }
+        // The caller remains under the object guard between checking the
+        // exact recorded scheduler ID and retiring this one view. No
+        // dispatch, object close, reader-ID reuse or implicit regrant.
+        if !unsafe { os_thread_retired_v1(obj.view.reader) } { return Err(BUSY); }
         obj.view = NO_VIEW;
         Ok(())
     }).err().unwrap_or(OK)

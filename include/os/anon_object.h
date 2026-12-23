@@ -6,7 +6,7 @@
 enum { OS_ANON_SLOTS_V1 = 8, OS_ANON_PAGES_V1 = 4, OS_ANON_TRANSFER_V1 = 64 };
 enum {
     OS_ANON_OK, OS_ANON_CONTEXT, OS_ANON_INVALID, OS_ANON_STALE, OS_ANON_OWNER,
-    OS_ANON_LIMIT, OS_ANON_RANGE, OS_ANON_NO_MEMORY, OS_ANON_UNAVAILABLE
+    OS_ANON_LIMIT, OS_ANON_RANGE, OS_ANON_NO_MEMORY, OS_ANON_UNAVAILABLE, OS_ANON_BUSY
 };
 
 struct os_anon_handle_v1 { uint64_t generation; uint32_t status, bytes; };
@@ -58,13 +58,18 @@ uint32_t os_anon_close_v1(uint64_t owner, uint64_t generation);
  * can revoke a specific ticket or close the object (which always retires
  * the view and scrubs/releases its backing). An exited thread ID is never
  * reused: an undropped ticket cannot be used by its replacement, and the
- * owner must explicitly revoke or close to reclaim the slot. The view
- * never pins pages or keeps the object alive. No IPC or exit hooks. */
+ * owner may explicitly reap that exact ticket once the scheduler confirms
+ * its original reader has exited (either before or after thread join).
+ * Reap on a live reader, including sleeping/parked/joining, returns BUSY
+ * and leaves the view intact. Only the view is removed; bytes and object
+ * lifetime remain unchanged. Revoke and close still work independently.
+ * No automatic reclaim, pin, IPC or exit hook. */
 struct os_anon_view_v1 { uint64_t ticket; uint32_t status, bytes; };
 struct os_anon_view_v1 os_anon_view_grant_v1(uint64_t owner, uint64_t generation, uint64_t reader_thread,
                                            uint32_t start, uint32_t bytes);
 struct os_anon_read_v1 os_anon_view_read_v1(uint64_t ticket, uint32_t offset, uint32_t count);
 uint32_t os_anon_view_revoke_v1(uint64_t owner, uint64_t generation, uint64_t ticket);
+uint32_t os_anon_view_reap_v1(uint64_t owner, uint64_t generation, uint64_t ticket);
 uint32_t os_anon_view_drop_v1(uint64_t ticket);
 
 #endif

@@ -58,6 +58,10 @@ os_thread_id os_thread_current_v1(void); /* zero before init or in an interrupt 
 /* Optional internal liveness query (ANON_VIEWS=1). Exact, never-reused
  * thread ID. Reject idle, CPU-only, exited or absent threads. No pin. */
 bool os_thread_cooperative_live_v1(os_thread_id id);
+/* Optional read-only query (ANON_VIEWS=1). True only for an issued ID
+ * unable ever to resume, whether exited awaiting join or already joined.
+ * Ready, waiting, sleeping and unknown IDs do not count as retired. */
+bool os_thread_retired_v1(os_thread_id id);
 /* Cooperative console thread only, IRQs enabled, no outstanding guard. */
 bool os_scheduler_service_context_v1(void);
 

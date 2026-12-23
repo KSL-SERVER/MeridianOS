@@ -304,6 +304,17 @@ bool os_thread_cooperative_live_v1(os_thread_id id) {
     os_arch_interrupts_enable_v1();
     return live;
 }
+
+bool os_thread_retired_v1(os_thread_id id) {
+    if (!id || !os_thread_current_v1()) return false;
+    os_interrupts_disable();
+    const struct thread *t = lookup(id);
+    /* An absent ID below the allocator cursor was joined. A zero cursor
+     * means the monotonic ID range is exhausted, not restarted. */
+    const bool retired = t ? t->state == EXITED : !next_id || id < next_id;
+    os_arch_interrupts_enable_v1();
+    return retired;
+}
 #endif
 
 void os_thread_yield(void) {
