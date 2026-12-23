@@ -93,8 +93,17 @@ static void signal_rp(struct os_shell *s) {
 #endif
 
 // The pinned Shell fixture supplies os_pci_walk, not a configuration bus.
+#if OS_VIRTIO_STATE_DIAG
+struct pci_tree { struct os_shell *shell; bool virtio; };
+#endif
+
 static void print_pci_tree(const struct os_pci_function *f, void *context) {
+#if OS_VIRTIO_STATE_DIAG
+    struct pci_tree *tree = context;
+    struct os_shell *s = tree->shell;
+#else
     struct os_shell *s = context;
+#endif
     const struct os_pci_path_v1 path = os_pci_parent_v1(f);
     const struct os_pci_window_v1 w = os_pci_io_query_v1(f);
     print_pci_id(f, s);
@@ -107,6 +116,21 @@ static void print_pci_tree(const struct os_pci_function *f, void *context) {
         put(s, w.space == OS_PCI_PIO_V1 ? " PIO=[0x" : " MMIO=[0x");
         number(s, w.first, 16, 1); put(s, ",0x"); number(s, w.limit, 16, 1); put(s, ")");
     }
+#if OS_VIRTIO_STATE_DIAG
+    static const char *const states[] = {
+        [OS_VBLK_UNOBSERVED] = "unobserved", [OS_VBLK_DMA_SKIPPED] = "skipped-direct-dma",
+        [OS_VBLK_LIMIT] = "skipped-inventory-limit", [OS_VBLK_MODERN] = "unsupported-modern",
+        [OS_VBLK_READ_ONLY] = "rejected-read-only", [OS_VBLK_CAPACITY] = "rejected-capacity",
+        [OS_VBLK_REJECT_BEFORE_CONFIG] = "rejected-before-config",
+        [OS_VBLK_REJECT_CONFIGURED] = "rejected-after-config",
+        [OS_VBLK_BOUND] = "queue-bound", [OS_VBLK_STOPPED] = "queue-stopped",
+    };
+    const enum os_virtio_blk_state_v1 state = os_virtio_blk_state_v1(f);
+    if (state != OS_VBLK_NOT_MATCH) {
+        tree->virtio = true;
+        put(s, " virtio-blk="); put(s, states[state]);
+    }
+#endif
     put(s, "\n");
 }
 
@@ -667,8 +691,15 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         }
 #endif
     } else if (equal(line, "pci tree")) {
+#if OS_VIRTIO_STATE_DIAG
+        struct pci_tree tree = {.shell = s};
+        const size_t count = os_pci_walk(print_pci_tree, &tree);
+        put(s, "PCI functions="); decimal(s, count); put(s, "\n");
+        if (!tree.virtio) put(s, "virtio-blk: none in this PCI enumeration\n");
+#else
         const size_t count = os_pci_walk(print_pci_tree, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
+#endif
     } else if (equal(line, "pci caps") || equal(line, "pci ext")) {
         const size_t count = os_pci_walk(line[4] == 'e' ? print_pcie_caps : print_pci_caps, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");

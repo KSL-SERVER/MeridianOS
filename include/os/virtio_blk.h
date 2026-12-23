@@ -19,6 +19,18 @@ const char *os_disk_model_v1(const struct os_install_disk_v1 *disk);
 enum os_block_geometry_status_v1 os_disk_geometry_v1(uint32_t ordinal,
                                                      struct os_block_geometry_v1 *out);
 
+/* Diagnostic only (VIRTIO_STATE_DIAG=1). Match one PCI enumeration record against
+ * cached driver evidence. Call from the serialized BSP maintenance context.
+ * No PCI/device commands, policy decision, firmware IDs or DMA addresses;
+ * BOUND is a tracked transport state, not a fresh liveness check. */
+struct os_pci_function;
+enum os_virtio_blk_state_v1 {
+    OS_VBLK_NOT_MATCH, OS_VBLK_UNOBSERVED, OS_VBLK_DMA_SKIPPED, OS_VBLK_LIMIT,
+    OS_VBLK_MODERN, OS_VBLK_READ_ONLY, OS_VBLK_CAPACITY, OS_VBLK_REJECT_BEFORE_CONFIG,
+    OS_VBLK_REJECT_CONFIGURED, OS_VBLK_BOUND, OS_VBLK_STOPPED,
+};
+enum os_virtio_blk_state_v1 os_virtio_blk_state_v1(const struct os_pci_function *f);
+
 /* Compatibility entry point. Diagnostics still use only a Virtio fixture. */
 bool os_virtio_blk_init(void);
 /* True means the read/write check passed. False with a null reason means

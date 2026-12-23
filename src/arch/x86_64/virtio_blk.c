@@ -102,6 +102,9 @@ static struct drive drives[OS_INSTALL_DISK_LIMIT];
 static struct drive *unit, *fixture, *local_disk;
 static struct drive *mounted;
 static unsigned found;
+#if OS_VIRTIO_STATE_DIAG
+static bool probed;
+#endif
 #if OS_AHCI
 static struct os_ahci_disk_v1 sata[OS_INSTALL_DISK_LIMIT];
 #endif
@@ -501,7 +504,9 @@ static bool probe_drive(unsigned index) {
 
 bool os_disk_init_v1(void) {
     /* A failed queue remains quarantined for the rest of this boot. */
+#if !OS_VIRTIO_STATE_DIAG
     static bool probed;
+#endif
     if (probed) return found != 0;
     probed = true;
     if (!os_iommu_query_v1()->direct) {
@@ -555,6 +560,33 @@ bool os_disk_init_v1(void) {
     unit = NULL;
     return true;
 }
+
+#if OS_VIRTIO_STATE_DIAG
+enum os_virtio_blk_state_v1 os_virtio_blk_state_v1(const struct os_pci_function *f) {
+    if (!f || f->class_code != 1 || f->vendor_id != 0x1af4 ||
+        (f->device_id != 0x1001 && f->device_id != 0x1042)) return OS_VBLK_NOT_MATCH;
+    if (!probed) return OS_VBLK_UNOBSERVED;
+    if (!os_iommu_query_v1()->direct) return OS_VBLK_DMA_SKIPPED;
+    if (found > OS_INSTALL_DISK_LIMIT) return OS_VBLK_LIMIT;
+    for (unsigned i = 0; i < found; ++i) {
+        const struct drive *d = &drives[i];
+        const struct os_pci_function *p = &d->pci;
+        if (f->bus != p->bus || f->device != p->device || f->function != p->function ||
+            f->device_id != p->device_id || f->vendor_id != p->vendor_id ||
+            f->class_code != p->class_code || f->subclass != p->subclass || f->prog_if != p->prog_if)
+            continue;
+        if (d->type == OS_INSTALL_DISK_VIRTIO_MODERN) return OS_VBLK_MODERN;
+        if (d->type != OS_INSTALL_DISK_VIRTIO) break;
+        if (d->boot_ready) return d->failure || !d->io ? OS_VBLK_STOPPED : OS_VBLK_BOUND;
+        if (!d->failure) break;
+        if (!d->boot_config) return OS_VBLK_REJECT_BEFORE_CONFIG;
+        if (d->state == OS_INSTALL_DISK_READONLY) return OS_VBLK_READ_ONLY;
+        if (d->reported_sectors != d->capacity) return OS_VBLK_CAPACITY;
+        return OS_VBLK_REJECT_CONFIGURED;
+    }
+    return OS_VBLK_UNOBSERVED;
+}
+#endif
 
 bool os_virtio_blk_init(void) {
     return os_disk_init_v1();

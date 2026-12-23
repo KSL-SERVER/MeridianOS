@@ -92,6 +92,8 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   `MSI-max` 和 `MSI-X-max` 是设备声明的十进制消息数或表项数，不是已分配的向量。
   `-` 表示没有能力链，`malformed`、`unsupported` 和 `unavailable` 分别表示链异常、布局不支持和无法可靠读取。
 - `pci tree` 按总线、设备、功能号列出直接父桥与桥层数。总线 0 显示 `parent=root depth=0`；快照超过 256 个功能或桥路由不符合受控布局时显示 `parent=unknown`，不影响原 `pci` 枚举。
+
+  额外诊断可用 `make VIRTIO_STATE_DIAG=1` 独立编入（需 `SHELL_TOOLS=1`，默认不编入且原命令输出不变）。对枚举中的 Virtio-blk 1001/1042，启用后 `pci tree` 附加已记录的启动和队列状态：`queue-bound` 指传统队列已建立且未被停用，不是新做的活性检查；`queue-stopped` 指曾建立、随后被驱动停用，即使原 I/O 保留仍会显示。拒绝原因限已观察到的只读、容量，或失败发生在配置缓存前/后；现代-only 未支持，DMA 策略跳过和库存超限分别显示。没找到通过原探测复核的记录时显示 `unobserved`；无匹配行只说明这次 PCI 枚举未见支持的 ID。追加状态从缓存读，不探测设备、不读盘也不输出额外地址或序列号，不据此判断 DATA 可挂载或盘可写。
   `BAR0 PIO=[0xd000,0xd020)` 表示独占 32 个端口，不含上界；`BAR5 MMIO=[…)` 按映射页显示。范围表示内核仍保留该窗口，不代表设备可用或硬件的完整 BAR 大小。
   `PIO window rejected`、`AHCI: MMIO window rejected` 或 `AHCI: port window rejected` 表示地址、身份、占用或映射检查未通过，不要绕过检查访问该设备。
 - QEMU Q35 主桥通过[地址与内存图复核](design.md#内存中断与设备)时，启动日志显示 `PCIe: segment=0 ECAM=... admitted=N`。
