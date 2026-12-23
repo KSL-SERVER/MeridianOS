@@ -13,7 +13,8 @@ enum { OS_IPC_PRINCIPALS_V1 = 16, OS_IPC_ENDPOINTS_V1 = 8, OS_IPC_DEPTH_V1 = 8,
 enum { OS_IPC_SEND_V1 = 1, OS_IPC_RECV_V1 = 2 };
 enum {
     OS_IPC_OK = 0, OS_IPC_CONTEXT = 1, OS_IPC_INVALID = 2, OS_IPC_STALE = 3,
-    OS_IPC_DENIED = 4, OS_IPC_LIMIT = 5, OS_IPC_BUSY = 6, OS_IPC_FULL = 7, OS_IPC_EMPTY = 8
+    OS_IPC_DENIED = 4, OS_IPC_LIMIT = 5, OS_IPC_BUSY = 6, OS_IPC_FULL = 7, OS_IPC_EMPTY = 8,
+    OS_IPC_NOT_FOUND = 9, OS_IPC_NAME_EXISTS = 10
 };
 struct os_ipc_token_v1 { uint64_t token; uint32_t status, reserved; };
 struct os_ipc_message_v1 { uint32_t bytes, reserved; uint8_t data[OS_IPC_BYTES_V1]; };
@@ -56,5 +57,33 @@ struct os_ipc_info_v1 os_ipc_query_v1(uint64_t owner, uint64_t endpoint);
  * grant cannot publish into the old source. No implicit pin or watch. */
 struct os_ipc_token_v1 os_ipc_watch_readable_v1(uint64_t principal, uint64_t endpoint,
     uint64_t receive_grant, uint64_t event_owner, uint64_t set);
+
+/* Optional explicit naming, IPC_DISCOVERY=1 (requires IPC_ENDPOINTS=1).
+ * Fixed data by value: 1..24 ASCII bytes, lowercase first character,
+ * then lowercase letters, digits and hyphens; reserved and unused tail
+ * must be zero. No paths, case folding or name-based authorization.
+ *
+ * Only the current owner may publish one name for a live endpoint.
+ * The four-name global limit is separate from the endpoint limit.
+ * BUSY means that endpoint is already named, NAME_EXISTS that another
+ * endpoint owns the name. No replacement, aliases or implicit grants.
+ * Success returns a nonreused registration ticket; unpublish checks that
+ * ticket, the endpoint and its owner. Close/owner retirement remove the
+ * registration atomically with closing; unpublish doesn't close anything.
+ *
+ * Any live registered trusted principal may look up a canonical name.
+ * Lookup returns the current endpoint token only, or NOT_FOUND; the
+ * token does not authenticate a service, reserve lifetime or authorize
+ * SEND/RECV. Lookup and use are separate, and the old endpoint can be
+ * stale by the time of use. No user, boot, wait or dispatch integration. */
+enum { OS_IPC_SERVICE_NAMES_V1 = 4, OS_IPC_SERVICE_NAME_BYTES_V1 = 24 };
+struct os_ipc_service_name_v1 {
+    uint32_t bytes, reserved;
+    uint8_t name[OS_IPC_SERVICE_NAME_BYTES_V1];
+};
+struct os_ipc_token_v1 os_ipc_service_publish_v1(uint64_t owner, uint64_t endpoint,
+    struct os_ipc_service_name_v1 name);
+uint32_t os_ipc_service_unpublish_v1(uint64_t owner, uint64_t endpoint, uint64_t registration);
+struct os_ipc_token_v1 os_ipc_service_lookup_v1(uint64_t principal, struct os_ipc_service_name_v1 name);
 
 #endif

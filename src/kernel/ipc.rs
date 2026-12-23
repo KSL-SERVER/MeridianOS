@@ -14,6 +14,10 @@ const LIMIT: u32 = 5;
 const BUSY: u32 = 6;
 const FULL: u32 = 7;
 const EMPTY: u32 = 8;
+#[cfg(os_ipc_discovery)]
+const NOT_FOUND: u32 = 9;
+#[cfg(os_ipc_discovery)]
+const NAME_EXISTS: u32 = 10;
 
 #[repr(C)]
 pub struct Token { token: u64, status: u32, reserved: u32 }
@@ -47,6 +51,37 @@ extern "C" {
     fn os_event_ipc_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
 }
 
+#[cfg(os_ipc_discovery)]
+const NAMES: usize = 4;
+#[cfg(os_ipc_discovery)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ServiceName { bytes: u32, reserved: u32, name: [u8; 24] }
+#[cfg(os_ipc_discovery)]
+const _: () = assert!(size_of::<ServiceName>() == 32);
+#[cfg(os_ipc_discovery)]
+impl ServiceName {
+    fn check(&self) -> Result<(), u32> {
+        let (label, tail) = self.name.split_at_checked(self.bytes as usize).ok_or(INVALID)?;
+        if self.reserved != 0 || !label.first().is_some_and(u8::is_ascii_lowercase) ||
+            !label.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-') ||
+            tail.iter().any(|&b| b != 0) { return Err(INVALID); }
+        Ok(())
+    }
+
+    // Compare the fixed bytes without depending on a hosted memcmp.
+    fn same(&self, other: &Self) -> bool {
+        self.bytes == other.bytes &&
+            self.name.iter().zip(other.name.iter()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+    }
+}
+#[cfg(os_ipc_discovery)]
+struct Service { registration: u64, name: ServiceName }
+#[cfg(os_ipc_discovery)]
+const NO_SERVICE: Service = Service {
+    registration: 0, name: ServiceName { bytes: 0, reserved: 0, name: [0; 24] },
+};
+
 struct Endpoint {
     token: u64,
     owner: u64,
@@ -57,6 +92,8 @@ struct Endpoint {
     queue: [Message; DEPTH],
     #[cfg(os_ipc_events)]
     watch: Watch,
+    #[cfg(os_ipc_discovery)]
+    service: Service,
 }
 impl Endpoint {
     const fn empty() -> Self {
@@ -65,6 +102,8 @@ impl Endpoint {
             head: 0, count: 0, queue: [ZERO; DEPTH],
             #[cfg(os_ipc_events)]
             watch: NO_WATCH,
+            #[cfg(os_ipc_discovery)]
+            service: NO_SERVICE,
         }
     }
     fn clear(&mut self) {
@@ -83,6 +122,8 @@ impl Endpoint {
     fn close(&mut self) {
         self.retire_receiver();
         self.sender = NO_GRANT;
+        #[cfg(os_ipc_discovery)]
+        { self.service = NO_SERVICE; }
         self.owner = 0;
         self.token = 0;
     }
@@ -295,5 +336,49 @@ pub extern "C" fn os_ipc_watch_readable_v1(who: u64, endpoint: u64, recv_grant: 
             INVALID | STALE | DENIED | LIMIT => Err(bound.status),
             _ => Err(CONTEXT),
         }
+    }))
+}
+
+#[cfg(os_ipc_discovery)]
+#[no_mangle]
+pub extern "C" fn os_ipc_service_publish_v1(owner: u64, endpoint: u64, name: ServiceName) -> Token {
+    token(guarded(|store| {
+        if store.owned(owner, endpoint)?.service.registration != 0 { return Err(BUSY); }
+        name.check()?;
+        let mut count = 0;
+        for ep in &store.endpoints {
+            if ep.service.registration != 0 {
+                if ep.service.name.same(&name) { return Err(NAME_EXISTS); }
+                count += 1;
+            }
+        }
+        if count >= NAMES { return Err(LIMIT); }
+        let registration = store.issued.checked_add(1).ok_or(LIMIT)?;
+        store.owned(owner, endpoint)?.service = Service { registration, name };
+        store.issued = registration;
+        Ok(registration)
+    }))
+}
+
+#[cfg(os_ipc_discovery)]
+#[no_mangle]
+pub extern "C" fn os_ipc_service_unpublish_v1(owner: u64, endpoint: u64, registration: u64) -> u32 {
+    status(guarded(|store| {
+        let ep = store.owned(owner, endpoint)?;
+        if registration == 0 || ep.service.registration != registration { return Err(STALE); }
+        ep.service = NO_SERVICE;
+        Ok(())
+    }))
+}
+
+#[cfg(os_ipc_discovery)]
+#[no_mangle]
+pub extern "C" fn os_ipc_service_lookup_v1(principal: u64, name: ServiceName) -> Token {
+    token(guarded(|store| {
+        store.live(principal)?;
+        name.check()?;
+        store.endpoints.iter().find(|ep| ep.token != 0 &&
+            ep.service.registration != 0 && ep.service.name.same(&name))
+            .map(|ep| ep.token).ok_or(NOT_FOUND)
     }))
 }

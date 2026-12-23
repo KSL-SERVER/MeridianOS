@@ -272,6 +272,15 @@ else ifneq ($(IPC_ENDPOINTS),0)
 $(error IPC_ENDPOINTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
+IPC_DISCOVERY ?= $(IPC_ENDPOINTS)
+ifeq ($(IPC_DISCOVERY),1)
+ifneq ($(IPC_ENDPOINTS),1)
+$(error IPC_DISCOVERY=1 requires IPC_ENDPOINTS=1)
+endif
+else ifneq ($(IPC_DISCOVERY),0)
+$(error IPC_DISCOVERY must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_IPC_DISCOVERY=$(IPC_DISCOVERY)
 # Private anonymous storage; linked but no initialization or boot action.
 ANON_OBJECTS ?= 1
 ifeq ($(ANON_OBJECTS),1)
@@ -536,6 +545,9 @@ endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
 ifeq ($(IPC_EVENTS),1)
 $(BUILD)/obj/src/kernel/ipc.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_events
+endif
+ifeq ($(IPC_DISCOVERY),1)
+$(BUILD)/obj/src/kernel/ipc.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_discovery
 endif
 $(BUILD)/obj/src/kernel/ipc.rs.obj: $(SHELL_CONFIG)
 ifeq ($(ANON_VIEWS),1)
