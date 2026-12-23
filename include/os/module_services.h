@@ -6,6 +6,7 @@
 #include <os/module.h>
 #include <os/boot.h>
 #include <os/tty.h>
+#include <os/vfs_read.h>
 
 struct os_shell;
 struct os_data_io_v1;
@@ -14,7 +15,7 @@ struct os_install_io_v1;
 enum os_builtin_module_v1 {
     OS_MOD_TTY = 1, OS_MOD_STORAGE, OS_MOD_TOOLS, OS_MOD_LOCALE,
     OS_MOD_RAMFS, OS_MOD_FAT32, OS_MOD_INSTALLER, OS_MOD_EDU_MSI, OS_MOD_RP_MSIX,
-    OS_MOD_RANDOM, OS_MOD_EXT4_PROBE
+    OS_MOD_RANDOM, OS_MOD_EXT4_PROBE, OS_MOD_VFS
 };
 
 struct os_terminal_module_v1 {

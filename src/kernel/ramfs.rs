@@ -6,6 +6,9 @@
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
 mod remove_args;
+#[allow(dead_code)]
+mod vfs_read_abi;
+use vfs_read_abi as vfs;
 
 const SLOTS: usize = 32;
 const BLOCK: usize = 1024;
@@ -551,4 +554,28 @@ pub unsafe extern "C" fn os_ramfs_read_dir_v1(
         }
         true
     })
+}
+
+/// # Safety
+/// The caller owns the readable path and writable snapshot spans.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_snapshot_v1(
+    path: *const u8, len: u32, out: *mut vfs::Snapshot,
+) -> i32 {
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let mut rc = vfs::BUSY;
+    access(0, |fs, _| {
+        let result = fs.locate(ROOT, path, false)
+            .and_then(|place| fs.get(place.id.ok_or(Missing)?));
+        rc = match result {
+            Ok(node) if node.kind == FILE => unsafe { &mut *out }.set(node.body.bytes()),
+            Ok(_) => vfs::IS_DIR,
+            Err(Missing) => vfs::NOT_FOUND,
+            Err(NotDir) => vfs::NOT_DIR,
+            Err(_) => vfs::INVALID,
+        };
+        true
+    });
+    rc
 }

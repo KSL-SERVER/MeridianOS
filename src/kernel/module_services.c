@@ -198,19 +198,28 @@ static void locale_fini(void *ctx) {
 }
 #endif
 
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+/* Extend the provider privately; old Shell consumers keep their exact v1
+ * table type and minimum prefix sizes. */
+struct snapshot_files_v1 {
+    struct os_files_module_v1 base;
+    os_file_snapshot_read_v1 *snapshot;
+};
+#endif
+
 #if OS_SHELL_RAMFS
-static const struct os_files_module_v1 ram = {
-    ABI(os_files_module_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
+static const struct snapshot_files_v1 ram = {
+    { ABI(snapshot_files_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
     os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1, os_ramfs_write_cwd_v1,
-    os_ramfs_remove_path_v1
+      os_ramfs_remove_path_v1 }, os_ramfs_snapshot_v1
 };
 #endif
 
 #if OS_SHELL_FAT32
-static const struct os_files_module_v1 fat = {
-    ABI(os_files_module_v1), true, os_fat32_open_v1, os_fat32_editing_v1,
+static const struct snapshot_files_v1 fat = {
+    { ABI(snapshot_files_v1), true, os_fat32_open_v1, os_fat32_editing_v1,
     os_fat32_cancel_v1, os_fat32_command_v1, os_fat32_read_dir_v1, os_fat32_write_cwd_v1,
-    os_fat32_remove_path_v1
+      os_fat32_remove_path_v1 }, os_fat32_snapshot_v1
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -221,6 +230,50 @@ static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, si
 static void fat_fini(void *ctx) {
     (void)ctx;
     os_fat32_unmount_v1();
+}
+#endif
+
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+extern int32_t os_vfs_open_v1(uint64_t, uint32_t, uint32_t, const char *,
+                              uint32_t, struct os_vfs_opened_v1 *);
+extern int32_t os_vfs_read_v1(uint64_t, uint64_t, uint64_t, void *, uint32_t, uint32_t *);
+extern int32_t os_vfs_close_v1(uint64_t, uint64_t);
+extern void os_vfs_reset_v1(void);
+
+_Static_assert(sizeof(struct os_vfs_opened_v1) == 16, "VFS open ABI");
+_Static_assert(sizeof(struct os_file_snapshot_v1) == 1028, "VFS snapshot ABI");
+
+static const struct os_vfs_module_v1 vfs = {
+    ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1
+};
+
+static bool vfs_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx; (void)deps;
+    return count == 0;
+}
+
+static void vfs_fini(void *ctx) {
+    (void)ctx;
+    os_vfs_reset_v1();
+}
+
+/* RAMFS and DATA are alternative optional providers, not boot requirements.
+ * Pin only the selected provider for the duration of the open. */
+int32_t os_vfs_provider_snapshot_v1(uint32_t backend, const uint8_t *path, uint32_t len,
+                                     struct os_file_snapshot_v1 *out) {
+    uint32_t module;
+    if (backend == OS_VFS_RAMFS_V1) module = OS_MOD_RAMFS;
+    else if (backend == OS_VFS_DATA_V1) module = OS_MOD_FAT32;
+    else return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    int rc = os_module_acquire_v1(module, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK) {
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    }
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    int32_t status = files->snapshot ? files->snapshot(path, len, out) : OS_VFS_UNAVAILABLE;
+    (void)os_module_release_v1(ref.token);
+    return status;
 }
 #endif
 
@@ -321,10 +374,13 @@ static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_LOCALE, 0, tty_dep, COUNT(tty_dep), locale, locale_init, locale_fini, 0),
 #endif
 #if OS_SHELL_RAMFS
-    DESC(OS_MOD_RAMFS, 0, tty_dep, COUNT(tty_dep), ram, 0, 0, 0),
+    DESC(OS_MOD_RAMFS, 0, tty_dep, COUNT(tty_dep), ram.base, 0, 0, 0),
 #endif
 #if OS_SHELL_FAT32
-    DESC(OS_MOD_FAT32, 0, block_deps, COUNT(block_deps), fat, fat_init, fat_fini, 0),
+    DESC(OS_MOD_FAT32, 0, block_deps, COUNT(block_deps), fat.base, fat_init, fat_fini, 0),
+#endif
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    DESC(OS_MOD_VFS, 0, 0, 0, vfs, vfs_init, vfs_fini, 0),
 #endif
 #if OS_SHELL_INSTALLER
     DESC(OS_MOD_INSTALLER, 0, block_deps, COUNT(block_deps), installer, installer_init, installer_fini, 0),

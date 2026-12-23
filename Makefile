@@ -186,6 +186,9 @@ endif
 ifeq ($(EXT4_PROBE),1)
 OBJECTS += $(BUILD)/obj/src/kernel/ext4_probe.rs.obj
 endif
+ifneq ($(SHELL_RAMFS)$(SHELL_FAT32),00)
+OBJECTS += $(BUILD)/obj/src/kernel/vfs_read.rs.obj
+endif
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif
@@ -289,7 +292,8 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
 
-$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/remove_args.rs
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/vfs_read_abi.rs
 
 $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/early_plan.rs
 $(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs
@@ -306,7 +310,7 @@ $(HOST_TTY): $(RUST_TTY) include/os/tty_input.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
-$(HOST_RAMFS): $(RUST_RAMFS) src/kernel/remove_args.rs include/os/ramfs.h rust-toolchain.toml Makefile
+$(HOST_RAMFS): $(RUST_RAMFS) src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs include/os/ramfs.h rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 

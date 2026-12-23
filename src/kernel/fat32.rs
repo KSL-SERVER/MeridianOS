@@ -6,6 +6,9 @@
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
 mod remove_args;
+#[allow(dead_code)]
+mod vfs_read_abi;
+use vfs_read_abi as vfs;
 
 const SECTOR: usize = 512;
 const CAPACITY: u32 = 126976;
@@ -945,4 +948,42 @@ pub unsafe extern "C" fn os_fat32_read_dir_v1(
             Err(e) => { s.on_error(e); false }
         }
     })
+}
+
+/// # Safety
+/// The caller owns the readable path and writable snapshot spans.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_fat32_snapshot_v1(
+    path: *const u8, len: u32, out: *mut vfs::Snapshot,
+) -> i32 {
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let mut rc = vfs::BUSY;
+    access(|s| {
+        let work = (|| -> Result<Text> {
+            s.disk()?;
+            let place = s.place(ROOT, path, false)?;
+            let entry = place.slot.ok_or(if place.name.is_some() { NoEntry } else { IsDir })?.entry;
+            let mut text = Text::EMPTY;
+            s.read_file(entry, &mut text)?;
+            Ok(text)
+        })();
+        rc = match work {
+            Ok(text) => unsafe { &mut *out }.set(text.bytes()),
+            Err(e) => {
+                s.on_error(e);
+                match e {
+                    Unavailable => vfs::UNAVAILABLE,
+                    NoEntry => vfs::NOT_FOUND,
+                    IsDir => vfs::IS_DIR,
+                    NotDir => vfs::NOT_DIR,
+                    Input => vfs::INVALID,
+                    Busy => vfs::BUSY,
+                    _ => vfs::IO,
+                }
+            }
+        };
+        true
+    });
+    rc
 }

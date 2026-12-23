@@ -2,6 +2,7 @@
 #define OS_FAT32_H
 
 #include <os/dirent.h>
+#include <os/vfs_read.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <os/data_io.h>
@@ -26,4 +27,5 @@ unsigned os_fat32_remove_path_v1(unsigned tty, const char *path, size_t len,
 
 os_read_dir_v1 os_fat32_read_dir_v1;
 os_write_cwd_v1 os_fat32_write_cwd_v1;
+os_file_snapshot_read_v1 os_fat32_snapshot_v1;
 #endif
