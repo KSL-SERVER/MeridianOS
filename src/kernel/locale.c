@@ -58,6 +58,19 @@ static const struct message {
     {"System clock unavailable.\n", "系统时钟不可用。\n", "系統時鐘無法使用。\n"},
     {"RTC clock unavailable.\n", "实时时钟不可用。\n", "即時時鐘無法使用。\n"},
     {"Unknown command. Type help.\n", "未知命令。请输入 help。\n", "未知指令。請輸入 help。\n"},
+    {"RAMFS output unavailable.\n", "RAMFS 输出不可用。\n", "RAMFS 輸出無法使用。\n"},
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    {"Saved to RAMFS.\n", "已保存到 RAMFS。\n", "已儲存到 RAMFS。\n"},
+    {"Usage: echo -o [text] > /file or >> /file\n",
+     "用法: echo -o [文本] > /文件 或 >> /文件\n",
+     "用法: echo -o [文字] > /檔案 或 >> /檔案\n"},
+    {"Output target is protected.\n", "目标受保护。\n", "目標受保護。\n"},
+    {"Output target is in use.\n", "目标正在使用。\n", "目標正在使用。\n"},
+    {"Invalid output target.\n", "输出目标无效。\n", "輸出目標無效。\n"},
+    {"Output file exceeds 1024 bytes.\n", "文件超过 1024 字节。\n", "檔案超過 1024 位元組。\n"},
+    {"RAMFS has no free file slot.\n", "内存盘已满。\n", "記憶體磁碟已滿。\n"},
+    {"RAMFS output failed.\n", "RAMFS 输出失败。\n", "RAMFS 輸出失敗。\n"},
+#endif
     {"Echo expansion unavailable.\n", "不能展开设置项。\n", "不能展開變量。\n"},
 #if OS_SHELL_TOOLS
     {"Invalid variable name or arguments.\n", "名称或参数无效。\n", "變量名或參數無效。\n"},

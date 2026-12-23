@@ -231,27 +231,42 @@ static const struct help_topic topics[] = {
     {"tty", H_TERMINAL, NO_ARGS,
      TR("Show terminal number, input mode, echo and interrupt settings.",
         "显示终端编号、输入模式、回显和中断设置。", "顯示終端編號、輸入模式、回顯與中斷設定。")},
+#if OS_SHELL_RAMFS
+#define ECHO_OUT_OPT "-o|"
+#define ECHO_OUT_EN "\nOnly in RAMFS: echo -o [text] > /file overwrites; >> /file appends."
+#define ECHO_OUT_CN "\n仅 RAMFS: echo -o [文本] > /文件 覆盖，>> /文件 追加。"
+#define ECHO_OUT_TW "\n僅 RAMFS: echo -o [文字] > /檔案 覆寫，>> /檔案 追加。"
+#else
+#define ECHO_OUT_OPT ""
+#define ECHO_OUT_EN ""
+#define ECHO_OUT_CN ""
+#define ECHO_OUT_TW ""
+#endif
 #if OS_SHELL_TOOLS
-    {"echo", H_TERMINAL, TR("[--|-v] [text]", "[--|-v] [文本]", "[--|-v] [文字]"),
+    {"echo", H_TERMINAL, TR("[" ECHO_OUT_OPT "--|-v] [text]", "[" ECHO_OUT_OPT "--|-v] [文本]", "[" ECHO_OUT_OPT "--|-v] [文字]"),
      TR("Print text or set input echo.",
         "输出文本或设置输入回显。", "輸出文字或設定輸入回顯。"),
      TR("echo on/off toggles input echo; echo -- always prints literally. Plain echo also prints literally.\n"
-        "echo -v expands $NAME or ${NAME} into output only; $$ prints $. No quote or command parsing.",
+        "echo -v expands $NAME or ${NAME} into output only; $$ prints $. No quote or command parsing." ECHO_OUT_EN,
         "echo on/off 切换输入回显；echo -- 按原文输出。\n"
-        "echo -v 展开 $NAME 或 ${NAME} 后只输出；$$ 输出 $。保留符号，不执行命令。",
+        "echo -v 展开 $NAME 或 ${NAME} 后只输出；$$ 输出 $。保留符号，不执行命令。" ECHO_OUT_CN,
         "echo on/off 切換輸入回顯；echo -- 按原文輸出。\n"
-        "echo -v 展開 $NAME 或 ${NAME} 後只輸出；$$ 輸出 $。保留符號，不執行指令。")},
+        "echo -v 展開 $NAME 或 ${NAME} 後只輸出；$$ 輸出 $。保留符號，不執行指令。" ECHO_OUT_TW)},
 #else
-    {"echo", H_TERMINAL, TR("[--] [text]", "[--] [文本]", "[--] [文字]"),
+    {"echo", H_TERMINAL, TR("[" ECHO_OUT_OPT "--] [text]", "[" ECHO_OUT_OPT "--] [文本]", "[" ECHO_OUT_OPT "--] [文字]"),
      TR("Print text or set input echo.",
         "输出文本或设置输入回显。", "輸出文字或設定輸入回顯。"),
      TR("Print text and a newline. echo on/off toggles input echo; echo -- on prints on.\n"
-        "Additional spaces, quotes and backslashes are literal.",
+        "Additional spaces, quotes and backslashes are literal." ECHO_OUT_EN,
         "输出文本并换行。echo on/off 切换输入回显；echo -- on 输出 on。\n"
-        "空格和符号按原文输出。",
+        "空格和符号按原文输出。" ECHO_OUT_CN,
         "輸出文字並換行。echo on/off 切換輸入回顯；echo -- on 輸出 on。\n"
-        "空格與符號按原文輸出。")},
+        "空格與符號按原文輸出。" ECHO_OUT_TW)},
 #endif
+#undef ECHO_OUT_OPT
+#undef ECHO_OUT_EN
+#undef ECHO_OUT_CN
+#undef ECHO_OUT_TW
     {"raw", H_TERMINAL, NO_ARGS,
      TR("Read a raw byte, print its hex value and restore input mode.",
         "读取一个原始字节，显示十六进制值后恢复输入模式。",

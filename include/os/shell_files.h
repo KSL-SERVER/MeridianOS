@@ -25,6 +25,10 @@ bool os_shell_files_command_v1(unsigned tty, const char *line, size_t len, unsig
 unsigned os_shell_files_remove_path_v1(unsigned tty, const char *path, size_t len,
                                        bool recursive, bool force, bool directory, unsigned lang,
                                        void (*emit)(void *, const char *, size_t), void *ctx);
+/* Serialized one-file write through the VFS; only the selected RAMFS.
+ * Absolute, canonical path and raw byte spans, VFS status on return. */
+int32_t os_shell_files_redirect_v1(unsigned tty, bool append, const char *path, uint32_t path_len,
+                                  const uint8_t *bytes, uint32_t bytes_len);
 os_read_dir_v1 os_shell_files_read_dir_v1;
 os_write_cwd_v1 os_shell_files_write_cwd_v1;
 #endif

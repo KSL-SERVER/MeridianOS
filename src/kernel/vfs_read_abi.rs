@@ -15,6 +15,12 @@ pub const BYTES_MAX: usize = 1024;
 pub const PATH_MAX: usize = 127;
 pub const WRITE_CREATE_ONLY: u32 = 1;
 pub const WRITE_REPLACE_ONLY: u32 = 2;
+pub const WRITE_OVERWRITE: u32 = 4;
+pub const WRITE_APPEND: u32 = 8;
+
+pub fn valid_write_mode(mode: u32) -> bool {
+    matches!(mode, WRITE_CREATE_ONLY | WRITE_REPLACE_ONLY | WRITE_OVERWRITE | WRITE_APPEND)
+}
 
 #[repr(C)]
 pub struct Snapshot {

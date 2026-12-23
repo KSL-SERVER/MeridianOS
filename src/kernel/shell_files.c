@@ -1,6 +1,9 @@
 #include <os/shell_files.h>
 #include <os/shell_modules.h>
 
+#include <os/console.h>
+#include <os/vfs_read.h>
+
 #ifdef OS_SHELL_HOST_TEST
 #include <os/ramfs.h>
 static const struct {
@@ -20,7 +23,6 @@ static const struct {
 #define files (&host_files)
 #else
 #include <os/module_services.h>
-#include <os/console.h>
 #include <os/disk_manager.h>
 static struct os_module_ref_v1 ram_ref, fat_ref;
 static const struct os_files_module_v1 *provider(uint32_t id, struct os_module_ref_v1 *ref) {
@@ -99,6 +101,33 @@ unsigned os_shell_files_remove_path_v1(unsigned tty, const char *path, size_t le
 #endif
     return files->remove_path ? files->remove_path(tty, path, len, recursive, force,
                                                    directory, lang, emit, ctx) : 0;
+}
+
+int32_t os_shell_files_redirect_v1(unsigned tty, bool append, const char *path, uint32_t path_len,
+                                   const uint8_t *bytes, uint32_t bytes_len) {
+    if (tty >= OS_CONSOLE_COUNT) return OS_VFS_INVALID;
+    const uint32_t mode = append ? OS_VFS_WRITE_APPEND_V1 : OS_VFS_WRITE_OVERWRITE_V1;
+#ifdef OS_SHELL_HOST_TEST
+    /* The pinned host Shell links only its RAMFS provider. Guest tests
+     * exercise the actual module lease and VFS namespace below. */
+    return os_ramfs_atomic_write_v1(mode, (const uint8_t *)path, path_len, bytes, bytes_len);
+#else
+    /* The serialized TTY pump owns both selections for the duration.
+     * Do not fall back to RAMFS when the Shell selected another root. */
+    if (!files || files->persistent || !ram_ref.token || &files->abi != ram_ref.iface)
+        return OS_VFS_UNAVAILABLE;
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1,
+                             sizeof(struct os_vfs_module_v1), &ref) != OS_MODULE_OK)
+        return OS_VFS_UNAVAILABLE;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    /* Synchronous write; no owner token retained or exposed to the caller. */
+    const int32_t rc = vfs->write_file_path
+        ? vfs->write_file_path((uint64_t)tty + 1, mode, path, path_len, bytes, bytes_len)
+        : OS_VFS_UNAVAILABLE;
+    (void)os_module_release_v1(ref.token);
+    return rc;
+#endif
 }
 
 bool os_shell_files_read_dir_v1(unsigned tty, const char *path, size_t len,

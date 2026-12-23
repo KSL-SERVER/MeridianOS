@@ -11,6 +11,7 @@ enum {
     OS_VFS_DIR_HANDLES_MAX_V1 = 4, OS_VFS_DIR_ENTRIES_MAX_V1 = 32, OS_VFS_NAME_MAX_V1 = 31,
     OS_VFS_DIRENT_FILE_V1 = 1, OS_VFS_DIRENT_DIR_V1 = 2,
     OS_VFS_WRITE_CREATE_ONLY_V1 = 1, OS_VFS_WRITE_REPLACE_ONLY_V1 = 2,
+    OS_VFS_WRITE_OVERWRITE_V1 = 4, OS_VFS_WRITE_APPEND_V1 = 8,
 };
 
 enum os_vfs_status_v1 {
@@ -180,12 +181,14 @@ struct os_vfs_module_v1 {
 
     /* Optional trusted-kernel tail. Atomically publish the complete bytes
      * of one regular file in volatile RAMFS, by canonical absolute path
-     * (existing parents, names <=31 bytes). No handle, append or durable
-     * write. Exactly one write mode: CREATE_ONLY requires a missing leaf
-     * (EXISTS for a regular file), REPLACE_ONLY requires a present file.
-     * An active editor reservation returns BUSY. A full provider rejects
-     * new leaves, but replacement needs no additional slot. Up to 1024
-     * arbitrary bytes; NULL bytes is allowed only for bytes_len=0.
+     * (existing parents, names <=31 bytes). No handle or durable write.
+     * Exactly one mode: CREATE_ONLY requires a missing leaf (EXISTS for a
+     * regular file), REPLACE_ONLY requires a present file. OVERWRITE creates
+     * or replaces. APPEND creates or concatenates to the present bytes in
+     * the same transaction, without adding delimiters. An active editor
+     * reservation returns BUSY. A full provider rejects new leaves, but
+     * updating an existing file needs no additional slot. The resulting
+     * file may contain up to 1024 bytes. NULL is allowed only for len=0.
      * Validation and reservation precede publication. Earlier snapshots
      * retain their original bytes and metadata. owner is a nonzero caller
      * label, not a credential. No write is dispatched for a bound ext4

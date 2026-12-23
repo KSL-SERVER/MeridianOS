@@ -112,6 +112,64 @@ static const char *env_value_tail(const char *line) {
 }
 #endif
 
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+static bool redirect_target_char(char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') || ch == '/' || ch == '.' || ch == '_' || ch == '-';
+}
+
+static bool redirect_protected(const char *path) {
+    static const char *const protected[] = {"/mnt", "/boot", "/dev", "/proc", "/sys"};
+    if (!path[1]) return true;
+    for (size_t i = 0; i < sizeof protected / sizeof protected[0]; ++i) {
+        const char *key = protected[i], *p = path;
+        while (*key && *key == *p) { ++key; ++p; }
+        if (!*key && (!*p || *p == '/')) return true;
+    }
+    return false;
+}
+
+static void echo_redirect(struct os_shell *s, const char *text) {
+    /* Nothing except this explicit mode sees a file operator. Its sole
+     * '>' token has a space on either side, or begins the empty payload. */
+    const char *separator = text;
+    while (*separator && *separator != '>') ++separator;
+    if (!*separator || (separator != text && separator[-1] != ' ')) goto syntax;
+    const bool append = separator[1] == '>';
+    const char *target = separator + (append ? 2 : 1);
+    if (*target != ' ') goto syntax;
+    while (*target == ' ') ++target;
+    if (*target != '/') goto syntax;
+    size_t target_len = 0;
+    while (redirect_target_char(target[target_len])) ++target_len;
+    if (target[target_len] || target_len > OS_VFS_PATH_MAX_V1) goto syntax;
+    if (redirect_protected(target)) {
+        msg(s, "Output target is protected.\n");
+        return;
+    }
+
+    size_t n = (size_t)(separator - text);
+    if (n) --n; /* consume exactly one space before the operator */
+    uint8_t data[OS_TTY_LINE_MAX];
+    if (n >= sizeof data) goto syntax;
+    for (size_t i = 0; i < n; ++i) data[i] = (uint8_t)text[i];
+    data[n++] = '\n';
+    switch (os_shell_files_redirect_v1(s->index, append, target, (uint32_t)target_len, data, (uint32_t)n)) {
+    case OS_VFS_OK: msg(s, "Saved to RAMFS.\n"); break;
+    case OS_VFS_BUSY: msg(s, "Output target is in use.\n"); break;
+    case OS_VFS_RANGE: msg(s, "Output file exceeds 1024 bytes.\n"); break;
+    case OS_VFS_FULL: msg(s, "RAMFS has no free file slot.\n"); break;
+    case OS_VFS_READ_ONLY: case OS_VFS_UNAVAILABLE: msg(s, "RAMFS output unavailable.\n"); break;
+    case OS_VFS_INVALID: case OS_VFS_IS_DIR: case OS_VFS_NOT_DIR: case OS_VFS_NOT_FOUND:
+        msg(s, "Invalid output target.\n"); break;
+    default: msg(s, "RAMFS output failed.\n"); break;
+    }
+    return;
+syntax:
+    msg(s, "Usage: echo -o [text] > /file or >> /file\n");
+}
+#endif
+
 static void echo_command(struct os_shell *s, const char *line, const char *text, struct os_termios attrs) {
     const bool on = equal(line, "echo on");
     if (on || equal(line, "echo off")) {
@@ -125,6 +183,13 @@ static void echo_command(struct os_shell *s, const char *line, const char *text,
     }
     if (text[0] == '-' && text[1] == '-' && (!text[2] || text[2] == ' ')) {
         text += 2 + (text[2] == ' ');
+    } else if (text[0] == '-' && text[1] == 'o' && (!text[2] || text[2] == ' ')) {
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+        echo_redirect(s, text + 2 + (text[2] == ' '));
+#else
+        msg(s, "RAMFS output unavailable.\n");
+#endif
+        return;
     } else if (text[0] == '-' && text[1] == 'v' && (!text[2] || text[2] == ' ')) {
 #if OS_SHELL_TOOLS
         text += 2 + (text[2] == ' ');

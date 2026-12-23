@@ -260,7 +260,7 @@ pub unsafe extern "C" fn os_vfs_write_file_path_v1(
     owner: u64, mode: u32, path: *const u8, len: u32,
     bytes: *const u8, bytes_len: u32,
 ) -> i32 {
-    if owner == 0 || !matches!(mode, WRITE_CREATE_ONLY | WRITE_REPLACE_ONLY) { return INVALID; }
+    if owner == 0 || !valid_write_mode(mode) { return INVALID; }
     if bytes_len as usize > BYTES_MAX { return RANGE; }
     if bytes_len != 0 && bytes.is_null() { return INVALID; }
     let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };

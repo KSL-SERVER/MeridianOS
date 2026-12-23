@@ -78,7 +78,7 @@ struct Fs {
 #[derive(Clone, Copy)]
 enum Message {
     Syntax, Missing, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
-    Full, TooLong, Cycle, Saved, Cancelled, Empty, Capacity,
+    Full, TooLong, TooLarge, Cycle, Saved, Cancelled, Empty, Capacity,
 }
 
 use Message::*;
@@ -97,6 +97,7 @@ impl Message {
             NotEmpty => ("Directory not empty.\n", "目录非空。\n", "目錄非空。\n"),
             Full => ("RAMFS full.\n", "内存盘已满。\n", "記憶體磁碟已滿。\n"),
             TooLong => ("Name exceeds 31 bytes.\n", "名称超过 31 字节。\n", "名稱超過 31 位元組。\n"),
+            TooLarge => ("File exceeds 1024 bytes.\n", "文件超过 1024 字节。\n", "檔案超過 1024 位元組。\n"),
             Cycle => ("Cannot move a directory into itself.\n", "不能移到自身目录内。\n", "不能移到自身目錄內。\n"),
             Saved => ("Saved in RAM.\n", "已保存到内存。\n", "已儲存到記憶體。\n"),
             Cancelled => ("Edit cancelled.\n", "已取消编辑。\n", "已取消編輯。\n"),
@@ -219,6 +220,8 @@ impl Fs {
             (vfs::WRITE_CREATE_ONLY, Some(_)) => return Err(Exists),
             (vfs::WRITE_REPLACE_ONLY, Some(id)) => id,
             (vfs::WRITE_REPLACE_ONLY, None) => return Err(Missing),
+            (vfs::WRITE_OVERWRITE | vfs::WRITE_APPEND, Some(id)) => id,
+            (vfs::WRITE_OVERWRITE | vfs::WRITE_APPEND, None) => self.free()?,
             _ => return Err(Invalid),
         };
         // Assemble the entire fixed-size node before changing the tree.
@@ -226,6 +229,10 @@ impl Fs {
         let mut staged = Node::EMPTY;
         staged.kind = FILE;
         staged.rename(place.parent, place.name);
+        if mode == vfs::WRITE_APPEND {
+            if let Some(old) = place.id { staged.body = self.get(old)?.body; }
+        }
+        if bytes.len() > BLOCK - staged.body.used { return Err(TooLarge); }
         staged.body.append(bytes);
         *self.get_mut(id)? = staged;
         Ok(())
@@ -629,7 +636,7 @@ pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
 pub unsafe extern "C" fn os_ramfs_atomic_write_v1(
     mode: u32, path: *const u8, len: u32, bytes: *const u8, bytes_len: u32,
 ) -> i32 {
-    if !matches!(mode, vfs::WRITE_CREATE_ONLY | vfs::WRITE_REPLACE_ONLY) { return vfs::INVALID; }
+    if !vfs::valid_write_mode(mode) { return vfs::INVALID; }
     if bytes_len as usize > BLOCK { return vfs::RANGE; }
     if bytes_len != 0 && bytes.is_null() { return vfs::INVALID; }
     let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
@@ -647,6 +654,7 @@ pub unsafe extern "C" fn os_ramfs_atomic_write_v1(
             Err(Busy) => vfs::BUSY,
             Err(Full) => vfs::FULL,
             Err(Exists) => vfs::EXISTS,
+            Err(TooLarge) => vfs::RANGE,
             Err(_) => vfs::INVALID,
         };
         true
