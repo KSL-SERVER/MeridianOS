@@ -67,6 +67,28 @@ pub struct Reference {
     token: u64,
 }
 
+#[cfg(os_module_stop_diag)]
+#[repr(C)]
+pub struct StopSnapshot {
+    id: u32,
+    flags: u32,
+    stop_status: i32,
+    ref_count: u32,
+    dependent_count: u32,
+    dependent_ids: [u32; MODULES - 1],
+}
+
+#[cfg(os_module_stop_diag)]
+const _: () = assert!(size_of::<StopSnapshot>() == 80);
+
+#[cfg(os_module_stop_diag)]
+impl StopSnapshot {
+    const EMPTY: Self = Self {
+        id: 0, flags: 0, stop_status: 0, ref_count: 0, dependent_count: 0,
+        dependent_ids: [0; MODULES - 1],
+    };
+}
+
 #[derive(Clone, Copy)]
 struct Module {
     id: u32,
@@ -285,6 +307,32 @@ impl Registry {
         OK
     }
 
+    #[cfg(os_module_stop_diag)]
+    fn stop_snapshot(&self, id: u32, out: &mut StopSnapshot) -> i32 {
+        let Some(index) = self.lookup(id) else { return MISSING; };
+        let Some(module) = self.modules.get(index) else { return INVALID; };
+        let mut snap = StopSnapshot { id, flags: module.flags, ..StopSnapshot::EMPTY };
+        if !module.active {
+            snap.stop_status = NOT_ACTIVE;
+        } else {
+            snap.ref_count = self.leases.iter().filter(|r| r.token != 0 && r.index == index).count() as u32;
+            for dependent in self.modules.iter().take(self.count) {
+                if dependent.active && dependent.deps.iter().take(dependent.dep_count).any(|d| d.id == id) {
+                    let Some(next) = snap.dependent_ids.get_mut(snap.dependent_count as usize)
+                        else { return INVALID; };
+                    *next = dependent.id;
+                    snap.dependent_count += 1;
+                }
+            }
+            snap.stop_status = if module.flags & (REQUIRED | PINNED) != 0 { PINNED_ERROR }
+                else if snap.ref_count != 0 || snap.dependent_count != 0 { BUSY }
+                else if !self.order.iter().take(self.running).any(|&i| i == index) { INVALID }
+                else { OK };
+        }
+        *out = snap;
+        OK
+    }
+
     fn acquire(&mut self, id: u32, version: u32, min_size: u32, out: &mut Reference) -> i32 {
         let Some(index) = self.lookup(id) else { return MISSING; };
         let Some(m) = self.modules.get(index) else { return INVALID; };
@@ -408,6 +456,21 @@ pub extern "C" fn os_module_active_v1(id: u32) -> bool {
         i32::from(r.phase == Phase::Ready &&
             r.lookup(id).and_then(|i| r.modules.get(i)).is_some_and(|m| m.active))
     }) == 1
+}
+
+/// # Safety
+/// Nonnull, aligned output is valid, writable and disjoint from registry,
+/// descriptors and borrowed service tables. It may be uninitialized.
+#[cfg(os_module_stop_diag)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_module_stop_snapshot_v1(id: u32, out: *mut StopSnapshot) -> i32 {
+    if !aligned(out) { return INVALID; }
+    unsafe { out.write(StopSnapshot::EMPTY); }
+    with_registry(|r| {
+        if r.phase != Phase::Ready { return NOT_ACTIVE; }
+        // The output is initialized above. Error paths leave it all zero.
+        r.stop_snapshot(id, unsafe { &mut *out })
+    })
 }
 
 /// # Safety

@@ -90,6 +90,14 @@ SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_EXT4_PROBE=$(EXT4_PROBE) -DO
 ifeq ($(EDU_VTD_PLAN),1)
 SHELL_FLAGS += -DOS_EDU_VTD_PLAN=1
 endif
+# Trusted built-in module diagnostic; no consumer runs automatically.
+MODULE_STOP_DIAG ?= 0
+ifeq ($(MODULE_STOP_DIAG),1)
+SHELL_FLAGS += -DOS_MODULE_STOP_DIAG=1
+MODULE_STOP_DIAG_LINK := /include:os_module_stop_snapshot_v1
+else ifneq ($(MODULE_STOP_DIAG),0)
+$(error MODULE_STOP_DIAG must be 0 or 1)
+endif
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 LIVE_STORAGE_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG) -DOS_MBR_CHAIN_DIAG=$(MBR_CHAIN_DIAG) -DOS_GPT_COPY_DIAG=$(GPT_COPY_DIAG)
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
@@ -810,6 +818,11 @@ $(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/pipe.rs.obj: src/kernel/byte_ring.rs
 
+$(BUILD)/obj/src/kernel/module.rs.obj: $(SHELL_CONFIG)
+ifeq ($(MODULE_STOP_DIAG),1)
+$(BUILD)/obj/src/kernel/module.rs.obj: RUST_MODULE_FLAGS += --cfg os_module_stop_diag
+endif
+
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $(RUST_MODULE_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
@@ -832,7 +845,7 @@ $(EFI): $(OBJECTS) Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
 		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(BUILD)/kernel.map \
-		/debug /pdb:$(BUILD)/kernel.pdb /pdbaltpath:kernel.pdb /out:$@ $(OBJECTS)
+		/debug /pdb:$(BUILD)/kernel.pdb /pdbaltpath:kernel.pdb $(MODULE_STOP_DIAG_LINK) /out:$@ $(OBJECTS)
 
 $(BIOS_LAYOUT): $(TOOLS)/scripts/bios_image.py $(EFI)
 	$(PYTHON) -B $< layout $(EFI) $@
@@ -927,7 +940,7 @@ endif
 $(LIVE_EFI): $(LIVE_OBJECTS) Makefile $(SHELL_CONFIG)
 	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
 		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(LIVE)/kernel.map \
-		/debug /pdb:$(LIVE)/kernel.pdb /pdbaltpath:kernel.pdb /out:$@ $(LIVE_OBJECTS)
+		/debug /pdb:$(LIVE)/kernel.pdb /pdbaltpath:kernel.pdb $(MODULE_STOP_DIAG_LINK) /out:$@ $(LIVE_OBJECTS)
 
 $(LIVE)/bios-kernel.inc: $(TOOLS)/scripts/bios_image.py $(LIVE_EFI)
 	$(PYTHON) -B $< layout $(LIVE_EFI) $@

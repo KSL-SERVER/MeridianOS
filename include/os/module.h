@@ -74,6 +74,32 @@ int os_module_start_v1(uint32_t id);
 int os_module_stop_v1(uint32_t id);
 bool os_module_active_v1(uint32_t id);
 
+#if defined(OS_MODULE_STOP_DIAG) && OS_MODULE_STOP_DIAG
+enum { OS_MODULE_STOP_DEPENDENTS_V1 = OS_MODULE_MAX - 1 };
+/* Fixed 80-byte copy. flags uses OS_MODULE_REQUIRED/OS_MODULE_PINNED.
+ * stop_status is the old stop decision at observation time, with its
+ * usual priority. ref_count counts live leases (not dependency edges).
+ * dependent_ids lists active direct dependants in registration order;
+ * unused entries are zero. The fields may describe simultaneous blockers.
+ * No pointers, lease tokens, callbacks, queries of device state or holds. */
+struct os_module_stop_snapshot_v1 {
+    uint32_t id, flags;
+    int32_t stop_status;
+    uint32_t ref_count, dependent_count;
+    uint32_t dependent_ids[OS_MODULE_STOP_DEPENDENTS_V1];
+};
+
+/* Trusted boot/serialized kernel context, not IRQ or a registry callback.
+ * On a successful query (OK) a selected inactive module has stop_status
+ * NOT_ACTIVE. A missing registered id returns MISSING; a not-ready registry
+ * returns NOT_ACTIVE; guard contention/reentry returns BUSY, not a snapshot.
+ * A valid aligned writable out, disjoint from registry and borrowed tables,
+ * is zero on query failure. Null or unaligned returns INVALID, no writes.
+ * This is not permission to stop later; actual stop repeats its own
+ * check, with all original behavior and callback ordering unchanged. */
+int os_module_stop_snapshot_v1(uint32_t id, struct os_module_stop_snapshot_v1 *out);
+#endif
+
 /* out must point to valid writable storage. It is changed only on success.
  * Do not use iface or any pointers borrowed from it after release. */
 int os_module_acquire_v1(uint32_t id, uint32_t version, uint32_t min_size,
