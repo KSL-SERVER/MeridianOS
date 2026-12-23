@@ -222,6 +222,13 @@ else ifneq ($(IPC_ENDPOINTS),0)
 $(error IPC_ENDPOINTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
+EVENT_SETS ?= 1
+ifeq ($(EVENT_SETS),1)
+OBJECTS += $(BUILD)/obj/src/kernel/event_set.rs.obj
+else ifneq ($(EVENT_SETS),0)
+$(error EVENT_SETS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_EVENT_SETS=$(EVENT_SETS)
 ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj

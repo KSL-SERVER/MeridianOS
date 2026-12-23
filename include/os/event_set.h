@@ -1,0 +1,60 @@
+#ifndef OS_EVENT_SET_H
+#define OS_EVENT_SET_H
+
+#include <stdint.h>
+
+/* Private kernel v1, linked with EVENT_SETS=1. Trusted BSP scheduler threads
+ * with IRQs enabled only, never IRQ/NMI. IDs are nonzero kernel-assigned
+ * object identities, not credentials. The caller provides its own assigned
+ * identity; never accept one from users. Operations neither sleep nor
+ * allocate and internally serialize with a short preemption guard. No
+ * source, service loop or scheduler callback is implicitly installed. */
+enum {
+    OS_EVENT_SETS_V1 = 4, OS_EVENT_SOURCES_V1 = 8, OS_EVENT_COMPLETIONS_V1 = 8
+};
+enum { OS_EVENT_READABLE_V1 = 1, OS_EVENT_WRITABLE_V1 = 2 };
+enum {
+    OS_EVENT_OK, OS_EVENT_CONTEXT, OS_EVENT_INVALID, OS_EVENT_STALE,
+    OS_EVENT_DENIED, OS_EVENT_LIMIT, OS_EVENT_FULL, OS_EVENT_EMPTY, OS_EVENT_TIMEOUT
+};
+#define OS_EVENT_NO_DEADLINE_V1 UINT64_MAX
+
+struct os_event_token_v1 { uint64_t token; uint32_t status, reserved; };
+struct os_event_ready_v1 { uint64_t source; uint32_t flags, reserved; };
+struct os_event_completion_v1 { uint64_t source, request; uint32_t code, reserved; };
+struct os_event_poll_v1 {
+    uint32_t status, ready;
+    struct os_event_completion_v1 completion;
+    struct os_event_ready_v1 sources[OS_EVENT_SOURCES_V1];
+};
+
+/* Set owner alone registers/removes sources, closes, or polls its set.
+ * A producer may only update its registered source. Source and set tokens
+ * are separately issued, never reused, and checked together. Remove a
+ * source before retiring its producer ID. Closing a set or removing a
+ * source permanently invalidates its respective tokens and discards its
+ * pending events; late publication then returns STALE without side effects. */
+struct os_event_token_v1 os_event_open_v1(uint64_t owner);
+uint32_t os_event_close_v1(uint64_t owner, uint64_t set);
+struct os_event_token_v1 os_event_add_v1(uint64_t owner, uint64_t set, uint64_t producer);
+uint32_t os_event_remove_v1(uint64_t owner, uint64_t set, uint64_t source);
+
+/* Replace the current readiness level (zero clears it). Poll does not
+ * clear it or reserve an I/O operation; recheck the authoritative
+ * producer before acting. Intermediate levels may coalesce. */
+uint32_t os_event_ready_v1(uint64_t producer, uint64_t set, uint64_t source, uint32_t flags);
+/* Publish a completion for a specific nonzero, producer-owned request ID.
+ * Code is opaque to this service. The producer is responsible for posting
+ * once and for retaining/retrying on FULL; no unread entry is overwritten.
+ * Removal/close intentionally discard entries, never report request success. */
+uint32_t os_event_complete_v1(uint64_t producer, uint64_t set, uint64_t source,
+                              uint64_t request, uint32_t code);
+
+/* Snapshot all current ready sources and dequeue at most one FIFO completion.
+ * Zero completion.source means no completion; unused output is always zero.
+ * With no events, TIMEOUT if the absolute os_ticks() deadline has arrived,
+ * otherwise EMPTY (including NO_DEADLINE). Pending events win over expiry.
+ * This is a nonblocking poll, not a sleep, wait registration or wakeup API. */
+struct os_event_poll_v1 os_event_poll_v1(uint64_t owner, uint64_t set, uint64_t deadline);
+
+#endif

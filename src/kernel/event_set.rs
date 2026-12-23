@@ -1,0 +1,223 @@
+#![no_std]
+
+// See include/os/event_set.h for trusted-caller and publication contracts.
+use core::{cell::UnsafeCell, mem::size_of};
+
+const SETS: usize = 4;
+const SOURCES: usize = 8;
+const COMPLETIONS: usize = 8;
+const READY_MASK: u32 = 3;
+
+const OK: u32 = 0;
+const CONTEXT: u32 = 1;
+const INVALID: u32 = 2;
+const STALE: u32 = 3;
+const DENIED: u32 = 4;
+const LIMIT: u32 = 5;
+const FULL: u32 = 6;
+const EMPTY: u32 = 7;
+const TIMEOUT: u32 = 8;
+
+extern "C" {
+    fn os_preempt_disable_v1() -> bool;
+    fn os_preempt_enable_v1() -> bool;
+    fn os_ticks() -> u64;
+}
+
+#[repr(C)]
+pub struct Token { token: u64, status: u32, reserved: u32 }
+impl Token {
+    fn from(result: Result<u64, u32>) -> Self {
+        match result {
+            Ok(token) => Self { token, status: OK, reserved: 0 },
+            Err(status) => Self { token: 0, status, reserved: 0 },
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Ready { source: u64, flags: u32, reserved: u32 }
+const NOT_READY: Ready = Ready { source: 0, flags: 0, reserved: 0 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Completion { source: u64, request: u64, code: u32, reserved: u32 }
+const NO_COMPLETION: Completion = Completion { source: 0, request: 0, code: 0, reserved: 0 };
+
+#[repr(C)]
+pub struct Poll {
+    status: u32,
+    ready: u32,
+    completion: Completion,
+    sources: [Ready; SOURCES],
+}
+const _: () = assert!(size_of::<Token>() == 16 && size_of::<Ready>() == 16 &&
+                      size_of::<Completion>() == 24 && size_of::<Poll>() == 160);
+
+impl Poll {
+    fn empty(status: u32) -> Self {
+        Self { status, ready: 0, completion: NO_COMPLETION, sources: [NOT_READY; SOURCES] }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Source { producer: u64, ready: Ready }
+const NO_SOURCE: Source = Source { producer: 0, ready: NOT_READY };
+
+#[derive(Clone, Copy)]
+struct Set {
+    token: u64,
+    owner: u64,
+    sources: [Source; SOURCES],
+    completions: [Completion; COMPLETIONS],
+}
+const NO_SET: Set =
+    Set { token: 0, owner: 0, sources: [NO_SOURCE; SOURCES], completions: [NO_COMPLETION; COMPLETIONS] };
+
+impl Set {
+    fn own(&mut self, owner: u64) -> Result<&mut Self, u32> {
+        if self.owner == owner { Ok(self) } else { Err(DENIED) }
+    }
+
+    fn source(&mut self, token: u64) -> Result<&mut Source, u32> {
+        if token == 0 { return Err(INVALID); }
+        self.sources.iter_mut().find(|s| s.ready.source == token).ok_or(STALE)
+    }
+
+    fn produced_by(&mut self, producer: u64, token: u64) -> Result<&mut Source, u32> {
+        let s = self.source(token)?;
+        if s.producer == producer { Ok(s) } else { Err(DENIED) }
+    }
+
+    fn purge(&mut self, retired: u64) {
+        let mut compact = [NO_COMPLETION; COMPLETIONS];
+        for (out, entry) in compact.iter_mut().zip(self.completions.iter().filter(
+            |e| e.source != 0 && e.source != retired,
+        )) {
+            *out = *entry;
+        }
+        self.completions = compact;
+    }
+
+    fn poll(&mut self, deadline: u64) -> Poll {
+        let mut result = Poll::empty(OK);
+        for (out, src) in result.sources.iter_mut().zip(self.sources.iter().filter(
+            |s| s.ready.flags != 0,
+        )) {
+            *out = src.ready;
+            result.ready += 1;
+        }
+        let [first, rest @ ..] = &self.completions;
+        result.completion = *first;
+        if first.source != 0 {
+            // Packed FIFO; no slot can be partially committed or skipped.
+            let mut compact = [NO_COMPLETION; COMPLETIONS];
+            for (out, entry) in compact.iter_mut().zip(rest.iter()) { *out = *entry; }
+            self.completions = compact;
+        } else if result.ready == 0 {
+            result.status = if deadline != u64::MAX && unsafe { os_ticks() } >= deadline {
+                TIMEOUT
+            } else {
+                EMPTY
+            };
+        }
+        result
+    }
+}
+
+struct State { issued: u64, sets: [Set; SETS] }
+struct Service(UnsafeCell<State>);
+// SAFETY: only the guarded BSP scheduler thread borrows this state. The
+// borrow ends before releasing preemption; no IRQ or callback may enter it
+// while borrowed, and nothing here invokes a user-supplied function.
+unsafe impl Sync for Service {}
+static SERVICE: Service = Service(UnsafeCell::new(State { issued: 0, sets: [NO_SET; SETS] }));
+
+fn guarded<T>(identity: u64, f: impl FnOnce(&mut State) -> Result<T, u32>) -> Result<T, u32> {
+    if identity == 0 { return Err(INVALID); }
+    unsafe {
+        if !os_preempt_disable_v1() { return Err(CONTEXT); }
+        let result = f(&mut *SERVICE.0.get());
+        os_preempt_enable_v1();
+        result
+    }
+}
+
+fn status(result: Result<(), u32>) -> u32 { result.err().unwrap_or(OK) }
+
+impl State {
+    fn set(&mut self, token: u64) -> Result<&mut Set, u32> {
+        if token == 0 { return Err(INVALID); }
+        self.sets.iter_mut().find(|set| set.token == token).ok_or(STALE)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_open_v1(owner: u64) -> Token {
+    Token::from(guarded(owner, |state| {
+        let token = state.issued.checked_add(1).ok_or(LIMIT)?;
+        let set = state.sets.iter_mut().find(|s| s.token == 0).ok_or(LIMIT)?;
+        *set = Set { token, owner, ..NO_SET };
+        state.issued = token;
+        Ok(token)
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_close_v1(owner: u64, set: u64) -> u32 {
+    status(guarded(owner, |state| {
+        *state.set(set)?.own(owner)? = NO_SET;
+        Ok(())
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_add_v1(owner: u64, set: u64, producer: u64) -> Token {
+    Token::from(guarded(owner, |state| {
+        if producer == 0 { return Err(INVALID); }
+        let token = state.issued.checked_add(1).ok_or(LIMIT)?;
+        let set = state.set(set)?.own(owner)?;
+        let s = set.sources.iter_mut().find(|s| s.ready.source == 0).ok_or(LIMIT)?;
+        *s = Source { producer, ready: Ready { source: token, ..NOT_READY } };
+        state.issued = token;
+        Ok(token)
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_remove_v1(owner: u64, set: u64, source: u64) -> u32 {
+    status(guarded(owner, |state| {
+        let set = state.set(set)?.own(owner)?;
+        *set.source(source)? = NO_SOURCE;
+        set.purge(source);
+        Ok(())
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_ready_v1(producer: u64, set: u64, source: u64, flags: u32) -> u32 {
+    status(guarded(producer, |state| {
+        if flags & !READY_MASK != 0 { return Err(INVALID); }
+        state.set(set)?.produced_by(producer, source)?.ready.flags = flags;
+        Ok(())
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_complete_v1(producer: u64, set: u64, source: u64,
+                                       request: u64, code: u32) -> u32 {
+    status(guarded(producer, |state| {
+        if request == 0 { return Err(INVALID); }
+        let set = state.set(set)?;
+        set.produced_by(producer, source)?;
+        let slot = set.completions.iter_mut().find(|e| e.source == 0).ok_or(FULL)?;
+        *slot = Completion { source, request, code, reserved: 0 };
+        Ok(())
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn os_event_poll_v1(owner: u64, set: u64, deadline: u64) -> Poll {
+    guarded(owner, |state| Ok(state.set(set)?.own(owner)?.poll(deadline))).unwrap_or_else(Poll::empty)
+}
