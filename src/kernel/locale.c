@@ -56,6 +56,12 @@ static const struct message {
      "\n切換終端: Alt+F1/F2 或序列埠 Ctrl+] 後按 1/2。\n輸入 help 查看指令。\n"},
     {" (system)\n", " (系统)\n", " (系統)\n"},
     {"System clock unavailable.\n", "系统时钟不可用。\n", "系統時鐘無法使用。\n"},
+#if OS_SHELL_TOOLS && OS_CIVIL_TIME
+    {"Usage: date local +/-HH:MM 12h|24h\n",
+     "用法: date local +/-HH:MM 12h|24h\n", "用法: date local +/-HH:MM 12h|24h\n"},
+    {" AM", " 上午", " 上午"},
+    {" PM", " 下午", " 下午"},
+#endif
     {"RTC clock unavailable.\n", "实时时钟不可用。\n", "即時時鐘無法使用。\n"},
     {"Unknown command. Type help.\n", "未知命令。请输入 help。\n", "未知指令。請輸入 help。\n"},
     {"RAMFS output unavailable.\n", "RAMFS 输出不可用。\n", "RAMFS 輸出無法使用。\n"},

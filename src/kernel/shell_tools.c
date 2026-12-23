@@ -1,5 +1,8 @@
 #include <os_build_version.h>
 #include <os/clock.h>
+#if OS_CIVIL_TIME
+#include <os/civil_time.h>
+#endif
 #include <os/config.h>
 #include <os/edu_msi.h>
 #include <os/rp_msix.h>
@@ -407,7 +410,8 @@ static void show_calendar(struct os_shell *s, struct os_calendar dt, const char 
     number(s, dt.year, 10, 4); put(s, "-"); number(s, dt.month, 10, 2);
     put(s, "-"); number(s, dt.day, 10, 2); put(s, " ");
     number(s, dt.hour, 10, 2); put(s, ":"); number(s, dt.minute, 10, 2);
-    put(s, ":"); number(s, dt.second, 10, 2); msg(s, source);
+    put(s, ":"); number(s, dt.second, 10, 2);
+    if (source) msg(s, source);
 }
 
 static void show_clock(struct os_shell *s, bool raw_rtc) {
@@ -421,6 +425,44 @@ static void show_clock(struct os_shell *s, bool raw_rtc) {
         msg(s, "System clock unavailable.\n");
     }
 }
+
+#if OS_CIVIL_TIME
+static int date_pair(const char *digits) {
+    const unsigned a = (unsigned)(digits[0] - '0'), b = (unsigned)(digits[1] - '0');
+    return a < 10 && b < 10 ? (int)(10 * a + b) : -1;
+}
+
+static void show_local_clock(struct os_shell *s, const char *tail) {
+    if (*tail != ' ') goto usage;
+    const char *arg = tail + 1;
+    if (env_length(arg) != 10 || (*arg != '+' && *arg != '-') ||
+        arg[3] != ':' || arg[6] != ' ') goto usage;
+    const int hh = date_pair(arg + 1), mm = date_pair(arg + 4);
+    if (hh < 0 || mm < 0 || mm > 59 || hh * 60 + mm > OS_CIVIL_MAX_OFFSET_MINUTES)
+        goto usage;
+    const unsigned mode = equal(arg + 7, "12h") ? OS_CIVIL_12H :
+                          equal(arg + 7, "24h") ? OS_CIVIL_24H : 0;
+    if (!mode) goto usage;
+    const int minutes = (hh * 60 + mm) * (*arg == '-' ? -1 : 1);
+    const struct os_civil_time_v1 local =
+        os_time_civil_v1(os_clock_realtime_ns_v1(), minutes, mode);
+    if (local.status != OS_CIVIL_OK) {
+        msg(s, "System clock unavailable.\n");
+        return;
+    }
+    const struct os_calendar dt = {local.year, local.month, local.day, local.display_hour,
+                                   local.minute, local.second};
+    show_calendar(s, dt, local.meridiem == OS_CIVIL_AM ? " AM" :
+                         local.meridiem == OS_CIVIL_PM ? " PM" : NULL);
+    put(s, " UTC");
+    if (!minutes) put(s, "+00:00");
+    else (void)os_chardev_write(&s->device, arg, 6);
+    put(s, "\n");
+    return;
+usage:
+    msg(s, "Usage: date local +/-HH:MM 12h|24h\n");
+}
+#endif
 
 #ifndef OS_SHELL_HOST_TEST
 static void print_guid(struct os_shell *s, const uint8_t id[16]) {
@@ -559,6 +601,11 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, ":"); number(s, total % 60, 10, 2); put(s, "\n");
     } else if (equal(line, "date") || equal(line, "date rtc")) {
         show_clock(s, line[4] != 0);
+#if OS_CIVIL_TIME
+    } else if (env_equal(line, sizeof "date local" - 1, "date local") &&
+               (!line[10] || line[10] == ' ')) {
+        show_local_clock(s, line + 10);
+#endif
     } else if (equal(line, "uname")) {
         put(s, "Meridian OS x86_64\n");
     } else if (equal(line, "whoami")) {

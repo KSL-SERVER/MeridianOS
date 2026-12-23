@@ -43,10 +43,21 @@ static const struct help_topic topics[] = {
     {"uptime", H_SYSTEM, NO_ARGS,
      TR("Show time since boot as hours:minutes:seconds.",
         "显示开机时长（时:分:秒）。", "顯示開機時間長度（時:分:秒）。")},
+#if OS_CIVIL_TIME
+    {"date", H_SYSTEM, TR("[rtc | local +/-HH:MM 12h|24h]", "[rtc | local +/-HH:MM 12h|24h]",
+                          "[rtc | local +/-HH:MM 12h|24h]"),
+     TR("rtc: read the hardware clock. local: set a display offset from -14:00 to +14:00.",
+        "rtc: 读取硬件时钟。local: 指定与 UTC 的偏移（-14:00 到 +14:00）。",
+        "rtc: 讀取硬體時鐘。local: 指定與 UTC 的偏移（-14:00 到 +14:00）。"),
+     TR("Show the system clock or a one-off local display. No settings are saved.",
+        "显示系统时间，或仅本次转换本地时间。不保存设置。",
+        "顯示系統時間，或僅本次轉換本地時間。不儲存設定。")},
+#else
     {"date", H_SYSTEM, TR("[rtc]", "[rtc]", "[rtc]"),
      TR("rtc: read the hardware clock.", "rtc: 读取硬件时钟。", "rtc: 讀取硬體時鐘。"),
      TR("Show the system clock without time zone conversion.",
         "显示系统时钟，不转换时区。", "顯示系統時鐘，不轉換時區。")},
+#endif
     {"uname", H_SYSTEM, NO_ARGS,
      TR("Show the system name and architecture.", "显示系统名称和架构。", "顯示系統名稱與架構。")},
     {"whoami", H_SYSTEM, NO_ARGS,
