@@ -5,6 +5,8 @@
 enum { OS_PTY_PAIRS_V1=4, OS_PTY_RING_V1=128, OS_PTY_TRANSFER_V1=64 };
 enum { OS_PTY_MASTER=1, OS_PTY_SLAVE=2 };
 enum { OS_PTY_RAW=0, OS_PTY_LINE=1, OS_PTY_LINE_ECHO=2, OS_PTY_LINE_MAX=127 };
+/* Optional mode, available only in a PTY_LINE_CLEAR=1 provider. */
+enum { OS_PTY_LINE_CLEAR=3 };
 enum {
     OS_PTY_OK, OS_PTY_UNAVAILABLE, OS_PTY_INVALID, OS_PTY_STALE, OS_PTY_OWNER,
     OS_PTY_LIMIT, OS_PTY_EMPTY, OS_PTY_FULL, OS_PTY_EOF, OS_PTY_CLOSED, OS_PTY_BUSY
@@ -55,7 +57,13 @@ struct os_pty_module_v1 {
      * successful erase, LF on submit. A master write atomically commits
      * pending edits, all completed lines and echo, or returns an error
      * without changing any of them. FULL can also mean the pending line
-     * is full. Slave writes and both reads are unchanged byte streams. */
+     * is full. Slave writes and both reads are unchanged byte streams.
+     * Optional OS_PTY_LINE_CLEAR is LINE without echo, additionally consuming
+     * Ctrl+U (0x15) to erase the whole uncommitted line (empty line is a
+     * no-op). It never emits bytes, signals, EOF or readiness on its own;
+     * a later submit applies the normal rules. A failure later in the same
+     * write rolls back the erase too. Without PTY_LINE_CLEAR=1 selecting
+     * this mode is INVALID. Old modes, including raw 0x15, are unchanged. */
     uint32_t (*set_input)(const void *owner, struct os_pty_handle_v1 slave, uint32_t mode);
     /* Optional tail, present only with PTY_PAIRS=EVENT_SETS=1. The caller
      * must own this live side AND the event set opened with its own kernel

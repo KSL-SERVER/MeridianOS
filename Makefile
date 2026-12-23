@@ -278,6 +278,15 @@ else ifneq ($(PTY_PAIRS),0)
 $(error PTY_PAIRS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_PTY_PAIRS=$(PTY_PAIRS)
+PTY_LINE_CLEAR ?= 0
+ifeq ($(PTY_LINE_CLEAR),1)
+ifneq ($(PTY_PAIRS),1)
+$(error PTY_LINE_CLEAR=1 requires PTY_PAIRS=1)
+endif
+SHELL_FLAGS += -DOS_PTY_LINE_CLEAR_ENABLED=1
+else ifneq ($(PTY_LINE_CLEAR),0)
+$(error PTY_LINE_CLEAR must be 0 or 1)
+endif
 PIPE_PAIRS ?= 1
 ifeq ($(PIPE_PAIRS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/pipe.rs.obj
@@ -664,6 +673,9 @@ $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUS
 endif
 ifeq ($(PTY_WRITABLE),1)
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_writable
+endif
+ifeq ($(PTY_LINE_CLEAR),1)
+$(BUILD)/obj/src/kernel/pty.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_line_clear
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/timer.rs.obj: $(SHELL_CONFIG)
 ifeq ($(MEM_PRESSURE_EVENTS),1)

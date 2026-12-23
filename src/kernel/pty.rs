@@ -16,6 +16,8 @@ const EMPTY: u32 = 6;
 const FULL: u32 = 7;
 const EOF: u32 = 8;
 const CLOSED: u32 = 9;
+#[cfg(os_pty_line_clear)]
+const LINE_CLEAR: u32 = 3;
 
 #[repr(C)]
 pub struct Handle { generation: u64, side: u32, reserved: u32 }
@@ -177,10 +179,14 @@ impl Session {
         let mut out = self.slave.rx;
         let mut echo = self.master.rx;
         let enable_echo = self.mode == 2;
+        #[cfg(not(os_pty_line_clear))]
+        let kill = 256;
+        #[cfg(os_pty_line_clear)]
+        let kill = if self.mode == LINE_CLEAR { 0x15 } else { 256 };
         let result = (|| {
             for &byte in bytes {
-                // ICANON | ICRNL, no ISIG or kill character.
-                let action = unsafe { os_tty_classify_v1(byte as u32, 9, 256, 256, 8, 127) };
+                // ICANON | ICRNL, never ISIG; erase-line is opt-in.
+                let action = unsafe { os_tty_classify_v1(byte as u32, 9, 256, kill, 8, 127) };
                 match action >> 8 {
                     0 if byte.is_ascii_graphic() || byte == b' ' => {
                         if !unsafe { os_tty_edit_v1(&mut trial, byte as u32) } { return Err(FULL); }
@@ -191,6 +197,8 @@ impl Session {
                         if enable_echo { send(&mut echo, b"\x08 \x08")?; }
                     }
                     5 => (), // erase at the beginning: no edit and no echo
+                    #[cfg(os_pty_line_clear)]
+                    4 => trial.discard(), // only the opt-in classifier reports kill
                     3 => {
                         let line = trial.bytes.get(..trial.length as usize).ok_or(INVALID)?;
                         send(&mut out, line)?;
@@ -354,7 +362,10 @@ pub unsafe extern "C" fn os_pty_close_v1(owner: *const c_void, h: Handle) -> u32
 #[no_mangle]
 pub unsafe extern "C" fn os_pty_set_input_v1(owner: *const c_void, h: Handle, mode: u32) -> u32 {
     guarded(|store| {
+        #[cfg(not(os_pty_line_clear))]
         if mode > 2 { return Err(INVALID); }
+        #[cfg(os_pty_line_clear)]
+        if mode > LINE_CLEAR { return Err(INVALID); }
         let s = store.view(owner, &h)?;
         let (_, peer) = s.ends(owner, h.side)?;
         if h.side != 2 { return Err(OWNER); }
