@@ -30,6 +30,19 @@ uint32_t os_ipc_close_v1(uint64_t owner, uint64_t endpoint);
  * The endpoint owner has no implicit send/receive permission. */
 struct os_ipc_token_v1 os_ipc_grant_v1(uint64_t owner, uint64_t endpoint,
                                        uint64_t peer, uint32_t direction);
+/* IPC_RECV_WORKER=1 (off by default): only the endpoint owner can
+ * create a RECV grant tied to one exact live cooperative worker ID.
+ * An existing RECV grant returns BUSY; zero worker returns INVALID;
+ * a system, CPU-only, exited or unknown ID returns STALE. Normal
+ * receive and readable-watch registration also check the actual caller
+ * for this grant (DENIED for another worker; STALE after target exit).
+ * Identity checks never consume data or change readiness on failure.
+ * Worker exit does not run IPC cleanup or change send semantics: the
+ * owner explicitly revokes RECV (clears pending FIFO/terminates the
+ * read source) or closes the endpoint. A grant is never rebound; its
+ * replacement must be created explicitly. Unbound grants are unchanged. */
+struct os_ipc_token_v1 os_ipc_grant_worker_recv_v1(uint64_t owner, uint64_t endpoint,
+                                                  uint64_t peer, uint64_t worker);
 uint32_t os_ipc_revoke_v1(uint64_t owner, uint64_t endpoint, uint32_t direction);
 /* Both grants must be live to send. Revoke/retire of the receiver clears
  * pending data; revoke/retire of the sender preserves committed messages.

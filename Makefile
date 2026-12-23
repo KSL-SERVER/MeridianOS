@@ -292,6 +292,15 @@ else ifneq ($(IPC_ENDPOINTS),0)
 $(error IPC_ENDPOINTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
+IPC_RECV_WORKER ?= 0
+ifeq ($(IPC_RECV_WORKER),1)
+ifneq ($(IPC_ENDPOINTS),1)
+$(error IPC_RECV_WORKER=1 requires IPC_ENDPOINTS=1)
+endif
+SHELL_FLAGS += -DOS_IPC_RECV_WORKER=1
+else ifneq ($(IPC_RECV_WORKER),0)
+$(error IPC_RECV_WORKER must be 0 or 1)
+endif
 IPC_DISCOVERY ?= $(IPC_ENDPOINTS)
 ifeq ($(IPC_DISCOVERY),1)
 ifneq ($(IPC_ENDPOINTS),1)
@@ -641,6 +650,9 @@ $(BUILD)/obj/src/kernel/ipc.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUS
 endif
 ifeq ($(IPC_DISCOVERY),1)
 $(BUILD)/obj/src/kernel/ipc.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_discovery
+endif
+ifeq ($(IPC_RECV_WORKER),1)
+$(BUILD)/obj/src/kernel/ipc.rs.obj: RUST_MODULE_FLAGS += --cfg os_ipc_recv_worker
 endif
 $(BUILD)/obj/src/kernel/ipc.rs.obj: $(SHELL_CONFIG)
 ifeq ($(ANON_VIEWS),1)

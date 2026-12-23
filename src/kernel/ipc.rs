@@ -95,6 +95,8 @@ struct Endpoint {
     owner: u64,
     sender: Grant,
     receiver: Grant,
+    #[cfg(os_ipc_recv_worker)]
+    receiver_worker: u64,
     head: usize,
     count: usize,
     queue: [Message; DEPTH],
@@ -109,6 +111,8 @@ impl Endpoint {
     const fn empty() -> Self {
         Self {
             token: 0, owner: 0, sender: NO_GRANT, receiver: NO_GRANT,
+            #[cfg(os_ipc_recv_worker)]
+            receiver_worker: 0,
             head: 0, count: 0, queue: [ZERO; DEPTH],
             #[cfg(os_ipc_events)]
             watch: NO_WATCH,
@@ -128,6 +132,8 @@ impl Endpoint {
     fn retire_receiver(&mut self) {
         self.clear();
         self.receiver = NO_GRANT;
+        #[cfg(os_ipc_recv_worker)]
+        { self.receiver_worker = 0; }
         #[cfg(os_ipc_events)]
         self.publish(EVENT_CLOSED);
         #[cfg(os_ipc_writable)]
@@ -220,6 +226,10 @@ extern "C" {
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_panic(message: *const c_char) -> !;
+    #[cfg(os_ipc_recv_worker)]
+    fn os_thread_current_v1() -> u64;
+    #[cfg(os_ipc_recv_worker)]
+    fn os_scheduler_coop_worker_live_v1(worker: u64) -> bool;
 }
 
 fn guarded<T>(f: impl FnOnce(&mut Store) -> Result<T, u32>) -> Result<T, u32> {
@@ -256,6 +266,11 @@ impl Store {
         let live = ep.grant(direction)?;
         if grant == 0 || live.token != grant { return Err(STALE); }
         if live.principal != who { return Err(DENIED); }
+        #[cfg(os_ipc_recv_worker)]
+        if direction == 2 && ep.receiver_worker != 0 {
+            if !unsafe { os_scheduler_coop_worker_live_v1(ep.receiver_worker) } { return Err(STALE); }
+            if ep.receiver_worker != unsafe { os_thread_current_v1() } { return Err(DENIED); }
+        }
         Ok(ep)
     }
 }
@@ -313,6 +328,24 @@ pub extern "C" fn os_ipc_grant_v1(owner: u64, endpoint: u64, peer: u64, dir: u32
         let entry = s.owned(owner, endpoint)?.grant(dir)?;
         if entry.token != 0 { return Err(BUSY); }
         *entry = Grant { principal: peer, token: id };
+        s.issued = id;
+        Ok(id)
+    }))
+}
+
+#[cfg(os_ipc_recv_worker)]
+#[no_mangle]
+pub extern "C" fn os_ipc_grant_worker_recv_v1(owner: u64, endpoint: u64, peer: u64,
+                                              worker: u64) -> Token {
+    token(guarded(|s| {
+        s.live(peer)?;
+        let id = s.issued.checked_add(1).ok_or(LIMIT)?;
+        let ep = s.owned(owner, endpoint)?;
+        if ep.receiver.token != 0 { return Err(BUSY); }
+        if worker == 0 { return Err(INVALID); }
+        if !unsafe { os_scheduler_coop_worker_live_v1(worker) } { return Err(STALE); }
+        ep.receiver = Grant { principal: peer, token: id };
+        ep.receiver_worker = worker;
         s.issued = id;
         Ok(id)
     }))

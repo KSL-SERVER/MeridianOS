@@ -69,6 +69,9 @@ struct os_scheduler_load_v1 {
  * aligned output is cleared on failure, including pre-init/IRQ contexts. */
 bool os_scheduler_load_v1(struct os_scheduler_load_v1 *out);
 os_thread_id os_thread_current_v1(void); /* zero before init or in an interrupt */
+/* IPC_RECV_WORKER: exact live cooperative worker, not a system thread.
+ * IRQs enabled in a thread with the BSP guard held. No pin or dispatch. */
+bool os_scheduler_coop_worker_live_v1(os_thread_id id);
 /* Optional internal liveness query (ANON_VIEWS=1). Exact, never-reused
  * thread ID. Reject idle, CPU-only, exited or absent threads. No pin. */
 bool os_thread_cooperative_live_v1(os_thread_id id);
