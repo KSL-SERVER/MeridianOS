@@ -187,6 +187,13 @@ else ifneq ($(ACCOUNT_DIRECTORY),0)
 $(error ACCOUNT_DIRECTORY must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_ACCOUNT_DIRECTORY=$(ACCOUNT_DIRECTORY)
+SERVICE_PLAN ?= 1
+ifeq ($(SERVICE_PLAN),1)
+OBJECTS += $(BUILD)/obj/src/kernel/service_plan.rs.obj
+else ifneq ($(SERVICE_PLAN),0)
+$(error SERVICE_PLAN must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_SERVICE_PLAN=$(SERVICE_PLAN)
 PTY_PAIRS ?= 1
 ifeq ($(PTY_PAIRS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/pty.rs.obj
