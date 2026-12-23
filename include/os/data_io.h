@@ -27,4 +27,11 @@ struct os_data_io_v1 {
  * before releasing the pin. NULL for all unsupported devices. */
 const struct os_data_io_v1 *os_data_interface_v1(void);
 
+/* Serialized BSP predicate for a mounted, already-validated, automatic
+ * local installed DATA volume; does not select a drive or issue I/O. The
+ * caller must also pin and use the active filesystem for the actual read. */
+#if OS_CONFIG_DATA_IMPORT
+bool os_data_auto_installed_v1(void);
+#endif
+
 #endif

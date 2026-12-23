@@ -81,10 +81,22 @@ struct os_config_module_v1 {
      */
     uint32_t (*import_ramfs)(uint64_t owner, const char *path, uint32_t path_len,
                              uint64_t expected_generation);
+
+    /* Independent optional tail. Explicit read only from automatic, unique
+     * installed FAT32 DATA; no Live, manual mounts, other backends or path
+     * supplied by the caller. Fixed root short name /MRDCFG.V1. The complete
+     * record is at most 128 bytes: exact ASCII 'MERIDIAN_DATA_CONFIG' + LF
+     * followed by the three import_ramfs fields. Nonmatching files are not
+     * configuration. No writes, automatic loading or change to Shell lang.
+     * Requires the same service context and compare-and-publish generation.
+     * Absent source is UNAVAILABLE; absent/bad file returns FILE/FORMAT,
+     * unknown version VERSION, and an oversized record LIMIT. */
+    uint32_t (*import_installed_data)(uint64_t expected_generation);
 };
 
 /* Through snapshot; old consumers need not require the optional tail. */
 #define OS_CONFIG_MODULE_BASE_SIZE_V1 ((uint32_t)offsetof(struct os_config_module_v1, watch))
 #define OS_CONFIG_MODULE_EVENTS_SIZE_V1 ((uint32_t)offsetof(struct os_config_module_v1, import_ramfs))
+#define OS_CONFIG_MODULE_RAMFS_SIZE_V1 ((uint32_t)offsetof(struct os_config_module_v1, import_installed_data))
 
 #endif

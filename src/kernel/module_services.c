@@ -475,6 +475,24 @@ struct snapshot_files_v1 {
 };
 #endif
 
+#if OS_CONFIG_DATA_IMPORT
+/* Never use the active/default VFS route: an explicit DATA mount can
+ * point at another disk even when it uses the same FAT32 provider. */
+int32_t os_config_read_installed_data_v1(struct os_file_snapshot_v1 *out) {
+    if (!os_data_auto_installed_v1()) return OS_VFS_UNAVAILABLE;
+    struct os_module_ref_v1 ref;
+    const int acquired = os_module_acquire_v1(OS_MOD_FAT32, OS_MODULE_ABI_V1,
+                                             offsetof(struct snapshot_files_v1, directory), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    static const uint8_t path[] = "/MRDCFG.V1";
+    const int32_t result = files->snapshot && os_data_auto_installed_v1()
+        ? files->snapshot(path, sizeof path - 1, out) : OS_VFS_UNAVAILABLE;
+    return os_module_release_v1(ref.token) == OS_MODULE_OK ? result : OS_VFS_IO;
+}
+#endif
+
 #if OS_RAMFS_NOTIFY
 extern void os_vfs_ramfs_watch_stop_v1(void);
 static bool ramfs_watch_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
@@ -1029,12 +1047,18 @@ extern uint32_t os_config_ack_v1(uint64_t, uint64_t, uint64_t, uint64_t);
 #if OS_CONFIG_IMPORT
 extern uint32_t os_config_import_ramfs_v1(uint64_t, const char *, uint32_t, uint64_t);
 #endif
+#if OS_CONFIG_DATA_IMPORT
+extern uint32_t os_config_import_installed_data_v1(uint64_t);
+#endif
 _Static_assert(OS_CONFIG_MODULE_BASE_SIZE_V1 == 24 && OS_CONFIG_MODULE_EVENTS_SIZE_V1 == 40 &&
+               OS_CONFIG_MODULE_RAMFS_SIZE_V1 == 48 && sizeof(struct os_config_module_v1) == 56 &&
                sizeof(struct os_event_token_v1) == 16, "config prefixes and event token ABI v1");
 static const struct os_config_module_v1 config = {
-#if OS_CONFIG_IMPORT
+#if OS_CONFIG_DATA_IMPORT
     ABI(os_config_module_v1),
-    .import_ramfs = os_config_import_ramfs_v1,
+    .import_installed_data = os_config_import_installed_data_v1,
+#elif OS_CONFIG_IMPORT
+    { OS_MODULE_ABI_V1, OS_CONFIG_MODULE_RAMFS_SIZE_V1 },
 #elif OS_CONFIG_EVENTS
     { OS_MODULE_ABI_V1, OS_CONFIG_MODULE_EVENTS_SIZE_V1 },
 #else
@@ -1042,6 +1066,9 @@ static const struct os_config_module_v1 config = {
 #endif
 #if OS_CONFIG_EVENTS
     .watch = os_config_watch_v1, .ack = os_config_ack_v1,
+#endif
+#if OS_CONFIG_IMPORT
+    .import_ramfs = os_config_import_ramfs_v1,
 #endif
     .replace = os_config_replace_v1, .snapshot = os_config_snapshot_v1,
 };

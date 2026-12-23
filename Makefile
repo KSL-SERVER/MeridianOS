@@ -364,11 +364,23 @@ ifeq ($(CONFIG_IMPORT),1)
 ifneq ($(CONFIG_SNAPSHOT)$(RAMFS_FDS),11)
 $(error CONFIG_IMPORT=1 requires CONFIG_SNAPSHOT=1 and RAMFS_FDS=1)
 endif
-OBJECTS += $(BUILD)/obj/src/kernel/config/import.c.obj
 else ifneq ($(CONFIG_IMPORT),0)
 $(error CONFIG_IMPORT must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_CONFIG_IMPORT=$(CONFIG_IMPORT)
+# Internal, explicit read-only import from the unique installed DATA source.
+CONFIG_DATA_IMPORT ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(SHELL_FAT32)),1,0)
+ifeq ($(CONFIG_DATA_IMPORT),1)
+ifneq ($(CONFIG_SNAPSHOT)$(SHELL_FAT32),11)
+$(error CONFIG_DATA_IMPORT=1 requires CONFIG_SNAPSHOT=1 and SHELL_FAT32=1)
+endif
+else ifneq ($(CONFIG_DATA_IMPORT),0)
+$(error CONFIG_DATA_IMPORT must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_CONFIG_DATA_IMPORT=$(CONFIG_DATA_IMPORT)
+ifneq ($(filter 1,$(CONFIG_IMPORT) $(CONFIG_DATA_IMPORT)),)
+OBJECTS += $(BUILD)/obj/src/kernel/config/import.c.obj
+endif
 RAMFS_DIR_FDS ?= $(SHELL_RAMFS)
 ifeq ($(RAMFS_DIR_FDS),1)
 ifneq ($(SHELL_RAMFS),1)
@@ -497,7 +509,7 @@ $(BUILD)/obj/src/kernel/anon_object.rs.obj: $(SHELL_CONFIG)
 ifeq ($(CONFIG_EVENTS),1)
 $(BUILD)/obj/src/kernel/config.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_config_events
 endif
-ifeq ($(CONFIG_IMPORT),1)
+ifneq ($(filter 1,$(CONFIG_IMPORT) $(CONFIG_DATA_IMPORT)),)
 $(BUILD)/obj/src/kernel/config.rs.obj: RUST_MODULE_FLAGS += --cfg os_config_import
 endif
 $(BUILD)/obj/src/kernel/config.rs.obj: $(SHELL_CONFIG)

@@ -147,6 +147,9 @@ static bool upgrade_writable_lba(uint32_t lba) {
  * A management transaction has a separate, short-lived metadata window. */
 static uint32_t mount_start;
 static bool auto_released;
+#if OS_CONFIG_DATA_IMPORT && !defined(OS_LIVE_MEDIA)
+static bool auto_installed_data;
+#endif
 static struct drive *editing;
 static uint32_t edit_start;
 
@@ -839,6 +842,18 @@ static bool data_flush(void) {
     unit = data_provider();
     return unit && operational() && unit->data_ready && !unit->installing && request(0, BLK_FLUSH, 0);
 }
+
+#if OS_CONFIG_DATA_IMPORT
+bool os_data_auto_installed_v1(void) {
+#ifdef OS_LIVE_MEDIA
+    return false;
+#else
+    return auto_installed_data && !auto_released && mounted && mounted == local_disk &&
+           mount_start == OS_DATA_PARTITION_START && mounted->kind == INSTALLED &&
+           mounted->data_ready && !mounted->installing && !mounted->failure;
+#endif
+}
+#endif
 
 const struct os_data_io_v1 *os_data_interface_v1(void) {
     static const struct os_data_io_v1 callbacks = {
@@ -1557,6 +1572,9 @@ void os_disk_auto_mounted_v1(bool active) {
     if (!os_disk_live_v1() && active && !mounted && !auto_released && local_disk && local_disk->data_ready) {
         mounted = local_disk;
         mount_start = OS_DATA_PARTITION_START;
+#if OS_CONFIG_DATA_IMPORT && !defined(OS_LIVE_MEDIA)
+        auto_installed_data = true;
+#endif
         ++mounted->epoch;
     }
 }
@@ -1591,6 +1609,9 @@ bool os_disk_release_v1(void) {
     mounted = NULL;
     mount_start = 0;
     auto_released = true;
+#if OS_CONFIG_DATA_IMPORT && !defined(OS_LIVE_MEDIA)
+    auto_installed_data = false;
+#endif
     return true;
 }
 

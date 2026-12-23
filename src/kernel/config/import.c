@@ -67,6 +67,14 @@ static uint32_t file_status(int32_t status) {
     return OS_CONFIG_FILE;
 }
 
+static uint32_t can_publish(uint64_t expected) {
+    if (!expected) return OS_CONFIG_INVALID;
+    const struct os_config_snapshot_v1 before = os_config_snapshot_v1(OS_CONFIG_SYSTEM_LOCALE);
+    if (before.status != OS_CONFIG_OK || !before.generation) return OS_CONFIG_UNAVAILABLE;
+    return before.generation == expected ? OS_CONFIG_OK : OS_CONFIG_STALE;
+}
+
+#if OS_CONFIG_IMPORT
 /* Capture exactly the advertised size in complete bounded reads and
  * independently require EOF, rejecting even a longer valid-looking prefix. */
 static uint32_t read_file(const struct os_vfs_module_v1 *vfs, uint64_t owner, const char *path,
@@ -104,9 +112,8 @@ uint32_t os_config_import_ramfs_v1(uint64_t owner, const char *path, uint32_t le
     if (!owner || !path || !len || len > OS_VFS_PATH_MAX_V1 || !expected) return OS_CONFIG_INVALID;
     if (len >= 4 && path[0] == '/' && path[1] == 'd' && path[2] == 'e' && path[3] == 'v' &&
         (len == 4 || path[4] == '/')) return OS_CONFIG_FILE;
-    const struct os_config_snapshot_v1 before = os_config_snapshot_v1(OS_CONFIG_SYSTEM_LOCALE);
-    if (before.status != OS_CONFIG_OK || !before.generation) return OS_CONFIG_UNAVAILABLE;
-    if (before.generation != expected) return OS_CONFIG_STALE;
+    const uint32_t ready = can_publish(expected);
+    if (ready != OS_CONFIG_OK) return ready;
 
     struct os_module_ref_v1 ref;
     const int rc = os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1,
@@ -118,3 +125,28 @@ uint32_t os_config_import_ramfs_v1(uint64_t owner, const char *path, uint32_t le
     if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_CONFIG_UNAVAILABLE;
     return status == OS_CONFIG_OK ? os_config_replace_if_v1(proposed, expected) : status;
 }
+
+#endif
+
+#if OS_CONFIG_DATA_IMPORT
+extern int32_t os_config_read_installed_data_v1(struct os_file_snapshot_v1 *);
+
+uint32_t os_config_import_installed_data_v1(uint64_t expected) {
+    if (!os_scheduler_service_context_v1()) return OS_CONFIG_UNAVAILABLE;
+    const uint32_t ready = can_publish(expected);
+    if (ready != OS_CONFIG_OK) return ready;
+
+    struct os_file_snapshot_v1 file;
+    const int32_t read = os_config_read_installed_data_v1(&file);
+    if (read != OS_VFS_OK) return file_status(read);
+    if (file.len > OS_CONFIG_TEXT_MAX_V1) return OS_CONFIG_LIMIT;
+    static const char magic[] = "MERIDIAN_DATA_CONFIG";
+    const size_t tag = sizeof magic - 1;
+    if (file.len <= tag || file.bytes[tag] != '\n' || !same(file.bytes, tag, magic))
+        return OS_CONFIG_FORMAT;
+
+    struct os_config_settings_v1 proposed;
+    const uint32_t status = parse(file.bytes + tag + 1, file.len - tag - 1, &proposed);
+    return status == OS_CONFIG_OK ? os_config_replace_if_v1(proposed, expected) : status;
+}
+#endif
