@@ -46,7 +46,7 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 - [`build/early.img`](docs/bringup.md#单文件早期镜像) 是独立生成的最小原生静态 ELF，暂时随 PE 交接。内核只校验并生成段表，**尚不执行用户程序**。
 - UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。`help` 按系统、资源、文件、控制分组。128 MiB 磁盘安装后文件命令使用独立 FAT32 数据分区，无合格数据卷时使用易失 RAMFS；`lang` 切换简体中文、繁体中文与英文；`install` 在 Live ISO/USB 中经两次确认，可在合格的 Virtio 或 AHCI/SATA 文件磁盘上重新分区并安装；VMware 与真机需另行实测。参见[命令与安装用法](docs/bringup.md#shell-命令与安装)。
 - Live 会话默认使用易失 RAMFS，不替硬盘上的系统保存语言或文件；明确挂载可写卷后除外。新版 Live 光盘可用 `upgrade` 升级受支持的旧安装，保留 DATA 和磁盘语言设置，见[升级与限制](docs/bringup.md#用-live-光盘升级现有系统)。
-- [`pci iommu`](docs/bringup.md#只读-iommu-清单) 显示直接 DMA 是否可用。仅受控 Q35 TCG 支持只读确认 VT-d 转换状态，尚未实现硬件隔离。无法核实已声明的重映射器时，跳过存储接管。
+- [`pci iommu`](docs/bringup.md#只读-iommu-清单) 显示直接 DMA 是否可用。仅受控 Q35 TCG 支持只读确认 VT-d 转换状态。可选的 [EDU 离线规划](docs/bringup.md#可选的-vt-d-离线规划)不启用转换，也不提供硬件隔离。无法核实已声明的重映射器时，跳过存储接管。
 - `rng` 仅显示随机数服务状态。默认不信任硬件熵源，需部署者[显式启用 RDSEED](docs/bringup.md#引导与内核边界)。未播种不影响 TTY。
 - [`disk partuuid [GUID]`](docs/bringup.md#使用-disk-管理隔离的虚拟磁盘) 只读列出或查找 GPT 分区。清单不全、主备表不符或标识冲突时不返回候选。它不选择或挂载系统根卷。
 - 构建生成 `build/virtio-test.img`；每次运行只挂载其临时副本，不挂载宿主磁盘。

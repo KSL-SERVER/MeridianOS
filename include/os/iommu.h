@@ -22,4 +22,19 @@ struct os_iommu_info_v1 {
 void os_iommu_init_v1(const struct os_boot_info *boot);
 const struct os_iommu_info_v1 *os_iommu_query_v1(void);
 
+#if OS_EDU_VTD_PLAN
+/* Frozen diagnostic copy, never authority to map a device. Only a
+ * nonzero levels count denotes a checked offline layout. All backing
+ * pages have then been scrubbed and returned; no physical pointers live.
+ * Requesters describe the boot snapshot, not the current master bits. */
+struct os_iommu_plan_v1 {
+    const char *status;
+    uint32_t read_iova, write_iova;
+    uint16_t target, domain;
+    uint8_t levels, count;
+    struct { uint16_t rid; bool master; } requester[7];
+};
+const struct os_iommu_plan_v1 *os_iommu_plan_query_v1(void);
+#endif
+
 #endif

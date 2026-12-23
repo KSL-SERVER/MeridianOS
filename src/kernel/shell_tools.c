@@ -332,6 +332,23 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
             put(s, "DMAR: segment=0 DRHD=1 host-bits="); decimal(s, i->host_bits);
             put(s, " scopes="); decimal(s, i->scopes); put(s, "\n");
         }
+#if OS_EDU_VTD_PLAN
+        const struct os_iommu_plan_v1 *p = os_iommu_plan_query_v1();
+        put(s, "VT-d: EDU plan="); put(s, p->status); put(s, " applied=no\n");
+        if (p->levels) {
+            put(s, "  Draft RID="); number(s, p->target, 16, 4);
+            put(s, " DID="); decimal(s, p->domain);
+            put(s, " levels="); decimal(s, p->levels);
+            put(s, " IOVA R="); number(s, p->read_iova, 16, 8);
+            put(s, " W="); number(s, p->write_iova, 16, 8); put(s, "\n");
+            put(s, "  Boot RIDs (* master):");
+            for (unsigned j = 0; j < p->count; ++j) {
+                put(s, " "); number(s, p->requester[j].rid, 16, 4);
+                if (p->requester[j].master) put(s, "*");
+            }
+            put(s, "\n");
+        }
+#endif
     } else if (equal(line, "pci tree")) {
         const size_t count = os_pci_walk(print_pci_tree, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");

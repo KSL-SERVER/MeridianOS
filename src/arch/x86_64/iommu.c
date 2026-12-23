@@ -9,6 +9,12 @@
 #include "mmio.h"
 #include "pci_config.h"
 #include "tcg.h"
+#if OS_EDU_VTD_PLAN
+#include "vtd_plan.h"
+static enum vtd_profile profile;
+static struct os_iommu_plan_v1 plan = {.status = "unavailable"};
+const struct os_iommu_plan_v1 *os_iommu_plan_query_v1(void) { return &plan; }
+#endif
 
 /* Read-only snapshot. Never accept a firmware-supplied MMIO address,
  * infer isolation from a table, or inherit an active remapping domain. */
@@ -139,6 +145,10 @@ bool os_arch_mmio_admit_v1(const void *owner, uint64_t physical) {
 static bool read_status(uintptr_t base, size_t bytes, void *context) {
     if (bytes != OS_PAGE_SIZE || vtd_version(base) != 0x10) return false;
     const uint32_t status = vtd_global_status(base);
+#if OS_EDU_VTD_PLAN
+    // Same RO lease. Ignore the sample if the outer check or unmap fails.
+    if (!status) profile = vtd_profile_read(base, unit.host_bits);
+#endif
     if (vtd_global_status(base) != status || vtd_version(base) != 0x10) return false;
     *(uint32_t *)context = status;
     return true;
@@ -182,6 +192,9 @@ void os_iommu_init_v1(const struct os_boot_info *boot) {
         // TES=1 says nothing about the owner or coverage of any domain.
         if (!status) {
             info.status = "ACPI=DMAR translation=disabled";
+#if OS_EDU_VTD_PLAN
+            plan = os_x86_vtd_plan_v1(profile, unit.host_bits);
+#endif
             info.direct = true;
         } else if (!(status & 0x007fffffu) && (status & (1u << 31))) {
             info.status = "ACPI=DMAR translation=enabled";
@@ -195,6 +208,9 @@ void os_iommu_init_v1(const struct os_boot_info *boot) {
     os_log("IOMMU: "); os_log(info.status);
     os_log(info.direct ? " direct=allowed" : " direct=blocked");
     os_log(" isolation=none\n");
+#if OS_EDU_VTD_PLAN
+    os_log("VT-d: EDU plan="); os_log(plan.status); os_log(" applied=no\n");
+#endif
 }
 
 const struct os_iommu_info_v1 *os_iommu_query_v1(void) { return &info; }

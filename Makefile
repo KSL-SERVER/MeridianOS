@@ -16,6 +16,16 @@ INSTALLER ?= 1
 AHCI ?= 1
 EDU_MSI ?= 0
 RP_MSIX ?= 0
+# Read-only Q35 inventory extension. Never activates VT-d or EDU DMA.
+EDU_VTD_PLAN ?= 0
+ifneq ($(EDU_VTD_PLAN),0)
+ifneq ($(EDU_VTD_PLAN),1)
+$(error EDU_VTD_PLAN must be 0 or 1)
+endif
+ifeq ($(SHELL_TOOLS),0)
+$(error EDU_VTD_PLAN=1 requires SHELL_TOOLS=1)
+endif
+endif
 # A CPU capability bit is not a deployment trust policy.
 TRUST_RDSEED ?= 0
 ifneq ($(TRUST_RDSEED),0)
@@ -36,6 +46,9 @@ endif
 SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
     -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER) \
     -DOS_AHCI=$(AHCI) -DOS_EDU_MSI=$(EDU_MSI) -DOS_RP_MSIX=$(RP_MSIX) -DOS_TRUST_RDSEED=$(TRUST_RDSEED)
+ifeq ($(EDU_VTD_PLAN),1)
+SHELL_FLAGS += -DOS_EDU_VTD_PLAN=1
+endif
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
 # Pass literal input to the recipe as data, never as Make or shell source.
@@ -97,6 +110,9 @@ SOURCES := $(filter-out src/arch/x86_64/entropy.c src/kernel/random_drbg.c,$(SOU
 endif
 ifeq ($(AHCI),0)
 SOURCES := $(filter-out src/arch/x86_64/ahci.c,$(SOURCES))
+endif
+ifneq ($(EDU_VTD_PLAN),1)
+SOURCES := $(filter-out src/arch/x86_64/vtd_plan.c,$(SOURCES))
 endif
 ifneq ($(EDU_MSI),1)
 SOURCES := $(filter-out src/arch/x86_64/edu_msi.c,$(SOURCES))
