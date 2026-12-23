@@ -8,6 +8,7 @@ pub const IS_DIR: i32 = -5;
 pub const NOT_DIR: i32 = -6;
 pub const IO: i32 = -7;
 pub const FULL: i32 = -9;
+pub const STALE: i32 = -10;
 pub const DIR_FULL: i32 = FULL;
 pub const BUSY: i32 = -12;
 pub const EXISTS: i32 = -18;
@@ -39,6 +40,26 @@ impl Snapshot {
         OK
     }
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp { pub identity: u64, pub revision: u64 }
+
+impl FileStamp {
+    pub const EMPTY: Self = Self { identity: 0, revision: 0 };
+    pub fn valid(self) -> bool { self.identity != 0 && self.revision != 0 }
+}
+
+#[repr(C)]
+pub struct VersionedFile {
+    pub stamp: FileStamp,
+    pub len: u32,
+    pub reserved: u32,
+    pub bytes: [u8; BYTES_MAX],
+}
+
+const _: () = assert!(core::mem::size_of::<FileStamp>() == 16 &&
+                     core::mem::size_of::<VersionedFile>() == 1048);
 
 pub const DIR_ENTRIES: usize = 32;
 pub const NAME_MAX: usize = 31;

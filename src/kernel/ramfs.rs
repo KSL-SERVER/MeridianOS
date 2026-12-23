@@ -76,14 +76,14 @@ struct Fs {
     // This sidecar belongs only to live files, never to copied Nodes or
     // edit drafts. The counter is boot-local and is not reset by a TTY or
     // module restart. No part of the slot number is exposed as identity.
-    file_ids: [u64; SLOTS + 1],
+    file_stamps: [vfs::FileStamp; SLOTS + 1],
     last_file_id: u64,
 }
 
 #[derive(Clone, Copy)]
 enum Message {
     Syntax, Missing, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
-    Full, TooLong, TooLarge, Cycle, Saved, Cancelled, Empty, Capacity,
+    Full, VersionFull, TooLong, TooLarge, Cycle, Saved, Cancelled, Empty, Capacity,
 }
 
 use Message::*;
@@ -101,6 +101,7 @@ impl Message {
             Busy => ("In use.\n", "正在使用。\n", "正在使用。\n"),
             NotEmpty => ("Directory not empty.\n", "目录非空。\n", "目錄非空。\n"),
             Full => ("RAMFS full.\n", "内存盘已满。\n", "記憶體磁碟已滿。\n"),
+            VersionFull => ("RAMFS file version exhausted.\n", "RAMFS 文件版本已用尽。\n", "RAMFS 檔案版本已用盡。\n"),
             TooLong => ("Name exceeds 31 bytes.\n", "名称超过 31 字节。\n", "名稱超過 31 位元組。\n"),
             TooLarge => ("File exceeds 1024 bytes.\n", "文件超过 1024 字节。\n", "檔案超過 1024 位元組。\n"),
             Cycle => ("Cannot move a directory into itself.\n", "不能移到自身目录内。\n", "不能移到自身目錄內。\n"),
@@ -216,15 +217,19 @@ impl Fs {
 
     fn publish_file(&mut self, id: usize, node: Node) -> Result<()> {
         let dst = self.nodes.get_mut(id).ok_or(Invalid)?;
-        let identity = self.file_ids.get_mut(id).ok_or(Invalid)?;
+        let stamp = self.file_stamps.get_mut(id).ok_or(Invalid)?;
         if node.kind != FILE || !matches!(dst.kind, 0 | FILE) ||
-            (dst.kind == FILE) != (*identity != 0) {
+            (if dst.kind == FILE { !stamp.valid() } else { *stamp != vfs::FileStamp::EMPTY }) {
             return Err(Invalid);
         }
         if dst.kind == 0 {
             let next = self.last_file_id.checked_add(1).ok_or(Full)?;
             self.last_file_id = next;
-            *identity = next;
+            *stamp = vfs::FileStamp { identity: next, revision: 1 };
+        } else if !same(dst.body.bytes(), node.body.bytes()) {
+            // Only different published bytes (including their length)
+            // advance the revision. No wrap, and no failure after this.
+            stamp.revision = stamp.revision.checked_add(1).ok_or(VersionFull)?;
         }
         *dst = node;
         Ok(())
@@ -279,7 +284,7 @@ impl Fs {
         // Obtain both different live nodes before changing either. Both
         // edits are the same RAMFS critical section: no body copy, temporary
         // slot, late failure, or intermediate state visible to readers.
-        let retired = self.file_ids.get_mut(old).ok_or(Invalid)?;
+        let retired = self.file_stamps.get_mut(old).ok_or(Invalid)?;
         let (low, high) = (id.min(old), id.max(old));
         let (before, after) = self.nodes.split_at_mut_checked(high).ok_or(Invalid)?;
         let lo = before.get_mut(low).ok_or(Invalid)?;
@@ -287,7 +292,7 @@ impl Fs {
         let (src, overwritten) = if id == low { (lo, hi) } else { (hi, lo) };
         src.rename(dest.parent, dest.name);
         *overwritten = Node::EMPTY;
-        *retired = 0;
+        *retired = vfs::FileStamp::EMPTY;
         Ok(())
     }
 
@@ -376,8 +381,8 @@ impl Fs {
                 return Err(Busy);
             }
         }
-        for ((n, identity), remove) in self.nodes.iter_mut().zip(&mut self.file_ids).zip(selected).skip(1) {
-            if remove { *n = Node::EMPTY; *identity = 0; }
+        for ((n, stamp), remove) in self.nodes.iter_mut().zip(&mut self.file_stamps).zip(selected).skip(1) {
+            if remove { *n = Node::EMPTY; *stamp = vfs::FileStamp::EMPTY; }
         }
         Ok(true)
     }
@@ -491,9 +496,11 @@ impl Fs {
                         }
                     };
                     if let Some(index) = id {
-                        // Existing Shell touch/write does not replace the
-                        // file object. Keep all identity metadata intact.
-                        write_body(self.get_mut(index)?);
+                        if cmd == b"write" {
+                            let mut entry = *self.get(index)?;
+                            write_body(&mut entry);
+                            self.publish_file(index, entry)?;
+                        }
                     } else {
                         let index = self.free()?;
                         let mut entry = Node::EMPTY;
@@ -522,7 +529,7 @@ static HELD: AtomicBool = AtomicBool::new(false);
 static FS: Storage = Storage(UnsafeCell::new(Fs {
     nodes: [Node::EMPTY; SLOTS + 1],
     sessions: [EMPTY_SESSION; TTYS],
-    file_ids: [0; SLOTS + 1],
+    file_stamps: [vfs::FileStamp::EMPTY; SLOTS + 1],
     last_file_id: 0,
 }));
 
@@ -665,6 +672,26 @@ pub unsafe extern "C" fn os_ramfs_snapshot_v1(
     rc
 }
 
+fn object_path(path: &[u8]) -> i32 {
+    if path == b"/" { vfs::OK } else { vfs::ramfs_file_path(path) }
+}
+
+fn current_object<'f>(fs: &'f Fs, path: &[u8]) -> Result<(vfs::FileStamp, &'f [u8])> {
+    let id = fs.locate(ROOT, path, false)?.id.ok_or(Missing)?;
+    let node = fs.get(id)?;
+    if node.kind != FILE { return Err(IsDir); }
+    let stamp = fs.file_stamps.get(id).copied().filter(|&id| id.valid()).ok_or(Invalid)?;
+    let bytes = node.body.data.get(..node.body.used).ok_or(Invalid)?;
+    Ok((stamp, bytes))
+}
+
+fn object_error(error: Message) -> i32 {
+    match error {
+        Missing => vfs::NOT_FOUND, NotDir => vfs::NOT_DIR,
+        IsDir => vfs::IS_DIR, _ => vfs::IO,
+    }
+}
+
 /// # Safety
 /// Trusted caller owns a valid path span and non-overlapping output.
 #[unsafe(no_mangle)]
@@ -672,24 +699,49 @@ pub unsafe extern "C" fn os_ramfs_file_identity_v1(path: *const u8, len: u32, ou
     if !vfs::valid_out(out) { return vfs::INVALID; }
     unsafe { out.write(0); }
     let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
-    // RAMFS root is a real directory; leave it to the provider's kind check.
-    if path != b"/" {
-        let status = vfs::ramfs_file_path(path);
-        if status != vfs::OK { return status; }
-    }
+    let status = object_path(path);
+    if status != vfs::OK { return status; }
     let mut rc = vfs::BUSY;
     access(0, |fs, _| {
-        let object = (|| -> Result<u64> {
-            let id = fs.locate(ROOT, path, false)?.id.ok_or(Missing)?;
-            if fs.get(id)?.kind != FILE { return Err(IsDir); }
-            fs.file_ids.get(id).copied().filter(|&id| id != 0).ok_or(Invalid)
-        })();
-        rc = match object {
-            Ok(id) => { unsafe { out.write(id); } vfs::OK }
-            Err(Missing) => vfs::NOT_FOUND,
-            Err(NotDir) => vfs::NOT_DIR,
-            Err(IsDir) => vfs::IS_DIR,
-            Err(_) => vfs::IO,
+        rc = match current_object(fs, path) {
+            Ok((stamp, _)) => { unsafe { out.write(stamp.identity); } vfs::OK }
+            Err(e) => object_error(e),
+        };
+        true
+    });
+    rc
+}
+
+/// # Safety
+/// Valid, disjoint pathname, optional expectation and exclusive output spans.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_capture_versioned_v1(
+    path: *const u8, len: u32, expected: *const vfs::FileStamp, out: *mut vfs::VersionedFile,
+) -> i32 {
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    unsafe { core::ptr::write_bytes(out, 0, 1); }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let status = object_path(path);
+    if status != vfs::OK { return status; }
+    let want = if expected.is_null() { None } else {
+        if !expected.is_aligned() { return vfs::INVALID; }
+        let stamp = unsafe { expected.read() };
+        if !stamp.valid() { return vfs::INVALID; }
+        Some(stamp)
+    };
+    let mut rc = vfs::BUSY;
+    access(0, |fs, _| {
+        rc = match current_object(fs,path) {
+            Ok((stamp, bytes)) if want.is_none_or(|w| w == stamp) => {
+                let out = unsafe { &mut *out };
+                for (dst, &byte) in out.bytes.iter_mut().zip(bytes) { *dst = byte; }
+                out.len = bytes.len() as u32;
+                out.stamp = stamp;
+                vfs::OK
+            }
+            Ok(_) => vfs::STALE,
+            Err(Missing | NotDir | IsDir) if want.is_some() => vfs::STALE,
+            Err(e) => object_error(e),
         };
         true
     });
@@ -837,7 +889,7 @@ unsafe fn atomic_write(mode: u32, path: *const u8, len: u32,
             Err(NotDir) => vfs::NOT_DIR,
             Err(IsDir) => vfs::IS_DIR,
             Err(Busy) => vfs::BUSY,
-            Err(Full) => vfs::FULL,
+            Err(Full | VersionFull) => vfs::FULL,
             Err(Exists) => vfs::EXISTS,
             Err(TooLarge) => vfs::RANGE,
             Err(_) => vfs::INVALID,

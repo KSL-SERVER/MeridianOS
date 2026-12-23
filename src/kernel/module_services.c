@@ -475,6 +475,7 @@ struct snapshot_files_v1 {
     os_file_rename_noreplace_v1 *rename_noreplace;
     os_file_rename_noreplace_v1 *rename_replace;
     os_file_identity_v1 *identity;
+    os_file_versioned_capture_v1 *versioned_capture;
 };
 #endif
 
@@ -521,7 +522,7 @@ static const struct snapshot_files_v1 ram = {
 #else
     NULL, NULL,
 #endif
-    os_ramfs_file_identity_v1,
+    os_ramfs_file_identity_v1, os_ramfs_capture_versioned_v1,
 };
 #endif
 
@@ -533,7 +534,7 @@ static const struct snapshot_files_v1 fat = {
 #if OS_RAMFS_NOTIFY
     NULL, NULL,
 #endif
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL,
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -824,7 +825,7 @@ static int32_t ramfs_file_identity(uint64_t owner, const char *path, uint32_t le
     if (!owner || !os_scheduler_service_context_v1()) return OS_VFS_INVALID;
     struct os_module_ref_v1 ref;
     const int acquired = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
-                                             sizeof(struct snapshot_files_v1), &ref);
+                                             offsetof(struct snapshot_files_v1, versioned_capture), &ref);
     if (acquired != OS_MODULE_OK)
         return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
@@ -836,6 +837,32 @@ static int32_t ramfs_file_identity(uint64_t owner, const char *path, uint32_t le
     if (!observed) return OS_VFS_IO;
     *out = observed;
     return OS_VFS_OK;
+}
+
+_Static_assert(sizeof(struct os_ramfs_file_stamp_v1) == 16 &&
+               sizeof(struct os_ramfs_versioned_file_v1) == 1048 &&
+               offsetof(struct os_ramfs_versioned_file_v1, bytes) == 24,
+               "RAMFS versioned bytes ABI");
+
+static int32_t capture_ramfs_versioned(uint64_t owner, const char *path, uint32_t len,
+                                       const struct os_ramfs_file_stamp_v1 *expected,
+                                       struct os_ramfs_versioned_file_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ramfs_versioned_file_v1)) return OS_VFS_INVALID;
+    *out = (struct os_ramfs_versioned_file_v1){0};
+    if (!owner || !os_scheduler_service_context_v1()) return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    const int acquired = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                             sizeof(struct snapshot_files_v1), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    const int32_t status = files->versioned_capture ?
+        files->versioned_capture((const uint8_t *)path, len, expected, out) : OS_VFS_UNAVAILABLE;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+        *out = (struct os_ramfs_versioned_file_v1){0};
+        return OS_VFS_BUSY;
+    }
+    return status;
 }
 #endif
 
@@ -880,9 +907,9 @@ static const struct os_vfs_module_v1 vfs = {
     NULL, NULL,
 #endif
 #if OS_SHELL_RAMFS
-    ramfs_file_identity,
+    ramfs_file_identity, capture_ramfs_versioned,
 #else
-    NULL,
+    NULL, NULL,
 #endif
 };
 

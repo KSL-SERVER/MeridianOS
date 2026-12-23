@@ -12,7 +12,6 @@ mod vfs_ramfs_watch;
 use vfs_trial::{Binding, DiskRead, Trial};
 use vfs_read_abi::*;
 
-const STALE: i32 = -10;
 const OWNER: i32 = -11;
 const HANDLES: usize = 8;
 

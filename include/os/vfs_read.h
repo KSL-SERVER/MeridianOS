@@ -46,6 +46,14 @@ struct os_vfs_dir_entry_v1 {
     uint8_t name[OS_VFS_NAME_MAX_V1 + 1]; /* name_len bytes, trailing storage zero */
 };
 
+/* Now-observed RAMFS object and byte revision, not a live descriptor. */
+struct os_ramfs_file_stamp_v1 { uint64_t identity, revision; };
+struct os_ramfs_versioned_file_v1 {
+    struct os_ramfs_file_stamp_v1 stamp;
+    uint32_t len, reserved;
+    uint8_t bytes[OS_VFS_BYTES_MAX_V1];
+};
+
 struct os_ramfs_dir_fd_v1 { uint64_t generation; };
 struct os_ramfs_dir_fd_opened_v1 { struct os_ramfs_dir_fd_v1 fd; uint32_t count, reserved; };
 struct os_ramfs_dir_fd_read_v1 {
@@ -318,6 +326,20 @@ struct os_vfs_module_v1 {
      * Trusted kernel context, nonzero caller label, valid output cleared
      * on every failure. This neither pins a node nor authorizes an action. */
     int32_t (*ramfs_file_identity)(uint64_t owner, const char *path, uint32_t len, uint64_t *out);
+
+    /* Optional v1 tail for trusted callers with a VFS reference. Explicit
+     * RAMFS only, same canonical path rules as ramfs_file_identity. Capture
+     * the current identity, byte revision and all bytes under one lock.
+     * expected=NULL captures unconditionally; a nonzero expected pair
+     * must still identify the exact object at this path with those bytes,
+     * or return STALE (also if it is gone or no longer a regular file).
+     * Comparisons do not pin or lock a file after return. All valid output
+     * storage is zero on failure; bytes after len and reserved are zero.
+     * The input path, expected and out spans must be valid and disjoint.
+     * Does not retroactively associate a stamp with any older snapshot. */
+    int32_t (*capture_ramfs_versioned)(uint64_t owner, const char *path, uint32_t len,
+                                       const struct os_ramfs_file_stamp_v1 *expected,
+                                       struct os_ramfs_versioned_file_v1 *out);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -344,5 +366,8 @@ typedef int32_t os_file_probe_directory_v1(const uint8_t *path, uint32_t path_le
 typedef int32_t os_file_rename_noreplace_v1(const uint8_t *from, uint32_t from_len,
                                             const uint8_t *to, uint32_t to_len);
 typedef int32_t os_file_identity_v1(const uint8_t *path, uint32_t len, uint64_t *out);
+typedef int32_t os_file_versioned_capture_v1(const uint8_t *, uint32_t,
+                                             const struct os_ramfs_file_stamp_v1 *,
+                                             struct os_ramfs_versioned_file_v1 *);
 
 #endif
