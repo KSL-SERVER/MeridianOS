@@ -4,6 +4,7 @@
 
 enum { OS_PTY_PAIRS_V1=4, OS_PTY_RING_V1=128, OS_PTY_TRANSFER_V1=64 };
 enum { OS_PTY_MASTER=1, OS_PTY_SLAVE=2 };
+enum { OS_PTY_RAW=0, OS_PTY_LINE=1, OS_PTY_LINE_ECHO=2, OS_PTY_LINE_MAX=127 };
 enum {
     OS_PTY_OK, OS_PTY_UNAVAILABLE, OS_PTY_INVALID, OS_PTY_STALE, OS_PTY_OWNER,
     OS_PTY_LIMIT, OS_PTY_EMPTY, OS_PTY_FULL, OS_PTY_EOF, OS_PTY_CLOSED
@@ -40,6 +41,21 @@ struct os_pty_module_v1 {
                       struct os_pty_data_v1 payload);
     struct os_pty_read_v1 (*read)(const void *owner, struct os_pty_handle_v1, uint32_t limit);
     uint32_t (*close)(const void *owner, struct os_pty_handle_v1);
+    /* Optional tail: require abi.size through this entire member. Raw is
+     * default. Only the live slave owner can select mode. A different mode
+     * discards any pending (uncommitted) line but changes no queued byte;
+     * selecting the same mode preserves pending input. Close discards
+     * pending input; it never implicitly turns it into readable data.
+     *
+     * Line input accepts ASCII 0x20–0x7e, BS/DEL (erase last byte), and
+     * LF/CR (each commits one LF-terminated line, including empty lines).
+     * Other bytes are INVALID; no escape, signal, CRLF coalescing, or
+     * Unicode policy. Echo is optional: visible byte, BS space BS on
+     * successful erase, LF on submit. A master write atomically commits
+     * pending edits, all completed lines and echo, or returns an error
+     * without changing any of them. FULL can also mean the pending line
+     * is full. Slave writes and both reads are unchanged byte streams. */
+    uint32_t (*set_input)(const void *owner, struct os_pty_handle_v1 slave, uint32_t mode);
 };
 
 #endif

@@ -823,8 +823,10 @@ extern struct os_pty_pair_v1 os_pty_open_v1(const void *, const void *);
 extern uint32_t os_pty_write_v1(const void *, struct os_pty_handle_v1, uint32_t, struct os_pty_data_v1);
 extern struct os_pty_read_v1 os_pty_read_v1(const void *, struct os_pty_handle_v1, uint32_t);
 extern uint32_t os_pty_close_v1(const void *, struct os_pty_handle_v1);
+extern uint32_t os_pty_set_input_v1(const void *, struct os_pty_handle_v1, uint32_t);
 static const struct os_pty_module_v1 pty = {
-    ABI(os_pty_module_v1), os_pty_open_v1, os_pty_write_v1, os_pty_read_v1, os_pty_close_v1
+    ABI(os_pty_module_v1), os_pty_open_v1, os_pty_write_v1, os_pty_read_v1, os_pty_close_v1,
+    os_pty_set_input_v1
 };
 #endif
 

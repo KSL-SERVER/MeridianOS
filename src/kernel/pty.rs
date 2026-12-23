@@ -27,6 +27,7 @@ pub struct Read { status: u32, bytes: u32, payload: Data }
 const _: () = assert!(size_of::<Handle>() == 16 && size_of::<Pair>() == 40 &&
                      size_of::<Data>() == 64 && size_of::<Read>() == 72 && RING.is_power_of_two());
 
+#[derive(Clone, Copy)]
 struct Queue { data: [u8; RING], head: usize, count: usize }
 impl Queue {
     const fn new() -> Self { Self { data: [0; RING], head: 0, count: 0 } }
@@ -34,10 +35,11 @@ impl Queue {
         unsafe { ptr::write_volatile(&mut self.data, [0; RING]); }
         self.head = 0; self.count = 0;
     }
-    fn send(&mut self, src: &Data, bytes: usize) -> Result<(), u32> {
+    fn send(&mut self, src: &[u8]) -> Result<(), u32> {
+        let bytes = src.len();
         if bytes > RING - self.count { return Err(FULL); }
         let mut tail = (self.head + self.count) & (RING - 1);
-        for &value in src.data.iter().take(bytes) {
+        for &value in src {
             // Both source span and circular destination were bounded.
             unsafe { *self.data.get_unchecked_mut(tail) = value; }
             tail = (tail + 1) & (RING - 1);
@@ -64,10 +66,73 @@ impl End {
     const fn new() -> Self { Self { owner: ptr::null(), open: false, rx: Queue::new() } }
     fn clear(&mut self) { self.owner = ptr::null(); self.open = false; self.rx.discard(); }
 }
-struct Session { generation: u64, master: End, slave: End }
+// The same bounded editor and termios classifier used by the real TTY.
+// The PTY admits an append/erase/submit subset and has no signal semantics.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Line { length: u32, cursor: u32, bytes: [u8; 128] }
+impl Line {
+    const fn new() -> Self { Self { length: 0, cursor: 0, bytes: [0; 128] } }
+    fn discard(&mut self) { unsafe { ptr::write_volatile(self, Self::new()); } }
+}
+const _: () = assert!(size_of::<Line>() == 136);
+extern "C" {
+    fn os_tty_classify_v1(b: u32, flags: u32, intr: u32, kill: u32, erase: u32, erase2: u32) -> u32;
+    fn os_tty_edit_v1(line: &mut Line, key: u32) -> bool;
+}
+
+struct Session { generation: u64, master: End, slave: End, mode: u32, line: Line }
 impl Session {
-    const fn new() -> Self { Self { generation: 0, master: End::new(), slave: End::new() } }
-    fn clear(&mut self) { self.master.clear(); self.slave.clear(); self.generation = 0; }
+    const fn new() -> Self {
+        Self { generation: 0, master: End::new(), slave: End::new(), mode: 0, line: Line::new() }
+    }
+    fn clear(&mut self) {
+        self.master.clear(); self.slave.clear(); self.generation = 0;
+        self.mode = 0; self.line.discard();
+    }
+
+    fn canonical(&mut self, bytes: &[u8]) -> Result<(), u32> {
+        let mut trial = self.line;
+        let mut out = self.slave.rx;
+        let mut echo = self.master.rx;
+        let enable_echo = self.mode == 2;
+        let result = (|| {
+            for &byte in bytes {
+                // ICANON | ICRNL, no ISIG or kill character.
+                let action = unsafe { os_tty_classify_v1(byte as u32, 9, 256, 256, 8, 127) };
+                match action >> 8 {
+                    0 if byte.is_ascii_graphic() || byte == b' ' => {
+                        if !unsafe { os_tty_edit_v1(&mut trial, byte as u32) } { return Err(FULL); }
+                        if enable_echo { echo.send(&[byte])?; }
+                    }
+                    5 if trial.length > 0 => {
+                        if !unsafe { os_tty_edit_v1(&mut trial, 0x117) } { return Err(INVALID); }
+                        if enable_echo { echo.send(b"\x08 \x08")?; }
+                    }
+                    5 => (), // erase at the beginning: no edit and no echo
+                    3 => {
+                        let line = trial.bytes.get(..trial.length as usize).ok_or(INVALID)?;
+                        out.send(line)?;
+                        out.send(b"\n")?;
+                        if enable_echo { echo.send(b"\n")?; }
+                        trial.discard();
+                    }
+                    _ => return Err(INVALID),
+                }
+            }
+            // Fresh copies are the entire tentative state. No partial ring
+            // publication even if the last byte hit an invalid action,
+            // line limit, full input ring or full echo ring.
+            self.line = trial;
+            self.slave.rx = out;
+            self.master.rx = echo;
+            Ok(())
+        })();
+        trial.discard();
+        out.discard();
+        echo.discard();
+        result
+    }
 
     fn ends(&mut self, owner: *const c_void, side: u32) -> Result<(&mut End, &mut End), u32> {
         let (here, peer) = if side == 1 { (&mut self.master, &mut self.slave) }
@@ -154,9 +219,11 @@ pub unsafe extern "C" fn os_pty_write_v1(owner: *const c_void, h: Handle, bytes:
     guarded(|store| {
         if bytes == 0 || bytes as usize > MAX { return Err(INVALID); }
         let s = store.view(owner, &h)?;
+        let source = data.data.get(..bytes as usize).ok_or(INVALID)?;
+        let canonical = h.side == 1 && s.mode != 0;
         let (_, peer) = s.ends(owner, h.side)?;
         if !peer.open { return Err(CLOSED); }
-        peer.rx.send(&data, bytes as usize)
+        if canonical { s.canonical(source) } else { peer.rx.send(source) }
     }).err().unwrap_or(OK)
 }
 
@@ -183,7 +250,20 @@ pub unsafe extern "C" fn os_pty_close_v1(owner: *const c_void, h: Handle) -> u32
         let (here, peer) = s.ends(owner, h.side)?;
         here.open = false;
         here.rx.discard();
-        if !peer.open { s.clear(); }
+        if !peer.open { s.clear(); } else { s.line.discard(); }
+        Ok(())
+    }).err().unwrap_or(OK)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_pty_set_input_v1(owner: *const c_void, h: Handle, mode: u32) -> u32 {
+    guarded(|store| {
+        if mode > 2 { return Err(INVALID); }
+        let s = store.view(owner, &h)?;
+        let (_, peer) = s.ends(owner, h.side)?;
+        if h.side != 2 { return Err(OWNER); }
+        if !peer.open { return Err(CLOSED); }
+        if s.mode != mode { s.line.discard(); s.mode = mode; }
         Ok(())
     }).err().unwrap_or(OK)
 }
