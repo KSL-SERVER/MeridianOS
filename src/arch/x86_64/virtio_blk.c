@@ -16,6 +16,10 @@
 #endif
 
 #include "block_geometry.h"
+#if OS_MBR_CHAIN_DIAG
+#include <os/scheduler.h>
+#include "mbr_chain.h"
+#endif
 
 _Static_assert(sizeof(struct os_install_disk_v1) == 32, "inventory v1 stride");
 
@@ -1322,6 +1326,69 @@ static bool disk_selected(const struct os_install_disk_v1 *selection) {
            selection->function == unit->pci.function && selection->port == unit->port &&
            same_device();
 }
+
+#if OS_MBR_CHAIN_DIAG
+_Static_assert(BYTES == 512 && sizeof(struct os_mbr_report_v1) == 336, "MBR report ABI");
+
+struct mbr_target {
+    struct drive *disk;
+    uint32_t epoch;
+    bool native_media;
+};
+
+static const uint8_t *read_mbr_table(void *context, uint32_t lba) {
+    struct mbr_target *t = context;
+    if (unit != t->disk || t->epoch != unit->epoch || lba >= unit->capacity)
+        return NULL;
+    const uint8_t *s = read_sectors(lba, 1);
+    if (s && !lba &&
+        (match(s + 440, (const uint8_t *)"MRDN", 4) ||
+         match(s + 440, (const uint8_t *)"MRDU", 4) ||
+         match(s + 384, (const uint8_t *)"MERIDIAN_DATA_MBR_V1", 20))) {
+        t->native_media = true;
+        return NULL;
+    }
+    return s;
+}
+
+enum os_mbr_status_v1 os_disk_mbr_inspect_v1(const struct os_install_disk_v1 *selected,
+                                             struct os_mbr_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_mbr_report_v1)) return OS_MBR_INVALID_V1;
+    *out = (struct os_mbr_report_v1){0};
+    if (!selected || (uintptr_t)selected % _Alignof(struct os_install_disk_v1) ||
+        !selected->ordinal) return OS_MBR_INVALID_V1;
+    if (!os_disk_live_v1() || !os_scheduler_service_context_v1() ||
+        selected->ordinal > found || found > OS_INSTALL_DISK_LIMIT)
+        return OS_MBR_UNAVAILABLE_V1;
+
+    struct drive *const previous = unit, *const dev = &drives[selected->ordinal - 1];
+    // Console service is serialized; request polls without yielding, and
+    // IRQs and preemptible workers do not call storage. Do not select an
+    // installation/managed DATA target or reconfigure any other device.
+    if (dev->kind != PROTECTED || dev == local_disk || dev == mounted ||
+        dev->data_ready || (dev->type != OS_INSTALL_DISK_VIRTIO && dev->type != OS_INSTALL_DISK_AHCI))
+        return OS_MBR_UNAVAILABLE_V1;
+
+    enum os_mbr_status_v1 result = OS_MBR_IDENTITY_V1;
+    if (disk_selected(selected)) {
+        struct mbr_target target = {dev, dev->epoch, false};
+        struct os_mbr_report_v1 report;
+        result = os_mbr_scan_v1(dev->capacity, read_mbr_table, &target, &report);
+        if (target.native_media) result = OS_MBR_UNSUPPORTED_V1;
+        if (result == OS_MBR_OK_V1) {
+            if (target.epoch != dev->epoch || !disk_selected(selected))
+                result = OS_MBR_IDENTITY_V1;
+            else {
+                report.ordinal = selected->ordinal;
+                report.transport = selected->type;
+                *out = report;
+            }
+        }
+    }
+    unit = previous;
+    return result;
+}
+#endif
 
 #if OS_SHELL_TOOLS
 _Static_assert(OS_INSTALL_DISK_LIMIT == 4 && OS_PARTUUID_ROWS == 16 &&

@@ -18,6 +18,12 @@ endif
 endif
 SHELL_RAMFS ?= 1
 SHELL_FAT32 ?= 1
+MBR_CHAIN_DIAG ?= 0
+ifneq ($(MBR_CHAIN_DIAG),0)
+ifneq ($(MBR_CHAIN_DIAG)$(SHELL_TOOLS),11)
+$(error MBR_CHAIN_DIAG must be 0 or 1 and requires SHELL_TOOLS=1)
+endif
+endif
 FAT32_DIR_DIAG ?= 0
 ifneq ($(FAT32_DIR_DIAG),0)
 ifneq ($(FAT32_DIR_DIAG)$(SHELL_TOOLS)$(SHELL_FAT32),111)
@@ -79,7 +85,7 @@ ifeq ($(EDU_VTD_PLAN),1)
 SHELL_FLAGS += -DOS_EDU_VTD_PLAN=1
 endif
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
-LIVE_FAT32_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG)
+LIVE_STORAGE_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG) -DOS_MBR_CHAIN_DIAG=$(MBR_CHAIN_DIAG)
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
 # Pass literal input to the recipe as data, never as Make or shell source.
 override VERSION := $(value VERSION)
@@ -148,6 +154,8 @@ CFLAGS := -std=c17 $(FREESTANDING)
 CXXFLAGS_GUEST := -std=c++17 $(FREESTANDING) -fno-exceptions -fno-rtti \
     -fno-threadsafe-statics -fno-use-cxa-atexit
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
+# MBR chain parser is a Live-only object when explicitly enabled.
+SOURCES := $(filter-out src/arch/x86_64/mbr_chain.c,$(SOURCES))
 ifeq ($(TRUST_RDSEED),1)
 SOURCES += src/vendor/bearssl/dec32be.c src/vendor/bearssl/enc32be.c \
     src/vendor/bearssl/sha2small.c src/vendor/bearssl/hmac.c src/vendor/bearssl/hmac_drbg.c \
@@ -693,7 +701,7 @@ $(BUILD)/obj/src/kernel/main.c.obj $(BUILD)/obj/src/kernel/shell_tools.c.obj: $(
 .PHONY: shell-config-force
 $(SHELL_CONFIG): shell-config-force
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(SHELL_FLAGS) $(LIVE_FAT32_DIAG_FLAGS)' > $@.tmp; \
+	@printf '%s\n' '$(SHELL_FLAGS) $(LIVE_STORAGE_DIAG_FLAGS)' > $@.tmp; \
 	   if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 uefi: $(EFI)
 bios: $(BIOS)
@@ -842,16 +850,19 @@ $(CD_BOOT): src/boot/bios/mbr.asm Makefile
 # by looking for a disk marker or a currently available installer module.
 $(LIVE)/storage.obj: src/arch/x86_64/virtio_blk.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(LIVE_FAT32_DIAG_FLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(LIVE_STORAGE_DIAG_FLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 DEPS += $(LIVE)/storage.d
 
 LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/boot/install.c.obj,$(OBJECTS)) $(LIVE)/storage.obj
+ifeq ($(MBR_CHAIN_DIAG),1)
+LIVE_OBJECTS += $(BUILD)/obj/src/arch/x86_64/mbr_chain.c.obj
+endif
 ifeq ($(FAT32_DIR_DIAG),1)
 # Include this explicit diagnostic only in Live, not in the installed image
 # embedded inside Live, and keep the default product free of the extra code.
 $(LIVE)/module_services.obj: src/kernel/module_services.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(LIVE_FAT32_DIAG_FLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(LIVE_STORAGE_DIAG_FLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 DEPS += $(LIVE)/module_services.d
 LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/kernel/module_services.c.obj,$(LIVE_OBJECTS)) \
     $(LIVE)/module_services.obj $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
