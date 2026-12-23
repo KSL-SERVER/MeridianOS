@@ -476,6 +476,7 @@ struct snapshot_files_v1 {
     os_file_rename_noreplace_v1 *rename_replace;
     os_file_identity_v1 *identity;
     os_file_versioned_capture_v1 *versioned_capture;
+    os_file_conditional_replace_v1 *replace_current;
 };
 #endif
 
@@ -522,7 +523,7 @@ static const struct snapshot_files_v1 ram = {
 #else
     NULL, NULL,
 #endif
-    os_ramfs_file_identity_v1, os_ramfs_capture_versioned_v1,
+    os_ramfs_file_identity_v1, os_ramfs_capture_versioned_v1, os_ramfs_replace_current_v1,
 };
 #endif
 
@@ -534,7 +535,7 @@ static const struct snapshot_files_v1 fat = {
 #if OS_RAMFS_NOTIFY
     NULL, NULL,
 #endif
-    NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -852,7 +853,7 @@ static int32_t capture_ramfs_versioned(uint64_t owner, const char *path, uint32_
     if (!owner || !os_scheduler_service_context_v1()) return OS_VFS_INVALID;
     struct os_module_ref_v1 ref;
     const int acquired = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
-                                             sizeof(struct snapshot_files_v1), &ref);
+                                             offsetof(struct snapshot_files_v1, replace_current), &ref);
     if (acquired != OS_MODULE_OK)
         return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
@@ -862,6 +863,25 @@ static int32_t capture_ramfs_versioned(uint64_t owner, const char *path, uint32_
         *out = (struct os_ramfs_versioned_file_v1){0};
         return OS_VFS_BUSY;
     }
+    return status;
+}
+extern int32_t os_vfs_replace_ramfs_if_current_v1(
+    uint64_t, const char *, uint32_t, const struct os_ramfs_file_stamp_v1 *, const uint8_t *, uint32_t);
+
+int32_t os_vfs_provider_replace_current_v1(const uint8_t *path, uint32_t len,
+                                          const struct os_ramfs_file_stamp_v1 *expected,
+                                          const uint8_t *bytes, uint32_t bytes_len) {
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                       sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    const int32_t status = files->replace_current ?
+        files->replace_current(path, len, expected, bytes, bytes_len) : OS_VFS_UNAVAILABLE;
+    /* Same as the original atomic writer: a valid held reference never
+     * converts a committed publication into a caller-visible failure. */
+    (void)os_module_release_v1(ref.token);
     return status;
 }
 #endif
@@ -907,9 +927,9 @@ static const struct os_vfs_module_v1 vfs = {
     NULL, NULL,
 #endif
 #if OS_SHELL_RAMFS
-    ramfs_file_identity, capture_ramfs_versioned,
+    ramfs_file_identity, capture_ramfs_versioned, os_vfs_replace_ramfs_if_current_v1,
 #else
-    NULL, NULL,
+    NULL, NULL, NULL,
 #endif
 };
 

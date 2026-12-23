@@ -647,6 +647,9 @@ $(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs 
 ifeq ($(RAMFS_RENAME),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_rename
 endif
+ifeq ($(SHELL_RAMFS),1)
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_conditional
+endif
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: $(SHELL_CONFIG)
 $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs
 

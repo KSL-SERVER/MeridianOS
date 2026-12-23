@@ -48,6 +48,14 @@ pub struct FileStamp { pub identity: u64, pub revision: u64 }
 impl FileStamp {
     pub const EMPTY: Self = Self { identity: 0, revision: 0 };
     pub fn valid(self) -> bool { self.identity != 0 && self.revision != 0 }
+
+    /// # Safety
+    /// A nonnull aligned pointer is valid and readable for this call.
+    pub unsafe fn read(p: *const Self) -> Option<Self> {
+        if p.is_null() || !p.is_aligned() { return None; }
+        let stamp = unsafe { p.read() };
+        stamp.valid().then_some(stamp)
+    }
 }
 
 #[repr(C)]

@@ -130,8 +130,12 @@ fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 { try_state(f).unwrap_or
 
 unsafe extern "C" {
     fn os_vfs_root_ready_v1() -> bool;
-    #[cfg(os_ramfs_rename)]
+    #[cfg(any(os_ramfs_rename, os_ramfs_conditional))]
     fn os_scheduler_service_context_v1() -> bool;
+    #[cfg(os_ramfs_conditional)]
+    fn os_vfs_provider_replace_current_v1(path: *const u8, len: u32,
+                                          expected: *const FileStamp,
+                                          bytes: *const u8, bytes_len: u32) -> i32;
     #[cfg(os_ramfs_rename)]
     fn os_vfs_provider_rename_noreplace_v1(from: *const u8, from_len: u32,
                                            to: *const u8, to_len: u32) -> i32;
@@ -317,6 +321,24 @@ pub unsafe extern "C" fn os_vfs_write_file_path_v1(
     bytes: *const u8, bytes_len: u32,
 ) -> i32 {
     if owner == 0 || !valid_write_mode(mode) { return INVALID; }
+    unsafe { write_file_path(mode, path, len, bytes, bytes_len, None) }
+}
+
+/// # Safety
+/// The trusted kernel caller holds VFS and supplies valid readable inputs.
+#[cfg(os_ramfs_conditional)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_replace_ramfs_if_current_v1(
+    owner: u64, path: *const u8, len: u32, expected: *const FileStamp,
+    bytes: *const u8, bytes_len: u32,
+) -> i32 {
+    if owner == 0 || !unsafe { os_scheduler_service_context_v1() } { return INVALID; }
+    let Some(stamp) = (unsafe { FileStamp::read(expected) }) else { return INVALID; };
+    unsafe { write_file_path(WRITE_REPLACE_ONLY, path, len, bytes, bytes_len, Some(stamp)) }
+}
+
+unsafe fn write_file_path(mode: u32, path: *const u8, len: u32,
+                          bytes: *const u8, bytes_len: u32, _expected: Option<FileStamp>) -> i32 {
     if bytes_len as usize > BYTES_MAX { return RANGE; }
     if bytes_len != 0 && bytes.is_null() { return INVALID; }
     let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
@@ -327,6 +349,14 @@ pub unsafe extern "C" fn os_vfs_write_file_path_v1(
         if state.binding.active() { return READ_ONLY; }
         match legacy_route(state, path) {
             Ok((RAMFS, target)) => {
+                #[cfg(os_ramfs_conditional)]
+                if let Some(want) = _expected {
+                    let status = unsafe { os_vfs_provider_replace_current_v1(
+                        target.as_ptr(), target.len() as u32, &want, bytes, bytes_len) };
+                    #[cfg(os_ramfs_notify)]
+                    if status == OK { state.watch.committed(target, false); }
+                    return status;
+                }
                 #[cfg(os_ramfs_notify)]
                 {
                     let result = unsafe { os_vfs_provider_atomic_write_result_v1(

@@ -82,7 +82,7 @@ struct Fs {
 
 #[derive(Clone, Copy)]
 enum Message {
-    Syntax, Missing, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
+    Syntax, Missing, Stale, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
     Full, VersionFull, TooLong, TooLarge, Cycle, Saved, Cancelled, Empty, Capacity,
 }
 
@@ -94,6 +94,7 @@ impl Message {
         let (en, cn, tw) = match self {
             Syntax => ("Invalid arguments. Type help.\n", "参数错误，请输入 help。\n", "參數錯誤，請輸入 help。\n"),
             Missing => ("Path not found.\n", "找不到路径。\n", "找不到路徑。\n"),
+            Stale => ("RAMFS file changed.\n", "RAMFS 文件已变化。\n", "RAMFS 檔案已變更。\n"),
             Invalid => ("Invalid path.\n", "路径无效。\n", "路徑無效。\n"),
             NotDir => ("Not a directory.\n", "不是目录。\n", "不是目錄。\n"),
             IsDir => ("Expected a file.\n", "需要文件。\n", "需要檔案。\n"),
@@ -235,9 +236,18 @@ impl Fs {
         Ok(())
     }
 
-    fn write_complete(&mut self, mode: u32, path: &[u8], bytes: &[u8]) -> Result<bool> {
-        let place = self.locate(ROOT, path, false)?;
-        if let Some(id) = place.id {
+    fn write_complete(&mut self, mode: u32, path: &[u8], bytes: &[u8],
+                      expected: Option<vfs::FileStamp>) -> Result<bool> {
+        let place = match self.locate(ROOT, path, false) {
+            Err(Missing | NotDir) if expected.is_some() => return Err(Stale),
+            other => other?,
+        };
+        if let Some(want) = expected {
+            let id = place.id.ok_or(Stale)?;
+            if self.get(id)?.kind != FILE { return Err(Stale); }
+            let observed = self.file_stamps.get(id).ok_or(Invalid)?;
+            if *observed != want { return Err(Stale); }
+        } else if let Some(id) = place.id {
             if self.get(id)?.kind != FILE { return Err(IsDir); }
         }
         self.writable(place.parent, place.name)?;
@@ -724,9 +734,7 @@ pub unsafe extern "C" fn os_ramfs_capture_versioned_v1(
     let status = object_path(path);
     if status != vfs::OK { return status; }
     let want = if expected.is_null() { None } else {
-        if !expected.is_aligned() { return vfs::INVALID; }
-        let stamp = unsafe { expected.read() };
-        if !stamp.valid() { return vfs::INVALID; }
+        let Some(stamp) = (unsafe { vfs::FileStamp::read(expected) }) else { return vfs::INVALID; };
         Some(stamp)
     };
     let mut rc = vfs::BUSY;
@@ -832,7 +840,7 @@ unsafe fn rename_endpoints(replace: bool, from: *const u8, from_len: u32, to: *c
 pub unsafe extern "C" fn os_ramfs_atomic_write_v1(
     mode: u32, path: *const u8, len: u32, bytes: *const u8, bytes_len: u32,
 ) -> i32 {
-    unsafe { atomic_write(mode, path, len, bytes, bytes_len) }.status
+    unsafe { atomic_write(mode, path, len, bytes, bytes_len, None) }.status
 }
 
 #[cfg(os_ramfs_notify)]
@@ -840,7 +848,17 @@ pub unsafe extern "C" fn os_ramfs_atomic_write_v1(
 pub unsafe extern "C" fn os_ramfs_atomic_write_result_v1(
     mode: u32, path: *const u8, len: u32, bytes: *const u8, bytes_len: u32,
 ) -> WriteResult {
-    unsafe { atomic_write(mode, path, len, bytes, bytes_len) }
+    unsafe { atomic_write(mode, path, len, bytes, bytes_len, None) }
+}
+
+/// # Safety
+/// Trusted synchronous provider call with valid readable input spans.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_replace_current_v1(
+    path: *const u8, len: u32, expected: *const vfs::FileStamp, bytes: *const u8, bytes_len: u32,
+) -> i32 {
+    let Some(stamp) = (unsafe { vfs::FileStamp::read(expected) }) else { return vfs::INVALID; };
+    unsafe { atomic_write(vfs::WRITE_REPLACE_ONLY, path, len, bytes, bytes_len, Some(stamp)) }.status
 }
 
 #[cfg(os_ramfs_notify)]
@@ -869,18 +887,20 @@ impl WriteResult {
 }
 
 unsafe fn atomic_write(mode: u32, path: *const u8, len: u32,
-                       bytes: *const u8, bytes_len: u32) -> WriteResult {
+                       bytes: *const u8, bytes_len: u32, expected: Option<vfs::FileStamp>) -> WriteResult {
     if !vfs::valid_write_mode(mode) { return WriteResult::error(vfs::INVALID); }
     if bytes_len as usize > BLOCK { return WriteResult::error(vfs::RANGE); }
     if bytes_len != 0 && bytes.is_null() { return WriteResult::error(vfs::INVALID); }
     let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return WriteResult::error(vfs::INVALID); };
-    if !vfs::canonical(path) { return WriteResult::error(vfs::INVALID); }
+    let checked = if expected.is_some() { object_path(path) }
+                  else if vfs::canonical(path) { vfs::OK } else { vfs::INVALID };
+    if checked != vfs::OK { return WriteResult::error(checked); }
     let bytes = if bytes_len == 0 { &[] } else {
         unsafe { core::slice::from_raw_parts(bytes, bytes_len as usize) }
     };
     let mut result = WriteResult::error(vfs::BUSY);
     access(0, |fs, _| {
-        let status = match fs.write_complete(mode, path, bytes) {
+        let status = match fs.write_complete(mode, path, bytes, expected) {
             Ok(created) => {
                 result = WriteResult { status: vfs::OK, created: u32::from(created) };
                 return true;
@@ -890,6 +910,7 @@ unsafe fn atomic_write(mode: u32, path: *const u8, len: u32,
             Err(IsDir) => vfs::IS_DIR,
             Err(Busy) => vfs::BUSY,
             Err(Full | VersionFull) => vfs::FULL,
+            Err(Stale) => vfs::STALE,
             Err(Exists) => vfs::EXISTS,
             Err(TooLarge) => vfs::RANGE,
             Err(_) => vfs::INVALID,

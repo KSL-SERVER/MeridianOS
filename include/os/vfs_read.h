@@ -253,7 +253,7 @@ struct os_vfs_module_v1 {
      * console service for callbacks; worker may wait without a VFS lease.
      * Takes one exact canonical absolute RAMFS file path (may be missing
      * at bind). Reserved DATA and /dev paths are excluded. Committed
-     * create/overwrite/replace/append via write_file_path notify. With
+     * create/overwrite/replace/append via write_file_path and successful replace_ramfs_if_current notify. With
      * RAMFS_RENAME also enabled, either exact endpoint of a committed
      * rename_ramfs_noreplace or rename_ramfs_replace notifies. Shell mv, other writers, deletes,
      * directory operations, ext4 and DATA do not notify.
@@ -340,6 +340,22 @@ struct os_vfs_module_v1 {
     int32_t (*capture_ramfs_versioned)(uint64_t owner, const char *path, uint32_t len,
                                        const struct os_ramfs_file_stamp_v1 *expected,
                                        struct os_ramfs_versioned_file_v1 *out);
+
+    /* Optional v1 tail, requires RAMFS and a trusted kernel context.
+     * Whole-file replacement at a canonical RAMFS path (no create).
+     * expected is required and both fields must be nonzero. Under the
+     * same RAMFS lock, a missing/non-regular or different object/version
+     * returns STALE before any mutation. A matching active editor returns
+     * BUSY; a changed write at the revision limit returns FULL. Route
+     * and length checks are as for write_file_path; explicit reserved
+     * paths are not writable here. NULL bytes allowed only with len=0.
+     * Failed saves leave bytes, version and notifications unchanged.
+     * Successful equal-byte saves keep the stamp and still notify the
+     * existing file observer. Neither case adds a directory entry.
+     * Buffers are valid and readable throughout. No disk I/O or user ABI. */
+    int32_t (*replace_ramfs_if_current)(uint64_t owner, const char *path, uint32_t len,
+                                        const struct os_ramfs_file_stamp_v1 *expected,
+                                        const uint8_t *bytes, uint32_t bytes_len);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -369,5 +385,8 @@ typedef int32_t os_file_identity_v1(const uint8_t *path, uint32_t len, uint64_t 
 typedef int32_t os_file_versioned_capture_v1(const uint8_t *, uint32_t,
                                              const struct os_ramfs_file_stamp_v1 *,
                                              struct os_ramfs_versioned_file_v1 *);
+typedef int32_t os_file_conditional_replace_v1(const uint8_t *, uint32_t,
+                                               const struct os_ramfs_file_stamp_v1 *,
+                                               const uint8_t *, uint32_t);
 
 #endif
