@@ -10,6 +10,7 @@
 #include <os/memory.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#include <os/ext4_probe.h>
 #include <os/platform.h>
 #include <os/scheduler.h>
 #include <os/shell_files.h>
@@ -204,6 +205,56 @@ static void print_guid(struct os_shell *s, const uint8_t id[16]) {
     }
 }
 
+static bool partition_error(struct os_shell *s, enum os_partuuid_status_v1 rc) {
+    switch (rc) {
+    case OS_PARTUUID_INVALID: msg(s, "GPT: invalid PARTUUID.\n"); return true;
+    case OS_PARTUUID_NOT_FOUND: msg(s, "GPT: PARTUUID not found.\n"); return true;
+    case OS_PARTUUID_CONFLICT: msg(s, "GPT: duplicate GUID. No selection.\n"); return true;
+    case OS_PARTUUID_BAD_TABLE: msg(s, "GPT: invalid or unsupported table.\n"); return true;
+    case OS_PARTUUID_NOT_DATA: msg(s, "GPT: unsupported partition type.\n"); return true;
+    case OS_PARTUUID_OK: return false;
+    default: msg(s, "GPT: incomplete inventory or I/O failure.\n"); return true;
+    }
+}
+
+#if OS_EXT4_PROBE
+static bool ext4_probe(struct os_shell *s, const char *line) {
+    const char *prefix = "disk ext4";
+    while (*prefix && *line == *prefix) { ++line; ++prefix; }
+    if (*prefix || (*line && *line != ' ')) return false;
+    if (*line) ++line;
+    uint32_t length = 0;
+    while (line[length]) ++length;
+    if (length != 36) { msg(s, "Usage: disk ext4 PARTUUID\n"); return true; }
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+                             sizeof(struct os_ext4_module_v1), &ref) != OS_MODULE_OK) {
+        msg(s, "ext4: unavailable.\n");
+        return true;
+    }
+    const struct os_ext4_module_v1 *probe = (const struct os_ext4_module_v1 *)ref.iface;
+    struct os_ext4_report_v1 report;
+    enum os_ext4_status_v1 status;
+    const enum os_partuuid_status_v1 rc = probe->inspect(line, length, &status, &report);
+    (void)os_module_release_v1(ref.token);
+    if (partition_error(s, rc)) return true;
+    switch (status) {
+    case OS_EXT4_OK: break;
+    case OS_EXT4_UNSUPPORTED: msg(s, "ext4: unsupported format or features.\n"); return true;
+    case OS_EXT4_DIRTY: msg(s, "ext4: not clean. No recovery attempted.\n"); return true;
+    case OS_EXT4_CORRUPT: msg(s, "ext4: invalid metadata.\n"); return true;
+    case OS_EXT4_DUPLICATE: msg(s, "ext4: duplicate filesystem UUID.\n"); return true;
+    default: msg(s, "ext4: read failed.\n"); return true;
+    }
+    put(s, "ext4: read-only UUID="); print_guid(s, report.uuid);
+    put(s, " blocks="); decimal(s, report.blocks); put(s, " bs=4096\n");
+    put(s, "root inode=2 uid="); decimal(s, report.uid);
+    put(s, " gid="); decimal(s, report.gid);
+    put(s, " mode="); number(s, report.mode, 8, 4); put(s, "\n");
+    return true;
+}
+#endif
+
 static bool partuuid(struct os_shell *s, const char *line) {
     const char *prefix = "disk partuuid";
     while (*prefix && *line == *prefix) { ++line; ++prefix; }
@@ -212,14 +263,7 @@ static bool partuuid(struct os_shell *s, const char *line) {
     uint32_t length = 0;
     if (key) while (key[length]) ++length;
     struct os_partuuid_report_v1 report;
-    switch (os_storage_partuuid_v1(key, length, &report)) {
-    case OS_PARTUUID_INVALID: msg(s, "GPT: invalid PARTUUID.\n"); return true;
-    case OS_PARTUUID_NOT_FOUND: msg(s, "GPT: PARTUUID not found.\n"); return true;
-    case OS_PARTUUID_CONFLICT: msg(s, "GPT: duplicate GUID. No selection.\n"); return true;
-    case OS_PARTUUID_BAD_TABLE: msg(s, "GPT: invalid or unsupported table.\n"); return true;
-    case OS_PARTUUID_OK: break;
-    default: msg(s, "GPT: incomplete inventory or I/O failure.\n"); return true;
-    }
+    if (partition_error(s, os_storage_partuuid_v1(key, length, &report))) return true;
     put(s, "GPT: read-only disks="); decimal(s, report.count);
     put(s, " partitions="); decimal(s, report.total);
     put(s, " shown="); decimal(s, report.shown);
@@ -389,6 +433,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, " ticks="); decimal(s, result.ticks); put(s, "\n");
         put(s, ok ? "SCHED demo PASS\n" : "SCHED demo FAIL\n");
 #ifndef OS_SHELL_HOST_TEST
+#if OS_EXT4_PROBE
+    } else if (ext4_probe(s, line)) {
+        return true;
+#endif
     } else if (partuuid(s, line)) {
         return true;
 #endif

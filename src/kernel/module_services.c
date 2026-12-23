@@ -13,6 +13,7 @@
 #include <os/install.h>
 #include <os/install_io.h>
 #include <os/partuuid.h>
+#include <os/ext4_probe.h>
 #if OS_TRUST_RDSEED
 #include "random.h"
 #endif
@@ -48,6 +49,7 @@ struct storage_module_v1 {
     const struct os_install_io_v1 *(*installer)(void);
     /* Optional read-only tail. DATA and installer only require the prefix. */
     enum os_partuuid_status_v1 (*partuuid)(const char *, uint32_t, struct os_partuuid_report_v1 *);
+    enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t, os_partition_visit_v1, void *);
 };
 
 static const struct storage_module_v1 storage = {
@@ -63,9 +65,12 @@ static const struct storage_module_v1 storage = {
     0,
 #endif
 #if OS_SHELL_TOOLS
-    os_disk_partuuid_v1
+    .partuuid = os_disk_partuuid_v1,
 #else
-    0
+    .partuuid = NULL,
+#endif
+#if OS_EXT4_PROBE
+    .inspect = os_disk_visit_partition_v1,
 #endif
 };
 
@@ -76,8 +81,9 @@ enum os_partuuid_status_v1 os_storage_partuuid_v1(const char *key, uint32_t leng
         return OS_PARTUUID_INVALID;
     *out = (struct os_partuuid_report_v1){0};
     struct os_module_ref_v1 ref;
-    if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1),
-                             &ref) != OS_MODULE_OK) return OS_PARTUUID_INCOMPLETE;
+    if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
+                             offsetof(struct storage_module_v1, inspect), &ref) != OS_MODULE_OK)
+        return OS_PARTUUID_INCOMPLETE;
     const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
     const enum os_partuuid_status_v1 status =
         blk->partuuid ? blk->partuuid(key, length, out) : OS_PARTUUID_INCOMPLETE;
@@ -90,6 +96,57 @@ enum os_partuuid_status_v1 os_storage_partuuid_v1(const char *key, uint32_t leng
     }
     return OS_PARTUUID_OK;
 }
+#endif
+
+#if OS_EXT4_PROBE
+_Static_assert(sizeof(struct os_partition_view_v1) == 24 && sizeof(struct os_ext4_report_v1) == 32,
+               "ext4 probe ABI");
+static const struct os_module_dep_v1 probe_deps[] = {
+    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)}
+};
+static const struct storage_module_v1 *probe_storage;
+
+static bool probe_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx;
+    if (count != COUNT(probe_deps)) return false;
+    probe_storage = (const struct storage_module_v1 *)deps[0];
+    return probe_storage->inspect != NULL;
+}
+
+static void probe_fini(void *ctx) {
+    (void)ctx;
+    probe_storage = NULL;
+}
+
+struct probe_result {
+    enum os_ext4_status_v1 status;
+    struct os_ext4_report_v1 report;
+};
+
+static void visit_ext4(const struct os_partition_view_v1 *view, void *context) {
+    struct probe_result *result = context;
+    result->status = os_ext4_probe_v1(view, &result->report);
+}
+
+static enum os_partuuid_status_v1 inspect_ext4(const char *key, uint32_t length,
+                                               enum os_ext4_status_v1 *status,
+                                               struct os_ext4_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ext4_report_v1)) return OS_PARTUUID_INVALID;
+    *out = (struct os_ext4_report_v1){0};
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_IO;
+    if (!probe_storage) return OS_PARTUUID_INCOMPLETE;
+    struct probe_result tmp = {.status = OS_EXT4_IO};
+    const enum os_partuuid_status_v1 rc =
+        probe_storage->inspect(key, length, visit_ext4, &tmp);
+    if (rc == OS_PARTUUID_OK) {
+        *status = tmp.status;
+        if (tmp.status == OS_EXT4_OK) *out = tmp.report;
+    }
+    return rc;
+}
+
+static const struct os_ext4_module_v1 probe = {ABI(os_ext4_module_v1), inspect_ext4};
 #endif
 
 static bool storage_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
@@ -245,6 +302,9 @@ static const struct os_module_desc_v1 builtins[] = {
     /* The provider publishes a capability over the already-probed device.
      * It owns no DMA buffers; the platform driver handles probe rollback. */
     DESC(OS_MOD_STORAGE, OS_MODULE_PINNED, 0, 0, storage, storage_init, stateless_fini, &boot),
+#if OS_EXT4_PROBE
+    DESC(OS_MOD_EXT4_PROBE, 0, probe_deps, COUNT(probe_deps), probe, probe_init, probe_fini, 0),
+#endif
 #if OS_EDU_MSI
     /* One boot-lifetime MMIO mapping. The owner must survive a late IRQ
      * even if a device fault prevents proving the message has drained. */

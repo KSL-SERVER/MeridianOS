@@ -103,10 +103,21 @@ static const struct help_topic topics[] = {
     {"sched", H_RESOURCES, NO_ARGS,
      TR("Run the cooperative scheduling and thread cleanup test.",
         "测试协作调度和线程回收。", "測試協作排程與執行緒回收。")},
+#if OS_EXT4_PROBE
+    {"disk", H_RESOURCES, TR("[partuuid [GUID] | ext4 GUID]", "[partuuid [GUID] | ext4 GUID]",
+                            "[partuuid [GUID] | ext4 GUID]"),
+     TR("partuuid: list or find GPT partition IDs without mounting or writing.\n"
+        "ext4: read root UID/GID and mode by PARTUUID. No mount or writes.",
+        "partuuid: 只读列出或查找 GPT 分区 ID，不挂载。\n"
+        "ext4: 按分区 ID 只读查看根目录 UID/GID 和 mode，不挂载。",
+        "partuuid: 只讀列出或查找 GPT 分割區 ID，不掛載。\n"
+        "ext4: 按分割區 ID 只讀查看根目錄 UID/GID 和 mode，不掛載。"),
+#else
     {"disk", H_RESOURCES, TR("[partuuid [GUID]]", "[partuuid [GUID]]", "[partuuid [GUID]]"),
      TR("partuuid: list or find GPT partition IDs without mounting or writing.",
         "partuuid: 只读列出或查找 GPT 分区 ID，不挂载。",
         "partuuid: 只讀列出或查找 GPT 分割區 ID，不掛載。"),
+#endif
      TR("Manage SATA and Virtio partitions. Up/Down: move, Enter: select, Esc: back.\n"
         "Create, format, mount, unmount or delete. Format and delete need two confirmations.",
         "管理 SATA 和 Virtio 分区。Up/Down 选择，Enter 确认，Esc 返回。\n"

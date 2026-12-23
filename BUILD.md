@@ -28,6 +28,7 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 - [`pci iommu`](docs/bringup.md#只读-iommu-清单) 显示直接 DMA 是否可用。仅受控 Q35 TCG 支持只读确认 VT-d 转换状态。可选的 [EDU 离线规划](docs/bringup.md#可选的-vt-d-离线规划)不启用转换，也不提供硬件隔离。无法核实已声明的重映射器时，跳过存储接管。
 - `rng` 仅显示随机数服务状态。默认不信任硬件熵源，需部署者[显式启用 RDSEED](docs/bringup.md#引导与内核边界)。未播种不影响 TTY。
 - [`disk partuuid [GUID]`](docs/bringup.md#使用-disk-管理隔离的虚拟磁盘) 只读列出或查找 GPT 分区。清单不全、主备表不符或标识冲突时不返回候选。它不选择或挂载系统根卷。
+- [`disk ext4 PARTUUID`](docs/bringup.md#只读检查-ext4-根目录) 只读核对受限 ext4 样本的卷 UUID 和根目录记录的 UID、GID、权限位。不挂载、不恢复日志，也不改变当前的 `/`。
 - 构建生成 `build/virtio-test.img`；每次运行只挂载其临时副本，不挂载宿主磁盘。
 - `make smoke` 由 QEMU 自动验证冷启动、重启、GOP/VBE 屏幕实际像素、内存自测、双 TTY 切换、PS/2 与串口输入、行编辑与模式切换、PIT 计数、PCI 枚举、线程交替运行与回收、virtio-blk 读写和异常日志，分固件保存交互/诊断串口日志和实际 PPM 截图。可以用 `make smoke-uefi` 或 `make smoke-bios` 单独验证。
 - `make debug` / `make debug-bios` 暂停 QEMU 并打印可供 GDB 连接的地址。`build/kernel.map` 提供 PE 符号地址，结合日志中的加载基址按 RVA 定位（实际地址 = 加载基址 + 符号地址 − 首选基址）。`build/kernel.pdb` 供支持 PDB 的调试器使用。

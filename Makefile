@@ -9,6 +9,12 @@ XORRISO ?= xorriso
 PYTHON ?= python3
 BUILD ?= build
 SHELL_TOOLS ?= 1
+EXT4_PROBE ?= $(SHELL_TOOLS)
+ifneq ($(EXT4_PROBE),0)
+ifneq ($(EXT4_PROBE)$(SHELL_TOOLS),11)
+$(error EXT4_PROBE must be 0 or 1 and requires SHELL_TOOLS=1)
+endif
+endif
 SHELL_RAMFS ?= 1
 SHELL_FAT32 ?= 1
 SHELL_LOCALE ?= 1
@@ -43,7 +49,7 @@ endif
 ifeq ($(RP_MSIX)$(SHELL_TOOLS),10)
 $(error RP_MSIX=1 requires SHELL_TOOLS=1)
 endif
-SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
+SHELL_FLAGS := -DOS_SHELL_TOOLS=$(SHELL_TOOLS) -DOS_EXT4_PROBE=$(EXT4_PROBE) -DOS_SHELL_RAMFS=$(SHELL_RAMFS) \
     -DOS_SHELL_FAT32=$(SHELL_FAT32) -DOS_SHELL_LOCALE=$(SHELL_LOCALE) -DOS_SHELL_INSTALLER=$(INSTALLER) \
     -DOS_AHCI=$(AHCI) -DOS_EDU_MSI=$(EDU_MSI) -DOS_RP_MSIX=$(RP_MSIX) -DOS_TRUST_RDSEED=$(TRUST_RDSEED)
 ifeq ($(EDU_VTD_PLAN),1)
@@ -166,6 +172,9 @@ OBJECTS += $(BUILD)/obj/src/kernel/random.rs.obj
 endif
 ifeq ($(SHELL_TOOLS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/partuuid.rs.obj
+endif
+ifeq ($(EXT4_PROBE),1)
+OBJECTS += $(BUILD)/obj/src/kernel/ext4_probe.rs.obj
 endif
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj

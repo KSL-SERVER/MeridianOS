@@ -1298,6 +1298,64 @@ enum os_partuuid_status_v1 os_disk_partuuid_v1(const char *key, uint32_t length,
     for (unsigned i = 0; i < count; ++i) out->transport[i] = list[i].type;
     return OS_PARTUUID_OK;
 }
+
+#if OS_EXT4_PROBE
+struct partition_set {
+    const struct os_partuuid_row_v1 *slot[OS_PARTUUID_ROWS];
+    uint32_t count;
+};
+
+static const uint8_t *read_partition_block(void *context, uint32_t selector, uint32_t block) {
+    const struct partition_set *set = context;
+    if (selector >= set->count || (selector && block)) return NULL;
+    const struct os_partuuid_row_v1 *p = set->slot[selector];
+    if (!p->ordinal || p->ordinal > found || p->ordinal > OS_INSTALL_DISK_LIMIT) return NULL;
+    unit = &drives[p->ordinal - 1];
+    if (p->first >= unit->capacity || p->sectors > unit->capacity - p->first ||
+        block >= p->sectors / 8 || !same_device()) return NULL;
+    return read_sectors((uint32_t)p->first + 8 * block, 8);
+}
+
+enum os_partuuid_status_v1 os_disk_visit_partition_v1(const char *key, uint32_t length,
+                                                      os_partition_visit_v1 visit, void *result) {
+    /* GPT Linux filesystem data, in the scanner's canonical GUID order. */
+    static const uint8_t data_type[] = {
+        0x0f, 0xc6, 0x3d, 0xaf, 0x84, 0x83, 0x47, 0x72,
+        0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4
+    };
+    if (!key || length != 36 || !visit || !result) return OS_PARTUUID_INVALID;
+    struct os_partuuid_report_v1 check, all;
+    enum os_partuuid_status_v1 rc = os_disk_partuuid_v1(key, length, &check);
+    if (rc != OS_PARTUUID_OK) return rc;
+    if (!match(check.rows[0].type, data_type, sizeof data_type)) return OS_PARTUUID_NOT_DATA;
+    rc = os_disk_partuuid_v1(NULL, 0, &all);
+    if (rc != OS_PARTUUID_OK) return rc;
+    if (all.total != all.shown || all.total != check.total || all.count != check.count ||
+        !match(all.transport, check.transport, sizeof all.transport) ||
+        !match((const uint8_t *)all.disk_ids, (const uint8_t *)check.disk_ids, sizeof all.disk_ids))
+        return OS_PARTUUID_INCOMPLETE;
+
+    struct partition_set set = {.count = 1};
+    for (uint32_t i = 0; i < all.shown; ++i) {
+        const struct os_partuuid_row_v1 *p = &all.rows[i];
+        if (!match(p->type, data_type, sizeof data_type)) continue;
+        if (match((const uint8_t *)p, (const uint8_t *)&check.rows[0], sizeof *p)) {
+            set.slot[0] = p;
+        } else if (set.count < OS_PARTUUID_ROWS) {
+            set.slot[set.count++] = p;
+        } else return OS_PARTUUID_INCOMPLETE;
+    }
+    if (!set.slot[0]) return OS_PARTUUID_INCOMPLETE;
+    const struct os_partition_view_v1 view = {
+        (uint32_t)set.slot[0]->sectors, set.count - 1, &set, read_partition_block
+    };
+    visit(&view, result);
+    rc = os_disk_partuuid_v1(NULL, 0, &check);
+    if (rc != OS_PARTUUID_OK) return rc;
+    return match((const uint8_t *)&check, (const uint8_t *)&all, sizeof all)
+        ? OS_PARTUUID_OK : OS_PARTUUID_INCOMPLETE;
+}
+#endif
 #endif
 
 static bool empty_sector(uint32_t lba) {

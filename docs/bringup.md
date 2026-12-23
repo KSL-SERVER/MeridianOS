@@ -206,6 +206,14 @@ make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 IN
 
 在分区菜单选择「挂载」后，Shell 从 `/` 访问该 FAT32 卷；同一时刻只挂载一个数据卷。卸载后回到原来的内存盘，原内存盘中的内容不变。两个虚拟控制台共享挂载点；有活动编辑或未完成的输入时拒绝切换。需要访问管理器建立的数据分区时，重启后再次挂载即可。出于安全，已挂载卷不能删改分区或格式化。带标记的 Virtio 回归盘仍保留旧读写诊断。
 
+### 只读检查 ext4 根目录
+
+在隔离文件盘上先用 `disk partuuid` 查分区 ID，再输入如 `disk ext4 d4c3b2a1-f6e5-4231-98ba-dcfefdfcfbfa`。参数是 GPT **分区** ID，不是卷 UUID。成功时显示文件系统 UUID、块数、块大小及根目录 inode 2 的 32 位 UID/GID、四位八进制 mode。它们来自盘上记录，不是登录身份或权限判定。`df` 和现有文件命令仍使用原卷。用 `make EXT4_PROBE=0 all` 单独裁剪该诊断；关闭 Shell 工具时默认一并移除。
+
+- `disk partuuid GUID` 仍查最多 4 × 128 项；`disk ext4` 要求整份清单**合计不超过 16 个已用 GPT 分区**，并且目标为 Linux filesystem data 类型（`0fc63daf-8483-4772-8e79-3d69d8477de4`）。还会读取其余同类型分区的首个 4 KiB 块；若另一个 ext 系列超级块带相同 UUID，拒绝输出。其他分区类型和普通 MBR 不在卷 UUID 比对范围内。
+- 离线样本限定为干净的单块组 ext4，4 KiB 块，256 字节 inode，64 字节组描述符，特性仅限 `filetype extent 64bit extra_isize metadata_csum`。默认带日志的 ext4 不符合条件。仅检查[规定布局](design.md#只读-ext4-检查边界)；不提供文件读取、挂载、格式化、恢复或修复。
+- 清单不全、身份重复、读错、元数据异常或需要恢复时不显示根目录记录。不要为了通过检查而在已有卷上删除特性或关闭日志。
+
 ### 安装到隔离的 QEMU 磁盘
 
 `make iso` 构建双启动 Live ISO。下面任选一种 QEMU 文件磁盘，无需预写标记。不要挂载宿主块设备、已有磁盘或分区：
