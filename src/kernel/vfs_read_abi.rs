@@ -40,13 +40,13 @@ impl Snapshot {
 }
 
 pub const DIR_ENTRIES: usize = 32;
-const NAME_MAX: usize = 31;
+pub const NAME_MAX: usize = 31;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DirEntry {
     pub kind: u32,
-    len: u32,
+    pub len: u32,
     name: [u8; NAME_MAX + 1],
 }
 
@@ -112,6 +112,11 @@ pub fn canonical(path: &[u8]) -> bool {
     path.strip_prefix(b"/").is_some_and(|p|
         p.split(|&b| b == b'/').all(|c|
             !c.is_empty() && c != b"." && c != b".." && c.iter().all(|&b| b != b'\\')))
+}
+
+// The two sequential RAMFS adapters explicitly bypass namespace routing.
+pub fn ramfs_fd_path(path: &[u8]) -> bool {
+    canonical(path) && !matches!(path, b"/mnt" | b"/mnt/data") && !path.starts_with(b"/mnt/data/")
 }
 
 pub fn valid_out<T>(p: *mut T) -> bool { !p.is_null() && p.is_aligned() }

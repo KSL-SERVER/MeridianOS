@@ -16,7 +16,7 @@ enum {
 };
 
 enum os_vfs_status_v1 {
-    OS_VFS_END = 1, /* directory index equals count or sequential RAMFS EOF */
+    OS_VFS_END = 1, /* directory count exhausted or sequential RAMFS EOF */
     OS_VFS_OK = 0, OS_VFS_INVALID = -1, OS_VFS_READ_ONLY = -2,
     OS_VFS_UNAVAILABLE = -3, OS_VFS_NOT_FOUND = -4, OS_VFS_IS_DIR = -5,
     OS_VFS_NOT_DIR = -6, OS_VFS_IO = -7, OS_VFS_RANGE = -8,
@@ -42,6 +42,14 @@ struct os_vfs_dir_opened_v1 { uint64_t token; uint32_t count, backend; };
 struct os_vfs_dir_entry_v1 {
     uint32_t kind, name_len;
     uint8_t name[OS_VFS_NAME_MAX_V1 + 1]; /* name_len bytes, trailing storage zero */
+};
+
+struct os_ramfs_dir_fd_v1 { uint64_t generation; };
+struct os_ramfs_dir_fd_opened_v1 { struct os_ramfs_dir_fd_v1 fd; uint32_t count, reserved; };
+struct os_ramfs_dir_fd_read_v1 {
+    int32_t status;
+    uint32_t reserved;
+    struct os_vfs_dir_entry_v1 entry;
 };
 
 struct os_vfs_trial_check_v1 {
@@ -204,6 +212,30 @@ struct os_vfs_module_v1 {
                               struct os_ramfs_fd_opened_v1 *out);
     struct os_ramfs_fd_read_v1 (*ramfs_fd_read)(uint64_t owner, struct os_ramfs_fd_v1 fd, uint32_t len);
     int32_t (*ramfs_fd_close)(uint64_t owner, struct os_ramfs_fd_v1 fd);
+
+    /* Optional sequential RAMFS directory descriptors. Verify table size
+     * and the three pointers; NULL when RAMFS_DIR_FDS=0. Same serialized
+     * trusted owner and per-call module reference discipline as above.
+     * Open takes a canonical absolute path of 1..127 printable non-space
+     * ASCII bytes and an aligned, disjoint output (zero on any failure).
+     * Selects only RAMFS, never looks up the active namespace. Rejects
+     * /mnt, /mnt/data and /dev, including /mnt/data and /dev descendants.
+     * Captures only the immediate names and coarse types; no inode or ACL.
+     * Four slots shared with indexed directory snapshots, but tokens are
+     * not interchangeable. No partial snapshot above the 32-entry limit.
+     * Later mutations and RAMFS provider stop do not alter open snapshots.
+     *
+     * next accepts a payload name capacity of 0..31 bytes (no terminator
+     * counted). Too short or out of range returns RANGE without advancing.
+     * Returns exactly one complete entry on OK in provider snapshot order;
+     * stable END at end, and a zero entry on any non-OK. Owner and generation
+     * checked on every valid call. Close or VFS stop retires the descriptor;
+     * no cursor reset, copy, transfer, or write. */
+    int32_t (*ramfs_dir_fd_open)(uint64_t owner, const char *path, uint32_t len,
+                                  struct os_ramfs_dir_fd_opened_v1 *out);
+    struct os_ramfs_dir_fd_read_v1 (*ramfs_dir_fd_next)(
+        uint64_t owner, struct os_ramfs_dir_fd_v1 fd, uint32_t name_capacity);
+    int32_t (*ramfs_dir_fd_close)(uint64_t owner, struct os_ramfs_dir_fd_v1 fd);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.

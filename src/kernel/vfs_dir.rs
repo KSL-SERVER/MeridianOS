@@ -1,5 +1,7 @@
 // Bounded directory snapshots. No new mount objects or on-disk format.
 use super::*;
+#[cfg(os_ramfs_dir_fds)]
+mod ramfs_dir_fd;
 
 const END: i32 = 1;
 const UNSUPPORTED: i32 = -14;
@@ -20,10 +22,29 @@ pub(super) struct Slot {
     owner: u64,
     token: u64,
     contents: DirCapture,
+    #[cfg(os_ramfs_dir_fds)]
+    cursor: Option<u32>,
 }
 
 impl Slot {
-    pub(super) const EMPTY: Self = Self { owner: 0, token: 0, contents: DirCapture::EMPTY };
+    pub(super) const EMPTY: Self = Self {
+        owner: 0, token: 0, contents: DirCapture::EMPTY,
+        #[cfg(os_ramfs_dir_fds)]
+        cursor: None,
+    };
+
+    fn positional(&self) -> bool {
+        #[cfg(os_ramfs_dir_fds)]
+        { self.cursor.is_none() }
+        #[cfg(not(os_ramfs_dir_fds))]
+        { true }
+    }
+
+    fn entry(&self, index: u32) -> Result<DirEntry, i32> {
+        if index == self.contents.count { return Err(END); }
+        if index > self.contents.count { return Err(RANGE); }
+        self.contents.entries.get(index as usize).copied().ok_or(IO)
+    }
 }
 
 unsafe extern "C" {
@@ -32,19 +53,27 @@ unsafe extern "C" {
 
 fn capture(state: &mut State, owner: u64, backend: u32, out: *mut DirOpened,
            fill: impl FnOnce(&mut DirCapture) -> i32) -> i32 {
-    let Some(slot) = state.dirs.iter_mut().find(|slot| slot.token == 0) else { return FULL; };
-    let Some(next) = state.issued.checked_add(1) else { return FULL; };
+    let slot = match fill_slot(state, owner, fill) { Ok(slot) => slot, Err(rc) => return rc };
+    unsafe { out.write(DirOpened { token: slot.token, count: slot.contents.count, backend }); }
+    OK
+}
+
+// Existing snapshot pool is the sole owner of all directory records. The
+// caller retains the VFS lock until the final mode/descriptor is published.
+fn fill_slot(state: &mut State, owner: u64,
+             fill: impl FnOnce(&mut DirCapture) -> i32) -> Result<&mut Slot, i32> {
+    let slot = state.dirs.iter_mut().find(|slot| slot.token == 0).ok_or(FULL)?;
+    let next = state.issued.checked_add(1).ok_or(FULL)?;
     let rc = fill(&mut slot.contents);
     if rc != OK || slot.contents.count as usize > DIR_ENTRIES || !slot.contents.valid() {
         let oversized = slot.contents.count as usize > DIR_ENTRIES;
         *slot = Slot::EMPTY;
-        return if rc != OK { rc } else if oversized { FULL } else { IO };
+        return Err(if rc != OK { rc } else if oversized { FULL } else { IO });
     }
     slot.owner = owner;
     slot.token = next;
     state.issued = next;
-    unsafe { out.write(DirOpened { token: next, count: slot.contents.count, backend }); }
-    OK
+    Ok(slot)
 }
 
 fn legacy_capture(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut DirOpened) -> i32 {
@@ -103,9 +132,9 @@ pub unsafe extern "C" fn os_vfs_open_dir_path_impl_v1(
     })
 }
 
-fn resolve(state: &mut State, owner: u64, token: u64) -> Result<&mut Slot, i32> {
+fn resolve(state: &mut State, owner: u64, token: u64, positional: bool) -> Result<&mut Slot, i32> {
     if owner == 0 || token == 0 { return Err(INVALID); }
-    let slot = state.dirs.iter_mut().find(|slot| slot.token == token).ok_or(STALE)?;
+    let slot = state.dirs.iter_mut().find(|slot| slot.token == token && slot.positional() == positional).ok_or(STALE)?;
     if slot.owner != owner { return Err(OWNER); }
     Ok(slot)
 }
@@ -117,21 +146,19 @@ pub unsafe extern "C" fn os_vfs_read_dir_entry_v1(
     if !valid_out(out) { return INVALID; }
     unsafe { out.write(DirEntry::EMPTY); }
     with_state(|state| {
-        let (rc, slot) = match resolve(state, owner, token) {
-            Ok(slot) => (OK, slot),
-            Err(rc) => return rc,
+        let slot = match resolve(state, owner, token, true) {
+            Ok(slot) => slot, Err(rc) => return rc,
         };
-        if index == slot.contents.count { return END; }
-        if index > slot.contents.count { return RANGE; }
-        let Some(entry) = slot.contents.entries.get(index as usize) else { return IO; };
-        unsafe { out.write(*entry); }
-        rc
+        match slot.entry(index) {
+            Ok(entry) => { unsafe { out.write(entry); } OK }
+            Err(rc) => rc,
+        }
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn os_vfs_close_dir_v1(owner: u64, token: u64) -> i32 {
-    with_state(|state| match resolve(state, owner, token) {
+    with_state(|state| match resolve(state, owner, token, true) {
         Ok(slot) => { *slot = Slot::EMPTY; OK }
         Err(rc) => rc,
     })

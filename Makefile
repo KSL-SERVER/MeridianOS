@@ -276,6 +276,15 @@ else ifneq ($(RAMFS_FDS),0)
 $(error RAMFS_FDS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_FDS=$(RAMFS_FDS)
+RAMFS_DIR_FDS ?= $(SHELL_RAMFS)
+ifeq ($(RAMFS_DIR_FDS),1)
+ifneq ($(SHELL_RAMFS),1)
+$(error RAMFS_DIR_FDS=1 requires SHELL_RAMFS=1)
+endif
+else ifneq ($(RAMFS_DIR_FDS),0)
+$(error RAMFS_DIR_FDS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_DIR_FDS=$(RAMFS_DIR_FDS)
 ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
@@ -413,7 +422,10 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/k
 ifeq ($(RAMFS_FDS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS := --cfg os_ramfs_fds
 endif
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
+ifeq ($(RAMFS_DIR_FDS),1)
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_dir_fds
+endif
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
 $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs
 
 $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/early_plan.rs

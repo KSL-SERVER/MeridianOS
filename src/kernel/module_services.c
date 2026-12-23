@@ -678,6 +678,14 @@ _Static_assert(sizeof(struct os_ramfs_fd_v1) == 8 && sizeof(struct os_ramfs_fd_o
                sizeof(struct os_ramfs_fd_read_v1) == 72, "RAMFS FD ABI");
 #endif
 
+#if OS_RAMFS_DIR_FDS
+extern int32_t os_ramfs_dir_fd_open_v1(uint64_t, const char *, uint32_t, struct os_ramfs_dir_fd_opened_v1 *);
+extern struct os_ramfs_dir_fd_read_v1 os_ramfs_dir_fd_next_v1(uint64_t, struct os_ramfs_dir_fd_v1, uint32_t);
+extern int32_t os_ramfs_dir_fd_close_v1(uint64_t, struct os_ramfs_dir_fd_v1);
+_Static_assert(sizeof(struct os_ramfs_dir_fd_v1) == 8 && sizeof(struct os_ramfs_dir_fd_opened_v1) == 16 &&
+               sizeof(struct os_ramfs_dir_fd_read_v1) == 48, "RAMFS directory FD ABI");
+#endif
+
 static const struct os_vfs_module_v1 vfs = {
     ABI(os_vfs_module_v1), os_vfs_open_v1, os_vfs_read_v1, os_vfs_close_v1,
 #if OS_EXT4_PROBE
@@ -698,7 +706,12 @@ static const struct os_vfs_module_v1 vfs = {
     os_vfs_read_dir_entry_v1, os_vfs_close_dir_v1,
     os_vfs_write_file_path_v1,
 #if OS_RAMFS_FDS
-    os_ramfs_fd_open_v1, os_ramfs_fd_read_v1, os_ramfs_fd_close_v1
+    os_ramfs_fd_open_v1, os_ramfs_fd_read_v1, os_ramfs_fd_close_v1,
+#else
+    NULL, NULL, NULL,
+#endif
+#if OS_RAMFS_DIR_FDS
+    os_ramfs_dir_fd_open_v1, os_ramfs_dir_fd_next_v1, os_ramfs_dir_fd_close_v1
 #else
     NULL, NULL, NULL
 #endif
