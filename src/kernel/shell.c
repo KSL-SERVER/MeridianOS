@@ -90,6 +90,61 @@ static const char *argument(const char *line, const char *key) {
     return line;
 }
 
+/* Match only the maintenance command; consume exactly one separator so
+ * text after it is not tokenized or trimmed. Input is NUL-terminated. */
+static const char *echo_argument(const char *line) {
+    if (line[0] != 'e' || line[1] != 'c' || line[2] != 'h' || line[3] != 'o' ||
+        (line[4] && line[4] != ' ')) return 0;
+    return line + 4 + (line[4] == ' ');
+}
+
+/* Unlike other maintenance commands, echo may carry UTF-8 data. Reject
+ * invalid scalars and ASCII/C1 controls without changing TTY input rules. */
+static bool echo_text_valid(const char *text) {
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        const unsigned lead = *p++;
+        if (lead >= ' ' && lead <= '~') continue;
+        unsigned count, lo = 0x80, hi = 0xbf;
+        if (lead >= 0xc2 && lead <= 0xdf) {
+            count = 1;
+            if (lead == 0xc2) lo = 0xa0; /* reject C1 controls */
+        } else if (lead >= 0xe0 && lead <= 0xef) {
+            count = 2;
+            if (lead == 0xe0) lo = 0xa0; /* no overlong encoding */
+            if (lead == 0xed) hi = 0x9f; /* no surrogate code points */
+        } else if (lead >= 0xf0 && lead <= 0xf4) {
+            count = 3;
+            if (lead == 0xf0) lo = 0x90;
+            if (lead == 0xf4) hi = 0x8f; /* at most U+10FFFF */
+        } else return false;
+        while (count--) {
+            if (*p < lo || *p > hi) return false;
+            ++p;
+            lo = 0x80;
+            hi = 0xbf;
+        }
+    }
+    return true;
+}
+
+static void echo_command(struct os_shell *s, const char *line, const char *text, struct os_termios attrs) {
+    const bool on = equal(line, "echo on");
+    if (on || equal(line, "echo off")) {
+        if (on) attrs.flags |= OS_TTY_ECHO;
+        else attrs.flags &= ~OS_TTY_ECHO;
+        if (os_tty_setattr(&s->device, &attrs))
+            msg(s, on ? "ECHO on\n" : "ECHO off\nType echo on to restore input echo.\n");
+        else
+            msg(s, "TTY busy: settings unchanged.\n");
+        return;
+    }
+    if (text[0] == '-' && text[1] == '-' && (!text[2] || text[2] == ' '))
+        text += 2 + (text[2] == ' ');
+    put(s, text);
+    put(s, "\n");
+}
+
 static const char *help_text(const struct help_text *text, unsigned lang) {
 #if OS_SHELL_LOCALE
     if (lang == 2) return text->cn;
@@ -832,7 +887,8 @@ static bool install_command(struct os_shell *s, const char *line) {
 }
 #endif
 
-static void command(struct os_shell *s, const char *line, size_t len, struct os_termios attrs) {
+static void command(struct os_shell *s, const char *line, size_t len, struct os_termios attrs, bool ascii) {
+    (void)ascii; /* the history module is optional */
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     if (os_shell_files_editing_v1(s->index)) {
         (void)os_shell_files_command_v1(s->index, line, len, language_id(), write_span, s);
@@ -847,7 +903,8 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
     while (*line == ' ') { ++line; --len; }
     if (!*line) return;
 #if OS_SHELL_TOOLS
-    if ((attrs.flags & OS_TTY_ECHO) && !equal(line, "history")) {
+    /* The current history editor can replay only printable ASCII. */
+    if (ascii && (attrs.flags & OS_TTY_ECHO) && !equal(line, "history")) {
 #ifdef OS_SHELL_HOST_TEST
         os_shell_tools_record_v1(s, line);
 #else
@@ -860,6 +917,8 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
 #endif
     }
 #endif
+    const char *text = echo_argument(line);
+    if (text) { echo_command(s, line, text, attrs); return; }
     const char *query = argument(line, "help");
     if (query) { show_help(s, query); return; }
 #if OS_SHELL_INSTALLER
@@ -905,14 +964,6 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
         put(s, attrs.flags & OS_TTY_ICANON ? " canonical" : " raw");
         put(s, attrs.flags & OS_TTY_ECHO ? " echo=on" : " echo=off");
         put(s, attrs.flags & OS_TTY_ISIG ? " intr=on\n" : " intr=off\n");
-    } else if (equal(line, "echo on") || equal(line, "echo off")) {
-        const bool on = equal(line, "echo on");
-        if (on) attrs.flags |= OS_TTY_ECHO;
-        else attrs.flags &= ~OS_TTY_ECHO;
-        if (os_tty_setattr(&s->device, &attrs))
-            msg(s, on ? "ECHO on\n" : "ECHO off\nType echo on to restore input echo.\n");
-        else
-            msg(s, "TTY busy: settings unchanged.\n");
     } else if (equal(line, "raw")) {
         s->saved = attrs;
         attrs.flags = 0;
@@ -1074,14 +1125,28 @@ static bool consume_event(struct os_shell *s) {
         } else if (n == OS_TTY_OVERFLOW) {
             command_input_error(s, "Input too long. Line discarded.\n");
         } else {
-            // A NUL or other control byte must not shorten the command,
-            // especially for destructive diagnostics like fault or disk.
+            // Never turn malformed input into an executable prefix.
             bool valid = n > 0 && input[n - 1] == '\n';
-            for (int i = 0; i < n - 1; ++i)
-                if (input[i] < ' ' || input[i] > '~') valid = false;
+            bool ascii = true;
+            for (int i = 0; valid && i < n - 1; ++i) {
+                const unsigned byte = (unsigned char)input[i];
+                if (byte < ' ' || byte == 127) valid = false;
+                if (byte > '~') ascii = false;
+            }
             if (valid) {
                 input[n - 1] = 0;
-                command(s, input, (size_t)n - 1, attrs);
+                if (!ascii) {
+                    const char *start = input;
+                    while (*start == ' ') ++start;
+                    const char *text = echo_argument(start);
+                    valid = !s->install_mode && text && echo_text_valid(text);
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+                    if (os_shell_files_editing_v1(s->index)) valid = false;
+#endif
+                }
+            }
+            if (valid) {
+                command(s, input, (size_t)n - 1, attrs, ascii);
             } else {
                 command_input_error(s, "Invalid command input.\n");
             }

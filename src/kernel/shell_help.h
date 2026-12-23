@@ -223,10 +223,15 @@ static const struct help_topic topics[] = {
     {"tty", H_TERMINAL, NO_ARGS,
      TR("Show terminal number, input mode, echo and interrupt settings.",
         "显示终端编号、输入模式、回显和中断设置。", "顯示終端編號、輸入模式、回顯與中斷設定。")},
-    {"echo", H_TERMINAL, TR("on|off", "on|off", "on|off"),
-     TR("on shows typed input; off hides it.",
-        "on 显示输入，off 隐藏输入。", "on 顯示輸入，off 隱藏輸入。"),
-     TR("Set input echo on this terminal.", "设置当前终端的输入回显。", "設定目前終端的輸入回顯。")},
+    {"echo", H_TERMINAL, TR("[--] [text]", "[--] [文本]", "[--] [文字]"),
+     TR("Print text or set input echo.",
+        "输出文本或设置输入回显。", "輸出文字或設定輸入回顯。"),
+     TR("Print text and a newline. echo on/off toggles input echo; echo -- on prints on.\n"
+        "Additional spaces, quotes and backslashes are literal.",
+        "输出文本并换行。echo on/off 切换输入回显；echo -- on 输出 on。\n"
+        "空格和符号按原文输出。",
+        "輸出文字並換行。echo on/off 切換輸入回顯；echo -- on 輸出 on。\n"
+        "空格與符號按原文輸出。")},
     {"raw", H_TERMINAL, NO_ARGS,
      TR("Read a raw byte, print its hex value and restore input mode.",
         "读取一个原始字节，显示十六进制值后恢复输入模式。",
