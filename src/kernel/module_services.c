@@ -54,6 +54,7 @@ struct storage_module_v1 {
     /* Optional read-only tail. DATA and installer only require the prefix. */
     enum os_partuuid_status_v1 (*partuuid)(const char *, uint32_t, struct os_partuuid_report_v1 *);
     enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t, os_partition_visit_v1, void *);
+    enum os_block_geometry_status_v1 (*geometry)(uint32_t, struct os_block_geometry_v1 *);
 };
 
 static const struct storage_module_v1 storage = {
@@ -76,7 +77,33 @@ static const struct storage_module_v1 storage = {
 #if OS_EXT4_PROBE
     .inspect = os_disk_visit_partition_v1,
 #endif
+    .geometry = os_disk_geometry_v1,
 };
+
+_Static_assert(sizeof(struct os_block_geometry_v1) == 96 &&
+               offsetof(struct os_block_geometry_v1, model) == 52, "block geometry v1 ABI");
+
+enum os_block_geometry_status_v1 os_storage_geometry_v1(uint32_t ordinal,
+                                                        struct os_block_geometry_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_block_geometry_v1))
+        return OS_BLOCK_GEOMETRY_INVALID;
+    *out = (struct os_block_geometry_v1){0};
+    if (!ordinal) return OS_BLOCK_GEOMETRY_INVALID;
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
+                                        sizeof(struct storage_module_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ?
+               OS_BLOCK_GEOMETRY_BUSY : OS_BLOCK_GEOMETRY_UNAVAILABLE;
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
+    const enum os_block_geometry_status_v1 status =
+        blk->geometry ? blk->geometry(ordinal, out) : OS_BLOCK_GEOMETRY_UNAVAILABLE;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+        *out = (struct os_block_geometry_v1){0};
+        return OS_BLOCK_GEOMETRY_BUSY;
+    }
+    return status;
+}
 
 #if OS_SHELL_TOOLS
 enum os_partuuid_status_v1 os_storage_partuuid_v1(const char *key, uint32_t length,
@@ -109,7 +136,7 @@ _Static_assert(sizeof(struct os_partition_view_v1) == 24 && sizeof(struct os_ext
                sizeof(struct os_ext4_file_v1) == 1060,
                "ext4 probe ABI");
 static const struct os_module_dep_v1 probe_deps[] = {
-    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)}
+    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, offsetof(struct storage_module_v1, geometry)}
 };
 static const struct storage_module_v1 *probe_storage;
 

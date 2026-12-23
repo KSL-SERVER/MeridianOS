@@ -72,6 +72,7 @@ struct port {
     struct os_dma_mapping_v1 shared, transfer;
     volatile uint32_t *regs;
     struct os_ahci_disk_v1 disk;
+    uint16_t boot_word106;
     uint8_t serial[20], flush;
     bool online, ext, dma48, single;
 };
@@ -446,6 +447,7 @@ static bool identify(struct port *d, bool *changed) {
         *changed = false;
     } else {
         d->disk.sectors = sectors;
+        d->boot_word106 = logical;
         d->disk.supports_flush = flush != 0;
         d->ext = ext;
         d->dma48 = dma48;
@@ -660,6 +662,10 @@ unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit) {
 static struct port *get(unsigned index) {
     return index < found && index < OS_INSTALL_DISK_LIMIT && ports[index].online ?
            &ports[index] : NULL;
+}
+
+uint16_t os_ahci_cached_word106_v1(unsigned index) {
+    return index < found && index < OS_INSTALL_DISK_LIMIT ? ports[index].boot_word106 : 0;
 }
 
 void os_ahci_quarantine_v1(unsigned index) {

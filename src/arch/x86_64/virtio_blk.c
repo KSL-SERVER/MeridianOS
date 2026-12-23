@@ -14,6 +14,8 @@
 #include <os/ahci.h>
 #endif
 
+#include "block_geometry.h"
+
 _Static_assert(sizeof(struct os_install_disk_v1) == 32, "inventory v1 stride");
 
 /* QEMU virtio-blk-pci, legacy I/O BAR, MSI-X disabled, queue zero only.
@@ -89,6 +91,7 @@ struct drive {
     uint16_t count, io, previous_command;
     uint8_t type, state, port, sata_index;
     bool installing, data_ready, supports_flush, replacing;
+    bool boot_config, boot_ready; /* Only the original config/negotiation sample. */
 #if OS_SHELL_INSTALLER
     bool snapshot_valid;
     uint32_t snapshot[4];
@@ -398,6 +401,7 @@ static bool setup_virtio(unsigned index) {
     unit->features = os_in32(unit->io + HOST_FEATURES);
     unit->capacity = os_in32(unit->io + CAPACITY);
     unit->reported_sectors = unit->capacity | (uint64_t)os_in32(unit->io + CAPACITY + 4) << 32;
+    unit->boot_config = true;
     if ((unit->features & BLK_F_RO) || unit->reported_sectors != unit->capacity) {
         const bool readonly = (unit->features & BLK_F_RO) != 0;
         (void)fail(readonly ? "read-only disk" : "unsupported disk size");
@@ -439,6 +443,7 @@ static bool setup_virtio(unsigned index) {
     os_out8(unit->io + STATUS, READY);
     if (!queue_ports() || os_in8(unit->io + STATUS) != READY)
         return fail("DMA activation rejected");
+    unit->boot_ready = true;
     os_log("DMA v1: vd"); os_log_uint(index);
     os_log(" coherent direct queue; no IOMMU isolation\n");
     return true;
@@ -905,6 +910,51 @@ const char *os_disk_model_v1(const struct os_install_disk_v1 *disk) {
     (void)disk;
 #endif
     return NULL;
+}
+
+enum os_block_geometry_status_v1 os_disk_geometry_v1(uint32_t ordinal,
+                                                     struct os_block_geometry_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_block_geometry_v1))
+        return OS_BLOCK_GEOMETRY_INVALID;
+    *out = (struct os_block_geometry_v1){0};
+    enum os_block_geometry_status_v1 status = geometry_slot(ordinal, found);
+    if (status != OS_BLOCK_GEOMETRY_OK) return status;
+#if OS_SHELL_INSTALLER
+    if (transaction) return OS_BLOCK_GEOMETRY_BUSY;
+#endif
+    if (editing) return OS_BLOCK_GEOMETRY_BUSY;
+    const struct drive *d = &drives[ordinal - 1];
+    struct os_block_geometry_v1 g = {
+        .ordinal = ordinal, .vendor_id = d->pci.vendor_id, .device_id = d->pci.device_id,
+        .bus = d->pci.bus, .device = d->pci.device, .function = d->pci.function, .port = d->port,
+    };
+    uint16_t ata106 = 0;
+    if (d->type == OS_INSTALL_DISK_VIRTIO && d->boot_config) {
+        g.source = OS_BLOCK_FROM_VIRTIO_LEGACY_V1;
+        /* We negotiate FLUSH only. Protocol addressing always uses 512
+         * bytes; offers for BLK_SIZE and TOPOLOGY are not negotiated. */
+        g.known = OS_BLOCK_CAP_READ_ONLY_V1;
+        if (d->features & BLK_F_RO) g.capabilities |= OS_BLOCK_CAP_READ_ONLY_V1;
+        if (d->boot_ready) {
+            g.known |= OS_BLOCK_CAP_FLUSH_V1;
+            if (d->supports_flush) g.capabilities |= OS_BLOCK_CAP_FLUSH_V1;
+        }
+#if OS_AHCI
+    } else if (d->type == OS_INSTALL_DISK_AHCI && d->reported_sectors) {
+        const struct os_ahci_disk_v1 *a = &sata[d->sata_index];
+        g.source = OS_BLOCK_FROM_ATA_IDENTIFY_V1;
+        ata106 = os_ahci_cached_word106_v1(d->sata_index);
+        g.known = OS_BLOCK_CAP_FLUSH_V1;
+        if (a->supports_flush) g.capabilities |= OS_BLOCK_CAP_FLUSH_V1;
+        if (a->model[0]) {
+            for (unsigned i = 0; i < sizeof g.model; ++i) g.model[i] = a->model[i];
+            g.known |= OS_BLOCK_KNOWN_MODEL_V1;
+        }
+#endif
+    } else return OS_BLOCK_GEOMETRY_UNSUPPORTED;
+    status = geometry_sizes(&g, d->reported_sectors, ata106);
+    if (status == OS_BLOCK_GEOMETRY_OK) *out = g;
+    return status;
 }
 
 #if OS_SHELL_INSTALLER

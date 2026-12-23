@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <os/block_geometry.h>
 
 /* One synchronous BSP caller, with PIT running. The shared platform
  * inventory combines Virtio and optional AHCI; no installation writes on
@@ -15,6 +16,8 @@ bool os_disk_live_v1(void);
 uint32_t os_disk_list_v1(struct os_install_disk_v1 *disks, uint32_t limit);
 /* Returns a boot-lifetime string, or NULL if the model is unavailable. */
 const char *os_disk_model_v1(const struct os_install_disk_v1 *disk);
+enum os_block_geometry_status_v1 os_disk_geometry_v1(uint32_t ordinal,
+                                                     struct os_block_geometry_v1 *out);
 
 /* Compatibility entry point. Diagnostics still use only a Virtio fixture. */
 bool os_virtio_blk_init(void);
