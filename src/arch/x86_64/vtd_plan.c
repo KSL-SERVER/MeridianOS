@@ -2,6 +2,7 @@
 #include <os/pci.h>
 #include <os/scheduler.h>
 #include "vtd_plan.h"
+#include "vtd_draft.h"
 
 /* Offline only. The single Q35 DRHD also covers the boot controller.
  * Observing its master bit cannot prove quiescence. There is deliberately
@@ -139,22 +140,48 @@ static bool layout(volatile uint64_t *span, uint64_t base, unsigned levels) {
     return true;
 }
 
+struct draft_run {
+    uint64_t base;
+    unsigned pages;
+};
+
+static bool run_address_valid(const struct draft_run *r) {
+    return r->base >= FIRST && r->base <= LIMIT - r->pages * OS_PAGE_SIZE &&
+           !(r->base % OS_PAGE_SIZE);
+}
+
+static bool scrub_run(void *ctx) {
+    const struct draft_run *r = ctx;
+    if (!run_address_valid(r)) return false;
+    volatile uint64_t *span = (volatile uint64_t *)(uintptr_t)r->base;
+    const unsigned words = r->pages * WORDS;
+    for (unsigned i = 0; i < words; ++i) span[i] = 0;
+    for (unsigned i = 0; i < words; ++i)
+        if (span[i]) return false;
+    return true;
+}
+
+static bool return_run(void *ctx) {
+    const struct draft_run *r = ctx;
+    return os_page_run_free_v1(r->base, r->pages);
+}
+
 static struct os_iommu_plan_v1 draft(unsigned levels) {
     struct os_iommu_plan_v1 p = {.status = "offline", .target = EDU, .domain = DID,
         .read_iova = READ_IOVA, .write_iova = WRITE_IOVA, .levels = levels};
     if (!root_routes(&p)) return (struct os_iommu_plan_v1){.status = "unsupported-route"};
-    const unsigned pages = levels + 4;
-    const unsigned bytes = pages * OS_PAGE_SIZE;
-    const uint64_t base = os_page_run_alloc_v1(pages, 1, FIRST, LIMIT);
-    if (!base) return (struct os_iommu_plan_v1){.status = "no-memory"};
-    bool ok = false;
-    if (base >= FIRST && base <= LIMIT - bytes && !(base % OS_PAGE_SIZE)) {
-        volatile uint64_t *span = (volatile uint64_t *)(uintptr_t)base;
-        ok = layout(span, base, levels);
-        for (unsigned i = 0; i < pages * WORDS; ++i) span[i] = 0;
-    }
-    if (!os_page_run_free_v1(base, pages))
+    struct draft_run r = {.pages = levels + 4};
+    r.base = os_page_run_alloc_v1(r.pages, 1, FIRST, LIMIT);
+    if (!r.base) return (struct os_iommu_plan_v1){.status = "no-memory"};
+    struct vtd_draft owner = {.state = VTD_DRAFT_PRIVATE};
+    const bool ok = run_address_valid(&r) &&
+        layout((volatile uint64_t *)(uintptr_t)r.base, r.base, levels);
+    const enum vtd_rollback_result result =
+        vtd_draft_rollback(&owner, scrub_run, return_run, &r);
+    if (result == VTD_ROLLBACK_UNRELEASED)
         return (struct os_iommu_plan_v1){.status = "release-failed"};
+    if (result != VTD_ROLLBACK_RETURNED)
+        return (struct os_iommu_plan_v1){.status = "rollback-retained"};
     return ok ? p : (struct os_iommu_plan_v1){.status = "invalid-layout"};
 }
 

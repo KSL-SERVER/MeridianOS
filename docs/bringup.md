@@ -122,9 +122,9 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
   -cdrom build/plan/MeridianOS-x86_64.iso -serial stdio
 ```
 
-执行 `pci iommu`。`plan=offline applied=no` 表示检查过一次临时布局，相关内存已擦除归还。`Draft` 行是拟议的请求者、域编号、页表层数和设备读写地址，不是硬件配置。`Boot RIDs` 行是开机时读到的段 0 请求者标识，星号表示该功能当时已置总线主控位。它不表示设备正传输或已停止。改为 `aw-bits=39` 可对照三级布局。
+执行 `pci iommu`。`plan=offline applied=no` 表示检查过一次临时布局，相关内存已擦除、逐字读回复核并归还。`Draft` 行是拟议的请求者、域编号、页表层数和设备读写地址，不是硬件配置。`Boot RIDs` 行是开机时读到的段 0 请求者标识，星号表示该功能当时已置总线主控位。它不表示设备正传输或已停止。改为 `aw-bits=39` 可对照三级布局。
 
-`unavailable` 表示未核实转换关闭或无法执行检查；`unsupported-profile`、`nonreset`、`unsupported-route` 分别表示能力不匹配、相关寄存器不在复位状态、设备清单不匹配。`no-memory`、`invalid-layout` 和 `release-failed` 表示内存不足、临时布局未通过检查或未能归还整段页。任何情况下都不会设置 VT-d、改变 EDU 配置或通过该规划执行 DMA。存储仍按原有 `direct` 决定。
+`unavailable` 表示未核实转换关闭或无法执行检查；`unsupported-profile`、`nonreset`、`unsupported-route` 分别表示能力不匹配、相关寄存器不在复位状态、设备清单不匹配。`no-memory`、`invalid-layout` 和 `release-failed` 表示内存不足、临时布局未通过检查或未能归还整段页。`rollback-retained` 表示不能确认完整擦除，整段页不交还分配器。任何情况下都不会设置 VT-d、改变 EDU 配置或通过该规划执行 DMA。存储仍按原有 `direct` 决定。
 
 ### 可选的 QEMU EDU 中断
 
