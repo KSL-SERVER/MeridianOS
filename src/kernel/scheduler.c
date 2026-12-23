@@ -46,6 +46,7 @@ static struct thread *threads[SLOTS];
 static struct thread *current;
 static os_thread_id next_id = 1;
 static uint64_t reclaimed;
+static uint64_t sampled_ticks;
 
 #if OS_WORKER_EVENTS
 /* Exactly one explicit watch. No own reference to the thread/stack and no
@@ -188,9 +189,42 @@ void os_scheduler_tick_v1(void) {
      * suspended here returns to the HAL with IRQs still masked. No lock or
      * shared interrupt buffer survives on behalf of a different thread. */
     if (!current || os_arch_interrupts_enabled()) return;
-    ++current->cpu_ticks;
+    if (sampled_ticks != UINT64_MAX) {
+        ++sampled_ticks;
+        ++current->cpu_ticks;
+    }
     if (os_slice_step_v1(&current->slice, SLICE_TICK) == SLICE_DISPATCH)
         dispatch_locked(READY, true);
+}
+
+bool os_scheduler_load_v1(struct os_scheduler_load_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_scheduler_load_v1)) return false;
+    struct os_scheduler_load_v1 saved = {0};
+    const bool caller = os_thread_current_v1() != 0;
+    if (caller) {
+        os_interrupts_disable();
+        saved.total_ticks = sampled_ticks;
+        saved.idle_ticks = threads[IDLE]->cpu_ticks;
+        saved.console_ticks = threads[CONSOLE]->cpu_ticks;
+        /* Both system records persist until reboot; removing a worker
+         * from the slot array cannot erase earlier samples. */
+        saved.worker_ticks = sampled_ticks - saved.idle_ticks - saved.console_ticks;
+        for (unsigned i = FIRST_WORKER; i < SLOTS; ++i) {
+            const struct thread *t = threads[i];
+            if (!t) continue;
+            switch (t->state) {
+            case READY: ++saved.ready; break;
+            case RUNNING: ++saved.running; break;
+            case SLEEPING: ++saved.sleeping; break;
+            case PARKED:
+            case JOINING: ++saved.blocked; break;
+            case EXITED: ++saved.exited; break;
+            }
+        }
+        os_arch_interrupts_enable_v1();
+    }
+    *out = saved;
+    return caller;
 }
 
 static bool guard(uint32_t event) {

@@ -54,6 +54,18 @@ struct os_thread_runtime_v1 {
     uint32_t priority; /* zero for cooperative */
 };
 bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out);
+/* BSP-wide PIT sample totals since scheduler initialization, including
+ * work by already joined threads. Idle + console + worker equals total;
+ * counters stop at UINT64_MAX samples, never wrap. These count acknowledged
+ * IRQ ticks, not wall-clock busy time. Worker counts describe stored
+ * states, not a deadline poll. System threads are absent from counts. */
+struct os_scheduler_load_v1 {
+    uint64_t total_ticks, idle_ticks, console_ticks, worker_ticks;
+    uint32_t ready, running, sleeping, blocked, exited, reserved; /* blocked = park or join */
+};
+/* Trusted thread context with IRQs enabled. No callback/dispatch. Valid
+ * aligned output is cleared on failure, including pre-init/IRQ contexts. */
+bool os_scheduler_load_v1(struct os_scheduler_load_v1 *out);
 os_thread_id os_thread_current_v1(void); /* zero before init or in an interrupt */
 /* Optional internal liveness query (ANON_VIEWS=1). Exact, never-reused
  * thread ID. Reject idle, CPU-only, exited or absent threads. No pin. */
