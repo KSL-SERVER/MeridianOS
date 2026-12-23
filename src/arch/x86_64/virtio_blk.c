@@ -9,6 +9,7 @@
 #include <os/log.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#include <os/fat32_diag.h>
 #include <os/virtio_blk.h>
 #if OS_AHCI
 #include <os/ahci.h>
@@ -1348,6 +1349,71 @@ enum os_partuuid_status_v1 os_disk_partuuid_v1(const char *key, uint32_t length,
     for (unsigned i = 0; i < count; ++i) out->transport[i] = list[i].type;
     return OS_PARTUUID_OK;
 }
+
+#if OS_FAT32_DIR_DIAG
+struct fat32_diag_target {
+    const struct os_partuuid_row_v1 *row;
+    uint64_t identity;
+    uint32_t epoch;
+};
+
+static bool fat32_diag_device(const struct fat32_diag_target *t) {
+    const struct os_partuuid_row_v1 *p = t->row;
+    if (!os_disk_live_v1() || editing || !p->ordinal ||
+        p->ordinal > found || p->ordinal > OS_INSTALL_DISK_LIMIT) return false;
+#if OS_SHELL_INSTALLER
+    if (transaction) return false;
+#endif
+    unit = &drives[p->ordinal - 1];
+    return unit->kind == PROTECTED && unit != mounted && unit != local_disk &&
+           !unit->installing && !unit->data_ready &&
+           unit->identity == t->identity && unit->epoch == t->epoch &&
+           p->first < unit->capacity && p->sectors <= unit->capacity - p->first &&
+           same_device();
+}
+
+static const uint8_t *read_fat32_diag(void *context, uint32_t sector) {
+    const struct fat32_diag_target *t = context;
+    if (sector >= t->row->sectors || !fat32_diag_device(t)) return NULL;
+    return read_sectors((uint32_t)t->row->first + sector, 1);
+}
+
+enum os_fat32_diag_status_v1 os_disk_fat32_root_diag_v1(
+    const char *key, uint32_t len, uint32_t serial, struct os_fat32_diag_snapshot_v1 *out) {
+    static const uint8_t basic_data[] = {
+        0xeb, 0xd0, 0xa0, 0xa2, 0xb9, 0xe5, 0x44, 0x33,
+        0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7
+    };
+    if (!out || (uintptr_t)out % _Alignof(struct os_fat32_diag_snapshot_v1))
+        return OS_FAT32_DIAG_INVALID;
+    *out = (struct os_fat32_diag_snapshot_v1){0};
+    if (!key || len != 36 || !serial) return OS_FAT32_DIAG_INVALID;
+    if (!os_disk_live_v1()) return OS_FAT32_DIAG_UNAVAILABLE;
+    struct drive *const previous = unit;
+    struct os_partuuid_report_v1 before, after;
+    const enum os_partuuid_status_v1 found_id = os_disk_partuuid_v1(key, len, &before);
+    enum os_fat32_diag_status_v1 status = OS_FAT32_DIAG_IDENTITY;
+    if (found_id == OS_PARTUUID_OK && before.shown == 1 &&
+        before.total <= OS_PARTUUID_ROWS && before.rows[0].ordinal &&
+        before.rows[0].ordinal <= found && before.rows[0].ordinal <= OS_INSTALL_DISK_LIMIT) {
+        const struct os_partuuid_row_v1 *p = &before.rows[0];
+        const struct drive *dev = &drives[p->ordinal - 1];
+        const struct fat32_diag_target t = {p, dev->identity, dev->epoch};
+        if (!match(p->type, basic_data, sizeof basic_data)) status = OS_FAT32_DIAG_UNSUPPORTED;
+        else if (fat32_diag_device(&t)) {
+            const struct os_fat32_diag_view_v1 view = {(void *)&t, read_fat32_diag, (uint32_t)p->sectors};
+            status = os_fat32_diag_capture_v1(&view, serial, out);
+            if (status == OS_FAT32_DIAG_OK &&
+                (os_disk_partuuid_v1(key, len, &after) != OS_PARTUUID_OK ||
+                 !match((const uint8_t *)&before, (const uint8_t *)&after, sizeof before) ||
+                 !fat32_diag_device(&t))) status = OS_FAT32_DIAG_IDENTITY;
+        }
+    }
+    if (status != OS_FAT32_DIAG_OK) *out = (struct os_fat32_diag_snapshot_v1){0};
+    unit = previous;
+    return status;
+}
+#endif
 
 #if OS_EXT4_PROBE
 struct partition_set {

@@ -18,6 +18,12 @@ endif
 endif
 SHELL_RAMFS ?= 1
 SHELL_FAT32 ?= 1
+FAT32_DIR_DIAG ?= 0
+ifneq ($(FAT32_DIR_DIAG),0)
+ifneq ($(FAT32_DIR_DIAG)$(SHELL_TOOLS)$(SHELL_FAT32),111)
+$(error FAT32_DIR_DIAG must be 0 or 1 and requires SHELL_TOOLS=1 and SHELL_FAT32=1)
+endif
+endif
 SHELL_LOCALE ?= 1
 INSTALLER ?= 1
 AHCI ?= 1
@@ -59,6 +65,7 @@ ifeq ($(EDU_VTD_PLAN),1)
 SHELL_FLAGS += -DOS_EDU_VTD_PLAN=1
 endif
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
+LIVE_FAT32_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG)
 VERSION_HEADER := $(BUILD)/generated/os_build_version.h
 # Pass literal input to the recipe as data, never as Make or shell source.
 override VERSION := $(value VERSION)
@@ -517,7 +524,7 @@ $(BUILD)/obj/src/kernel/main.c.obj $(BUILD)/obj/src/kernel/shell_tools.c.obj: $(
 .PHONY: shell-config-force
 $(SHELL_CONFIG): shell-config-force
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(SHELL_FLAGS)' > $@.tmp; \
+	@printf '%s\n' '$(SHELL_FLAGS) $(LIVE_FAT32_DIAG_FLAGS)' > $@.tmp; \
 	   if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 uefi: $(EFI)
 bios: $(BIOS)
@@ -590,7 +597,7 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
 
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/edit_text.rs src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs
-$(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/fat32_lfn.rs
+$(BUILD)/obj/src/kernel/fat32.rs.obj $(BUILD)/obj/src/kernel/fat32_diag.rs.obj: src/kernel/fat32_lfn.rs
 ifeq ($(RAMFS_FDS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS := --cfg os_ramfs_fds
 endif
@@ -660,10 +667,20 @@ $(CD_BOOT): src/boot/bios/mbr.asm Makefile
 # by looking for a disk marker or a currently available installer module.
 $(LIVE)/storage.obj: src/arch/x86_64/virtio_blk.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(LIVE_FAT32_DIAG_FLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 DEPS += $(LIVE)/storage.d
 
 LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/boot/install.c.obj,$(OBJECTS)) $(LIVE)/storage.obj
+ifeq ($(FAT32_DIR_DIAG),1)
+# Include this explicit diagnostic only in Live, not in the installed image
+# embedded inside Live, and keep the default product free of the extra code.
+$(LIVE)/module_services.obj: src/kernel/module_services.c Makefile $(SHELL_CONFIG)
+	@mkdir -p $(@D)
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(LIVE_FAT32_DIAG_FLAGS) -DOS_LIVE_MEDIA=1 -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+DEPS += $(LIVE)/module_services.d
+LIVE_OBJECTS := $(filter-out $(BUILD)/obj/src/kernel/module_services.c.obj,$(LIVE_OBJECTS)) \
+    $(LIVE)/module_services.obj $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
+endif
 
 # Embed the ordinary system, not another copy of the Live policy.
 ifeq ($(INSTALLER),1)

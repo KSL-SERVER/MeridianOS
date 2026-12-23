@@ -14,6 +14,7 @@
 #include <os/locale.h>
 #include <os/ramfs.h>
 #include <os/fat32.h>
+#include <os/fat32_diag.h>
 #include <os/install.h>
 #include <os/install_io.h>
 #include <os/partuuid.h>
@@ -55,6 +56,10 @@ struct storage_module_v1 {
     enum os_partuuid_status_v1 (*partuuid)(const char *, uint32_t, struct os_partuuid_report_v1 *);
     enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t, os_partition_visit_v1, void *);
     enum os_block_geometry_status_v1 (*geometry)(uint32_t, struct os_block_geometry_v1 *);
+#if OS_FAT32_DIR_DIAG
+    enum os_fat32_diag_status_v1 (*fat32_root_diag)(const char *, uint32_t, uint32_t,
+                                                   struct os_fat32_diag_snapshot_v1 *);
+#endif
 };
 
 static const struct storage_module_v1 storage = {
@@ -78,6 +83,9 @@ static const struct storage_module_v1 storage = {
     .inspect = os_disk_visit_partition_v1,
 #endif
     .geometry = os_disk_geometry_v1,
+#if OS_FAT32_DIR_DIAG
+    .fat32_root_diag = os_disk_fat32_root_diag_v1,
+#endif
 };
 
 _Static_assert(sizeof(struct os_block_geometry_v1) == 96 &&
@@ -91,7 +99,8 @@ enum os_block_geometry_status_v1 os_storage_geometry_v1(uint32_t ordinal,
     if (!ordinal) return OS_BLOCK_GEOMETRY_INVALID;
     struct os_module_ref_v1 ref;
     const int rc = os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
-                                        sizeof(struct storage_module_v1), &ref);
+                                        offsetof(struct storage_module_v1, geometry) +
+                                        sizeof(storage.geometry), &ref);
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ?
                OS_BLOCK_GEOMETRY_BUSY : OS_BLOCK_GEOMETRY_UNAVAILABLE;
@@ -104,6 +113,33 @@ enum os_block_geometry_status_v1 os_storage_geometry_v1(uint32_t ordinal,
     }
     return status;
 }
+
+#if OS_FAT32_DIR_DIAG
+_Static_assert(sizeof(struct os_fat32_diag_entry_v1) == 602 &&
+               offsetof(struct os_fat32_diag_entry_v1, name) == 16 &&
+               sizeof(struct os_fat32_diag_snapshot_v1) == 9640 &&
+               sizeof(struct os_fat32_diag_view_v1) == 24, "FAT32 root directory diagnostic ABI");
+
+enum os_fat32_diag_status_v1 os_storage_fat32_root_diag_v1(
+    const char *key, uint32_t len, uint32_t serial, struct os_fat32_diag_snapshot_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_fat32_diag_snapshot_v1))
+        return OS_FAT32_DIAG_INVALID;
+    *out = (struct os_fat32_diag_snapshot_v1){0};
+    if (!key || len != 36 || !serial) return OS_FAT32_DIAG_INVALID;
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
+                             sizeof(struct storage_module_v1), &ref) != OS_MODULE_OK)
+        return OS_FAT32_DIAG_UNAVAILABLE;
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
+    const enum os_fat32_diag_status_v1 status = blk->fat32_root_diag ?
+        blk->fat32_root_diag(key, len, serial, out) : OS_FAT32_DIAG_UNAVAILABLE;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+        *out = (struct os_fat32_diag_snapshot_v1){0};
+        return OS_FAT32_DIAG_UNAVAILABLE;
+    }
+    return status;
+}
+#endif
 
 #if OS_SHELL_TOOLS
 enum os_partuuid_status_v1 os_storage_partuuid_v1(const char *key, uint32_t length,
