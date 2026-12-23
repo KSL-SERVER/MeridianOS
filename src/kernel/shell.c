@@ -5,6 +5,9 @@
 #include <os/shell_files.h>
 #include <os/shell.h>
 #include <os/shell_tools.h>
+#if OS_IPC_CLOCK_QUERY && !defined(OS_SHELL_HOST_TEST)
+#include <os/ipc_clock.h>
+#endif
 #include <stddef.h>
 #include "shell_help.h"
 #include "shell_output.h"
@@ -1263,6 +1266,9 @@ static bool consume_event(struct os_shell *s) {
 }
 
 bool os_shell_poll(struct os_shell *s) {
+#if OS_IPC_CLOCK_QUERY && !defined(OS_SHELL_HOST_TEST)
+    if (s) os_ipc_clock_poll_v1(s->index);
+#endif
     if (!consume_event(s)) return false;
     /* Include the new prompt on every exit path, including cancellation. */
     os_tty_frame_v1(&s->device, false);

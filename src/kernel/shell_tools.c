@@ -1,5 +1,8 @@
 #include <os_build_version.h>
 #include <os/clock.h>
+#if OS_IPC_CLOCK_QUERY && !defined(OS_SHELL_HOST_TEST)
+#include <os/ipc_clock.h>
+#endif
 #if OS_AHCI_STATE_DIAG
 #include <os/ahci.h>
 #endif
@@ -796,7 +799,33 @@ static bool diagnostic_only(const struct os_install_disk_v1 *disks, uint32_t cou
 }
 #endif
 
+#if OS_IPC_CLOCK_QUERY && !defined(OS_SHELL_HOST_TEST)
+static bool ipc_clock_command(struct os_shell *s,const char *line) {
+    struct os_ipc_clock_result_v1 r={0};
+    if (!env_equal(line,9,"ipc-clock") || (line[9] && line[9]!=' ')) return false;
+    if (equal(line,"ipc-clock begin")) r.status=os_ipc_clock_begin_v1(s->index);
+    else if (equal(line,"ipc-clock cancel")) r.status=os_ipc_clock_cancel_v1(s->index);
+    else if (equal(line,"ipc-clock status")) r=os_ipc_clock_take_v1(s->index);
+    else { put(s,"Usage: ipc-clock begin|status|cancel\n");return true; }
+    switch (r.status) {
+    case OS_IPC_CLOCK_IDLE: put(s,"IPC clock: idle.\n");break;
+    case OS_IPC_CLOCK_PENDING: put(s,"IPC clock: pending.\n");break;
+    case OS_IPC_CLOCK_SAMPLE: put(s,"IPC clock: ");decimal(s,r.ns);put(s," ns (worker reply).\n");break;
+    case OS_IPC_CLOCK_CANCELLED: put(s,"IPC clock: cancelled.\n");break;
+    case OS_IPC_CLOCK_TIMEOUT: put(s,"IPC clock: timeout.\n");break;
+    case OS_IPC_CLOCK_UNAVAILABLE: put(s,"IPC clock: unavailable.\n");break;
+    case OS_IPC_CLOCK_BUSY: put(s,"IPC clock: busy; use status or cancel.\n");break;
+    case OS_IPC_CLOCK_OTHER_VT: put(s,"IPC clock: another VT owns the query.\n");break;
+    default: put(s,"IPC clock: failed.\n");break;
+    }
+    return true;
+}
+#endif
+
 bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
+#if OS_IPC_CLOCK_QUERY && !defined(OS_SHELL_HOST_TEST)
+    if (ipc_clock_command(s,line)) return true;
+#endif
     const char *env = env_args(line);
     if (env) {
         env_command(s, env);

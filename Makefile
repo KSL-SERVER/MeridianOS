@@ -179,6 +179,12 @@ CFLAGS := -std=c17 $(FREESTANDING)
 CXXFLAGS_GUEST := -std=c++17 $(FREESTANDING) -fno-exceptions -fno-rtti \
     -fno-threadsafe-statics -fno-use-cxa-atexit
 SOURCES := $(sort $(wildcard src/arch/x86_64/*.c src/arch/x86_64/*.S src/boot/*.c src/boot/*.S src/kernel/*.c))
+IPC_CLOCK_QUERY ?= 0
+ifeq ($(IPC_CLOCK_QUERY),0)
+SOURCES := $(filter-out src/kernel/ipc_clock.c,$(SOURCES))
+else ifneq ($(IPC_CLOCK_QUERY),1)
+$(error IPC_CLOCK_QUERY must be 0 or 1)
+endif
 # MBR chain parser is a Live-only object when explicitly enabled.
 SOURCES := $(filter-out src/arch/x86_64/mbr_chain.c,$(SOURCES))
 ifeq ($(TRUST_RDSEED),1)
@@ -342,7 +348,7 @@ else ifneq ($(IPC_ENDPOINTS),0)
 $(error IPC_ENDPOINTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
-IPC_RECV_WORKER ?= 0
+IPC_RECV_WORKER ?= $(IPC_CLOCK_QUERY)
 ifeq ($(IPC_RECV_WORKER),1)
 ifneq ($(IPC_ENDPOINTS),1)
 $(error IPC_RECV_WORKER=1 requires IPC_ENDPOINTS=1)
@@ -408,6 +414,12 @@ else ifneq ($(IPC_EVENTS),0)
 $(error IPC_EVENTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_EVENTS=$(IPC_EVENTS)
+ifeq ($(IPC_CLOCK_QUERY),1)
+ifneq ($(IPC_EVENTS)$(IPC_RECV_WORKER)$(SHELL_TOOLS),111)
+$(error IPC_CLOCK_QUERY=1 requires IPC_EVENTS=1, IPC_RECV_WORKER=1 and SHELL_TOOLS=1)
+endif
+SHELL_FLAGS += -DOS_IPC_CLOCK_QUERY=1
+endif
 IPC_WRITABLE ?= 0
 ifeq ($(IPC_WRITABLE),1)
 ifneq ($(IPC_EVENTS),1)
@@ -797,6 +809,8 @@ $(TOOLS)/%: | tools
 # boot, scheduler, storage, driver and Rust optimization unchanged.
 SHELL_SIZE_SOURCES := shell.c shell_disk.c shell_file_commands.c shell_files.c shell_glob.c shell_tools.c
 $(addprefix $(BUILD)/obj/src/kernel/,$(addsuffix .obj,$(SHELL_SIZE_SOURCES))): private CFLAGS += -Oz
+# Keep the optional IPC clock controller within the fixed BIOS Live limit.
+$(BUILD)/obj/src/kernel/ipc_clock.c.obj: private CFLAGS += -Oz
 
 $(BUILD)/obj/%.c.obj: %.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)

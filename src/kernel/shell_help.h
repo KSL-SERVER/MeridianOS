@@ -43,6 +43,12 @@ static const struct help_topic topics[] = {
     {"uptime", H_SYSTEM, NO_ARGS,
      TR("Show time since boot as hours:minutes:seconds.",
         "显示开机时长（时:分:秒）。", "顯示開機時間長度（時:分:秒）。")},
+#if OS_IPC_CLOCK_QUERY && !defined(OS_SHELL_HOST_TEST)
+    {"ipc-clock", H_SYSTEM, TR("begin|status|cancel", "begin|status|cancel", "begin|status|cancel"),
+     TR("Start, take, or cancel one query from this VT.", "仅由本终端发起、收取或取消一次查询。", "僅由本終端發起、收取或取消一次查詢。"),
+     TR("Read a monotonic sample via a kernel worker's IPC reply.",
+        "经内核工作线程的 IPC 回复读取单调时间。", "經核心工作執行緒的 IPC 回覆讀取單調時間。")},
+#endif
 #if OS_CIVIL_TIME
     {"date", H_SYSTEM, TR("[rtc | local +/-HH:MM 12h|24h]", "[rtc | local +/-HH:MM 12h|24h]",
                           "[rtc | local +/-HH:MM 12h|24h]"),
