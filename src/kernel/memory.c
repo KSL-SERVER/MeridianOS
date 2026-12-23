@@ -1,6 +1,7 @@
 #include <os/boot.h>
 #include <os/memory.h>
 #include "slab.h"
+#include "user_frames.h"
 
 /* Bootstrap page tables must be reachable through both loader mappings.
  * The temporary identity map ends at 4 GiB on Legacy BIOS. The kernel's
@@ -12,9 +13,9 @@
 
 enum frame_use {
     RESERVED, FREE, PAGE, TABLE, HEAP, KVMEM, RUN_SINGLE, RUN_FIRST, RUN_BODY, RUN_LAST,
-    DMA_SINGLE, DMA_FIRST, DMA_BODY, DMA_LAST
+    DMA_SINGLE, DMA_FIRST, DMA_BODY, DMA_LAST, USER_TABLE, USER_PAGE
 };
-_Static_assert(DMA_LAST < 16, "frame state must fit in a nibble");
+_Static_assert(USER_PAGE < 16, "frame state must fit in a nibble");
 static uint8_t frames[FRAME_COUNT / 2];
 static size_t low_cursor, high_cursor, limit;
 static bool high_memory_online;
@@ -118,7 +119,7 @@ static uint64_t take(enum frame_use use) {
         return 0;
     const size_t low_end = limit < BOOT_TABLE_LIMIT ? limit : BOOT_TABLE_LIMIT;
     uint64_t address = take_from(use, &low_cursor, low_end);
-    if (!address && high_memory_online && use != TABLE)
+    if (!address && high_memory_online && use != TABLE && use != USER_TABLE)
         address = take_from(use, &high_cursor, limit);
     return address;
 }
@@ -141,23 +142,41 @@ uint64_t os_page_alloc(void) { return take(PAGE); }
 uint64_t os_page_table_alloc(void) { return take(TABLE); }
 bool os_page_free(uint64_t address) { return release(address, PAGE); }
 
-uint64_t os_kvmem_frame_alloc_v1(void) {
+static uint64_t zeroed_frame(enum frame_use use) {
     if (!high_memory_online) return 0;
-    uint64_t frame = take(KVMEM);
+    uint64_t frame = take(use);
     if (frame) __builtin_memset((void *)(uintptr_t)frame, 0, OS_PAGE_SIZE);
     return frame;
 }
 
-bool os_kvmem_frame_free_v1(uint64_t physical) {
+static bool scrub_frame(uint64_t physical, enum frame_use use) {
     if (physical % OS_PAGE_SIZE || physical / OS_PAGE_SIZE >= limit ||
-        state(physical / OS_PAGE_SIZE) != KVMEM)
+        state(physical / OS_PAGE_SIZE) != use)
         return false;
-    // Retired stacks can contain private register state. Scrub through the
+    // Stacks and retired address spaces hold private data. Scrub through the
     // identity alias before other physical allocators can reuse this frame.
     volatile uint64_t *words = (volatile uint64_t *)(uintptr_t)physical;
     for (size_t i = 0; i < OS_PAGE_SIZE / sizeof *words; ++i) words[i] = 0;
-    return release(physical, KVMEM);
+    return release(physical, use);
 }
+
+uint64_t os_kvmem_frame_alloc_v1(void) { return zeroed_frame(KVMEM); }
+bool os_kvmem_frame_free_v1(uint64_t physical) { return scrub_frame(physical, KVMEM); }
+
+#if OS_EARLY_ELF
+uint64_t os_user_frame_alloc_v1(bool table) {
+    return zeroed_frame(table ? USER_TABLE : USER_PAGE);
+}
+
+bool os_user_frame_owned_v1(uint64_t physical, bool table) {
+    return !(physical % OS_PAGE_SIZE) && physical / OS_PAGE_SIZE < limit &&
+           state(physical / OS_PAGE_SIZE) == (table ? USER_TABLE : USER_PAGE);
+}
+
+bool os_user_frame_free_v1(uint64_t physical, bool table) {
+    return scrub_frame(physical, table ? USER_TABLE : USER_PAGE);
+}
+#endif
 
 /* Bound searches to what the current page tables can address. The PA
  * numbers stay 64-bit at the ABI boundary; indices are bounded by FRAME_COUNT

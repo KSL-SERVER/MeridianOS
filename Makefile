@@ -138,6 +138,7 @@ EARLY_ELF ?= 1
 EARLY_IMAGE := $(BUILD)/early.img
 ifeq ($(EARLY_ELF),1)
 OBJECTS += $(BUILD)/obj/src/boot/early.asm.obj $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj
+OBJECTS += $(BUILD)/obj/src/kernel/user_space.rs.obj
 else ifneq ($(EARLY_ELF),0)
 $(error EARLY_ELF must be 0 or 1)
 endif
@@ -270,6 +271,9 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 	$(HOST_CXX) -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -Iinclude -Wall -Wextra -Werror -c $< -o $@
 
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/remove_args.rs
+
+$(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/early_plan.rs
+$(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs
 
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)

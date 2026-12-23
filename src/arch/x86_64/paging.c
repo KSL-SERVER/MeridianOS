@@ -290,6 +290,20 @@ static uint64_t read_msr(uint32_t id) {
     return low | ((uint64_t)high << 32);
 }
 
+#if OS_EARLY_ELF
+// Staging is allowed only under our protected kernel root. In particular,
+// do not create weakly protected fallback images on CPUs without NX.
+uint64_t os_arch_user_kernel_root_v1(void) {
+    uint64_t cr0, cr4;
+    if (!kernel_root || !(vm_flags & NO_EXEC) || os_page_root() != (uintptr_t)kernel_root)
+        return 0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    if (!(cr0 & WP) || (cr4 & (LA57 | PCIDE)) || !(read_msr(EFER) & NXE)) return 0;
+    return (uintptr_t)kernel_root;
+}
+#endif
+
 static uint32_t cpuid_eax(uint32_t leaf) {
     __asm__ volatile("cpuid" : "+a"(leaf) :: "rbx", "rcx", "rdx");
     return leaf;

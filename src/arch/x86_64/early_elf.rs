@@ -4,7 +4,9 @@
 // Little-endian fields, no section table, no interpreter or relocations.
 use core::{mem::size_of, ptr};
 
-const MAX_LOADS: usize = 8;
+#[path = "../../kernel/early_plan.rs"]
+mod early_plan;
+use early_plan::{Load, Plan, MAX_LOADS};
 const MAX_BYTES: usize = 65536;
 const PAGE: u64 = 4096;
 // One experimental window beyond low RAM. Planning reserves nothing;
@@ -41,24 +43,6 @@ struct Program {
     file: u64,
     memory: u64,
     align: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Load {
-    address: u64,
-    offset: u32,
-    file_bytes: u32,
-    memory_bytes: u32,
-    flags: u32,
-}
-
-#[repr(C)]
-pub struct Plan {
-    entry: u64,
-    count: u32,
-    pages: u32,
-    loads: [Load; MAX_LOADS],
 }
 
 const _: () = assert!(size_of::<Header>() == 64 && size_of::<Program>() == 56);

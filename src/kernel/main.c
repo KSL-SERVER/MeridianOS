@@ -13,6 +13,7 @@
 #include <os/scheduler.h>
 #include <os/shell.h>
 #include <os/timer.h>
+#include <os/user_space.h>
 #include <os/virtio_blk.h>
 #include "slab.h"
 
@@ -22,22 +23,43 @@ _Static_assert(sizeof(struct os_early_load_v1) == 24 &&
                offsetof(struct os_early_plan_v1, loads) == 16 &&
                sizeof(struct os_early_plan_v1) == 208, "early ELF v1 ABI");
 
-static void report_early_image(const struct os_boot_info *info) {
+_Static_assert(sizeof(struct os_user_space_v1) == 16 &&
+               sizeof(struct os_user_space_result_v1) == 24 &&
+               offsetof(struct os_user_space_info_v1, image_pages) == 24 &&
+               sizeof(struct os_user_space_info_v1) == 40, "user space v1 ABI");
+
+static void stage_early_image(const struct os_boot_info *info) {
+    static const uint8_t early_owner;
     struct os_early_image_v1 image;
     const char *error = os_boot_get_early_v1(info, &image);
     if (error) {
         os_log("EARLY: rejected "); os_log(error); os_log("\n");
         return;
     }
-    const struct os_early_plan_v1 plan = os_early_elf_plan_v1(image.data, image.bytes);
-    if (!plan.count) {
-        os_log("EARLY: rejected ELF profile\n");
+    struct os_user_space_result_v1 result =
+        os_user_space_create_v1(&early_owner, image.data, image.bytes);
+    if (result.status != OS_USER_SPACE_OK) {
+        switch (result.status) {
+        case OS_USER_SPACE_BAD_IMAGE: os_log("EARLY: rejected ELF profile\n"); break;
+        case OS_USER_SPACE_LIMIT: os_log("EARLY: address space limit\n"); break;
+        case OS_USER_SPACE_UNAVAILABLE: os_log("EARLY: protected paging unavailable\n"); break;
+        case OS_USER_SPACE_CONFLICT: os_log("EARLY: address space conflict\n"); break;
+        case OS_USER_SPACE_NO_MEMORY: os_log("EARLY: insufficient memory\n"); break;
+        default: os_log("EARLY: address space unavailable\n"); break;
+        }
         return;
     }
-    os_log("EARLY: ELF plan only bytes="); os_log_uint(image.bytes);
-    os_log(" loads="); os_log_uint(plan.count);
-    os_log(" pages="); os_log_uint(plan.pages);
-    os_log(" entry="); os_log_hex(plan.entry); os_log("\n");
+    // No process owns this staging space yet. Retire it before disk setup,
+    // rather than pinning a second copy of the image for the entire boot.
+    struct os_user_space_info_v1 layout = os_user_space_query_v1(result.space);
+    if (!layout.root || !os_user_space_destroy_v1(result.space))
+        os_panic("early address space ownership lost");
+    os_log("EARLY: ELF mapped and released; not run\n");
+    os_log("EARLY: loads="); os_log_uint(layout.loads);
+    os_log(" image="); os_log_uint(layout.image_pages);
+    os_log(" stack="); os_log_uint(layout.stack_pages);
+    os_log(" tables="); os_log_uint(layout.table_pages);
+    os_log(" entry="); os_log_hex(layout.entry); os_log("\n");
 }
 #endif
 
@@ -91,9 +113,6 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_log_uint(info->descriptor_count); os_log("\n");
     if (!os_memory_init(info)) os_panic("physical allocator initialization failed");
     if (!os_paging_init(info)) os_panic("page table initialization failed");
-#if OS_EARLY_ELF
-    report_early_image(info);
-#endif
     if (!os_memory_test()) os_panic("memory self-test failed");
     os_log("MM: self-test passed\n");
     print_memory();
@@ -111,6 +130,9 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
         os_log("PCI: inventory limit exceeded; using full hardware scans\n");
     os_pci_init_extended_v1(info);
     os_scheduler_init();
+#if OS_EARLY_ELF
+    stage_early_image(info);
+#endif
     // Temporary MMIO observations use the scheduler guard, before DMA clients.
     os_iommu_init_v1(info);
     // The test device is optional. Boot never writes to disk.
