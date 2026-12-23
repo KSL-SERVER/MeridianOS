@@ -180,6 +180,13 @@ RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C p
 RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
 OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.rs.obj
+ACCOUNT_DIRECTORY ?= 1
+ifeq ($(ACCOUNT_DIRECTORY),1)
+OBJECTS += $(BUILD)/obj/src/kernel/accounts.rs.obj
+else ifneq ($(ACCOUNT_DIRECTORY),0)
+$(error ACCOUNT_DIRECTORY must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_ACCOUNT_DIRECTORY=$(ACCOUNT_DIRECTORY)
 PTY_PAIRS ?= 1
 ifeq ($(PTY_PAIRS),1)
 OBJECTS += $(BUILD)/obj/src/kernel/pty.rs.obj

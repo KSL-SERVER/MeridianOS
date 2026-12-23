@@ -1,3 +1,4 @@
+#include <os/accounts.h>
 #include <os/pty.h>
 #include <os/config.h>
 #include <os/module_services.h>
@@ -830,8 +831,26 @@ static const struct os_pty_module_v1 pty = {
 };
 #endif
 
+#if OS_ACCOUNT_DIRECTORY
+_Static_assert(sizeof(struct os_accounts_proposal_v1) == 536 &&
+    sizeof(struct os_accounts_head_v1) == 24 && sizeof(struct os_accounts_query_v1) == 40 &&
+    sizeof(struct os_accounts_entry_v1) == 48 &&
+    offsetof(struct os_accounts_entry_v1, name) == 24, "account metadata ABI");
+extern bool os_accounts_init_v1(void *, const struct os_module_iface_v1 *const *, size_t);
+extern void os_accounts_fini_v1(void *);
+extern struct os_accounts_head_v1 os_accounts_head_v1(void);
+extern uint32_t os_accounts_replace_v1(struct os_accounts_proposal_v1);
+extern struct os_accounts_entry_v1 os_accounts_lookup_v1(struct os_accounts_query_v1);
+static const struct os_accounts_module_v1 accounts = {
+    ABI(os_accounts_module_v1), os_accounts_head_v1, os_accounts_replace_v1, os_accounts_lookup_v1
+};
+#endif
+
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
+#if OS_ACCOUNT_DIRECTORY
+    DESC(OS_MOD_ACCOUNTS, 0, 0, 0, accounts, os_accounts_init_v1, os_accounts_fini_v1, 0),
+#endif
 #if OS_PTY_PAIRS
     DESC(OS_MOD_PTY, 0, 0, 0, pty, os_pty_init_v1, os_pty_fini_v1, 0),
 #endif
