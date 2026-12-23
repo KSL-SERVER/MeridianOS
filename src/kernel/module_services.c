@@ -1,3 +1,4 @@
+#include <os/pty.h>
 #include <os/config.h>
 #include <os/module_services.h>
 #include <os/console.h>
@@ -812,8 +813,26 @@ static const struct os_config_module_v1 config = {
 };
 #endif
 
+#if OS_PTY_PAIRS
+_Static_assert(sizeof(struct os_pty_handle_v1) == 16 && sizeof(struct os_pty_pair_v1) == 40 &&
+               sizeof(struct os_pty_data_v1) == 64 && sizeof(struct os_pty_read_v1) == 72 &&
+               offsetof(struct os_pty_read_v1, payload) == 8, "PTY ABI v1");
+extern bool os_pty_init_v1(void *, const struct os_module_iface_v1 *const *, size_t);
+extern void os_pty_fini_v1(void *);
+extern struct os_pty_pair_v1 os_pty_open_v1(const void *, const void *);
+extern uint32_t os_pty_write_v1(const void *, struct os_pty_handle_v1, uint32_t, struct os_pty_data_v1);
+extern struct os_pty_read_v1 os_pty_read_v1(const void *, struct os_pty_handle_v1, uint32_t);
+extern uint32_t os_pty_close_v1(const void *, struct os_pty_handle_v1);
+static const struct os_pty_module_v1 pty = {
+    ABI(os_pty_module_v1), os_pty_open_v1, os_pty_write_v1, os_pty_read_v1, os_pty_close_v1
+};
+#endif
+
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
+#if OS_PTY_PAIRS
+    DESC(OS_MOD_PTY, 0, 0, 0, pty, os_pty_init_v1, os_pty_fini_v1, 0),
+#endif
 #if OS_CONFIG_SNAPSHOT
     DESC(OS_MOD_CONFIG, 0, 0, 0, config, os_config_init_v1, os_config_fini_v1, 0),
 #endif

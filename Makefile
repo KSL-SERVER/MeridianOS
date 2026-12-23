@@ -180,6 +180,13 @@ RUST_KERNEL_FLAGS := --edition=2021 --crate-type=lib --emit=obj -D warnings -C p
 RUST_RAMFS := src/kernel/ramfs.rs
 OBJECTS += $(BUILD)/obj/$(RUST_TTY).obj
 OBJECTS += $(BUILD)/obj/src/kernel/module.rs.obj $(BUILD)/obj/src/kernel/clock.rs.obj
+PTY_PAIRS ?= 1
+ifeq ($(PTY_PAIRS),1)
+OBJECTS += $(BUILD)/obj/src/kernel/pty.rs.obj
+else ifneq ($(PTY_PAIRS),0)
+$(error PTY_PAIRS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_PTY_PAIRS=$(PTY_PAIRS)
 CIVIL_TIME ?= 1
 ifeq ($(CIVIL_TIME),1)
 OBJECTS += $(BUILD)/obj/src/kernel/civil_time.rs.obj
