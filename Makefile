@@ -119,6 +119,7 @@ SDK_BYTES_HEADER := $(SDK)/include/meridian/bytes.h
 SDK_BYTES_ARCHIVE := $(SDK)/lib/libmeridian_bytes_v1.a
 SDK_SCOPE := $(BUILD)/sdk-scope
 SDK_SCOPE_HEADER := $(SDK_SCOPE)/include/meridian/scope.h
+SDK_SCOPE_RUST_FFI := $(SDK_SCOPE)/share/meridian/rust/scope_v1.rs
 SDK_SCOPE_ARCHIVE := $(SDK_SCOPE)/lib/libmeridian_scope_v1.a
 SDK_SCOPE_OBJECT := $(BUILD)/sdk-objects/scope.o
 FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
@@ -498,13 +499,18 @@ $(SDK_BYTES_ARCHIVE): $(SDK)/obj/bytes.o
 	mv -f "$@.tmp" "$@"
 
 # Optional standalone C++17 library; not part of the bytes dist or guest.
-sdk-scope: $(SDK_SCOPE_HEADER) $(SDK_SCOPE_ARCHIVE) $(SDK_SCOPE)/share/meridian/SCOPE.md
+sdk-scope: $(SDK_SCOPE_HEADER) $(SDK_SCOPE_ARCHIVE) $(SDK_SCOPE_RUST_FFI) \
+           $(SDK_SCOPE)/share/meridian/SCOPE.md
 
 $(SDK_SCOPE_HEADER): sdk/include/meridian/scope.h
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
 $(SDK_SCOPE)/share/meridian/SCOPE.md: sdk/SCOPE.md
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_SCOPE_RUST_FFI): sdk/rust/scope_v1.rs
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
