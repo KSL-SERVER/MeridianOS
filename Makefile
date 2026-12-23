@@ -487,6 +487,16 @@ else ifneq ($(RAMFS_DELETE_NOTIFY),0)
 $(error RAMFS_DELETE_NOTIFY must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_DELETE_NOTIFY=$(RAMFS_DELETE_NOTIFY)
+# Trusted caller-owned versioned snapshot refresh; no shared content store.
+RAMFS_REFRESH ?= 0
+ifeq ($(RAMFS_REFRESH),1)
+ifneq ($(SHELL_RAMFS),1)
+$(error RAMFS_REFRESH=1 requires SHELL_RAMFS=1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_REFRESH=1
+else ifneq ($(RAMFS_REFRESH),0)
+$(error RAMFS_REFRESH must be 0 or 1)
+endif
 # Internal, explicit RAMFS-only import; no default path or boot action.
 CONFIG_IMPORT ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(RAMFS_FDS)),1,0)
 ifeq ($(CONFIG_IMPORT),1)
@@ -812,6 +822,9 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RU
 endif
 ifeq ($(RAMFS_DELETE_NOTIFY),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_delete_notify
+endif
+ifeq ($(RAMFS_REFRESH),1)
+$(BUILD)/obj/src/kernel/ramfs.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_refresh
 endif
 ifeq ($(SHELL_RAMFS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_conditional

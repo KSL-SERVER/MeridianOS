@@ -18,6 +18,7 @@ enum {
 
 enum os_vfs_status_v1 {
     OS_VFS_END = 1, /* directory count exhausted or sequential RAMFS EOF */
+    OS_VFS_RAMFS_UNCHANGED_V1 = 2, /* only refresh_ramfs_versioned */
     OS_VFS_OK = 0, OS_VFS_INVALID = -1, OS_VFS_READ_ONLY = -2,
     OS_VFS_UNAVAILABLE = -3, OS_VFS_NOT_FOUND = -4, OS_VFS_IS_DIR = -5,
     OS_VFS_NOT_DIR = -6, OS_VFS_IO = -7, OS_VFS_RANGE = -8,
@@ -371,6 +372,22 @@ struct os_vfs_module_v1 {
      * inputs held throughout; no disk I/O or user ABI. */
     int32_t (*remove_ramfs_if_current)(uint64_t owner, const char *path, uint32_t len,
                                        const struct os_ramfs_file_stamp_v1 *expected);
+
+#if defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH
+    /* Optional v1 tail; verify size and callback. Trusted kernel only.
+     * inout is a valid aligned, initialized, exclusive private buffer,
+     * disjoint from path. First pass zero; thereafter use only the buffer
+     * returned by this same API, unmodified and not shared or lent.
+     * Recheck the explicit RAMFS path and current regular file under the
+     * existing lock. UNCHANGED means the same identity, revision and len;
+     * no bytes are accessed in the payload and the buffer stays unchanged.
+     * OK replaces the whole snapshot, zeroing the unused tail. A valid
+     * buffer is all zero on any failure. Do not serve the old contents
+     * after failure. This is conditional transfer, not a permission check,
+     * live handle, pin, shared cache, or guarantee of future currency. */
+    int32_t (*refresh_ramfs_versioned)(uint64_t owner, const char *path, uint32_t len,
+                                       struct os_ramfs_versioned_file_v1 *inout);
+#endif
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -405,5 +422,8 @@ typedef int32_t os_file_conditional_replace_v1(const uint8_t *, uint32_t,
                                                const uint8_t *, uint32_t);
 typedef int32_t os_file_conditional_remove_v1(const uint8_t *, uint32_t,
                                               const struct os_ramfs_file_stamp_v1 *);
+#if defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH
+typedef int32_t os_file_refresh_v1(const uint8_t *, uint32_t, struct os_ramfs_versioned_file_v1 *);
+#endif
 
 #endif

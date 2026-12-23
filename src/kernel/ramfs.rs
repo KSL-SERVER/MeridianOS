@@ -775,6 +775,49 @@ pub unsafe extern "C" fn os_ramfs_capture_versioned_v1(
 }
 
 /// # Safety
+/// Trusted caller owns valid disjoint path and initialized exclusive
+/// snapshot storage. On a hit no payload bytes are read or written.
+#[cfg(os_ramfs_refresh)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_refresh_versioned_v1(
+    path: *const u8, len: u32, inout: *mut vfs::VersionedFile,
+) -> i32 {
+    const UNCHANGED: i32 = 2; // OS_VFS_RAMFS_UNCHANGED_V1
+    if !vfs::valid_out(inout) { return vfs::INVALID; }
+    let rc = (|| {
+        let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+        let status = object_path(path);
+        if status != vfs::OK { return status; }
+        let out = unsafe { &mut *inout };
+        let (previous, size) = (out.stamp, out.len);
+        if out.reserved != 0 || size as usize > vfs::BYTES_MAX ||
+            (!previous.valid() && (previous != vfs::FileStamp::EMPTY || size != 0)) {
+            return vfs::INVALID;
+        }
+        let mut rc = vfs::BUSY;
+        access(0, |fs, _| {
+            rc = match current_object(fs, path) {
+                Ok((stamp, bytes)) if stamp == previous && bytes.len() == size as usize => UNCHANGED,
+                Ok((stamp, bytes)) => {
+                    if let Some((payload, tail)) = out.bytes.split_at_mut_checked(bytes.len()) {
+                        payload.copy_from_slice(bytes);
+                        tail.fill(0);
+                        out.len = bytes.len() as u32;
+                        out.stamp = stamp;
+                        vfs::OK
+                    } else { vfs::IO }
+                }
+                Err(e) => object_error(e),
+            };
+            true
+        });
+        rc
+    })();
+    if !matches!(rc, vfs::OK | UNCHANGED) { unsafe { inout.write_bytes(0, 1); } }
+    rc
+}
+
+/// # Safety
 /// Trusted caller owns the absolute path and capture storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
