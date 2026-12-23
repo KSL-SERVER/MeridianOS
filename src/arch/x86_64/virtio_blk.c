@@ -8,6 +8,7 @@
 #include <os/shell_modules.h>
 #include <os/log.h>
 #include <os/pci_io.h>
+#include <os/partuuid.h>
 #include <os/virtio_blk.h>
 #if OS_AHCI
 #include <os/ahci.h>
@@ -1223,6 +1224,81 @@ static bool disk_selected(const struct os_install_disk_v1 *selection) {
            selection->function == unit->pci.function && selection->port == unit->port &&
            same_device();
 }
+
+#if OS_SHELL_TOOLS
+_Static_assert(OS_INSTALL_DISK_LIMIT == 4 && OS_PARTUUID_ROWS == 16 &&
+               sizeof(struct os_partuuid_row_v1) == 56 && sizeof(struct os_partuuid_report_v1) == 976,
+               "PARTUUID diagnostic ABI");
+
+struct inventory_check {
+    unsigned sata, virtio;
+    bool incomplete;
+};
+
+static void check_controller(const struct os_pci_function *f, void *context) {
+    if (f->class_code != 1) return;
+    struct inventory_check *check = context;
+    if (os_pci_parent_v1(f).kind == OS_PCI_UNKNOWN_V1 ||
+        os_pci_read32(f, 0) != ((uint32_t)f->device_id << 16 | f->vendor_id) ||
+        os_pci_read32(f, 8) >> 8 != (0x010000u | (unsigned)f->subclass << 8 | f->prog_if))
+        check->incomplete = true;
+    if (f->vendor_id == 0x1af4 && f->device_id == 0x1001) ++check->virtio;
+    else if (f->subclass == 6 && f->prog_if == 1) ++check->sata;
+    else check->incomplete = true;
+}
+
+static bool complete_inventory(const struct os_install_disk_v1 *list, unsigned count) {
+    if (!os_iommu_query_v1()->direct || !os_pci_inventory_init_v1()->cached ||
+        count != found || count > OS_INSTALL_DISK_LIMIT || editing) return false;
+#if OS_SHELL_INSTALLER
+    if (transaction) return false;
+#endif
+    struct inventory_check check = {0};
+    os_pci_walk(check_controller, &check);
+    if (check.incomplete) return false;
+#if OS_AHCI
+    if (!os_ahci_inventory_complete_v1(check.sata)) return false;
+#else
+    if (check.sata) return false;
+#endif
+    unsigned virtio = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (list[i].ordinal != i + 1 || !disk_selected(&list[i])) return false;
+        if (list[i].type == OS_INSTALL_DISK_VIRTIO) ++virtio;
+    }
+    return virtio == check.virtio;
+}
+
+static const uint8_t *read_gpt(unsigned disk, uint32_t lba, unsigned blocks) {
+    if (disk >= found || disk >= OS_INSTALL_DISK_LIMIT) return NULL;
+    unit = &drives[disk];
+    const uint32_t n = unit->capacity;
+    if (n < 68 || !((blocks == 1 && (lba <= 1 || lba == n - 1)) ||
+                    (blocks == 32 && (lba == 2 || lba == n - 33)))) return NULL;
+    return read_sectors(lba, blocks);
+}
+
+enum os_partuuid_status_v1 os_disk_partuuid_v1(const char *key, uint32_t length,
+                                                struct os_partuuid_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_partuuid_report_v1))
+        return OS_PARTUUID_INVALID;
+    *out = (struct os_partuuid_report_v1){0};
+    struct os_install_disk_v1 list[OS_INSTALL_DISK_LIMIT];
+    uint32_t capacities[OS_INSTALL_DISK_LIMIT] = {0};
+    const unsigned count = os_disk_list_v1(list, OS_INSTALL_DISK_LIMIT);
+    if (!complete_inventory(list, count)) return OS_PARTUUID_INCOMPLETE;
+    for (unsigned i = 0; i < count; ++i) capacities[i] = drives[i].capacity;
+    const enum os_partuuid_status_v1 status =
+        os_partuuid_scan_v1(capacities, count, read_gpt, key, length, out);
+    if (status != OS_PARTUUID_OK) return status;
+    if (!complete_inventory(list, count)) {
+        *out = (struct os_partuuid_report_v1){0};
+        return OS_PARTUUID_INCOMPLETE;
+    }
+    for (unsigned i = 0; i < count; ++i) out->transport[i] = list[i].type;
+    return OS_PARTUUID_OK;
+}
+#endif
 
 static bool empty_sector(uint32_t lba) {
     return transfer(lba, false) && match(unit->sector, blank_sector, BYTES);

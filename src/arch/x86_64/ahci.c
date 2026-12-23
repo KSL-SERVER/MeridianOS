@@ -64,7 +64,7 @@ struct hba {
     struct os_dma_device_v1 dma;
     volatile uint32_t *regs;
     uint32_t abar, cap, mask, version;
-    bool handoff, quarantined;
+    bool handoff, quarantined, surveyed;
 };
 struct port {
     struct hba *hba;
@@ -595,7 +595,10 @@ static void controller(const struct os_pci_function *f, void *unused) {
     if (!prepared) {
         if (!same_controller(c, false) || !all_stopped(c) || !os_dma_close_v1(c->dma))
             quarantine(c, "empty controller detach rejected");
-        else c->dma = (struct os_dma_device_v1){0};
+        else {
+            c->dma = (struct os_dma_device_v1){0};
+            c->surveyed = true;
+        }
         return;
     }
     if (!master(c, true)) {
@@ -604,7 +607,38 @@ static void controller(const struct os_pci_function *f, void *unused) {
     }
     for (unsigned i = first; i < found && i < OS_INSTALL_DISK_LIMIT && !c->quarantined; ++i)
         if (ports[i].shared.token) probe_port(&ports[i]);
+    c->surveyed = !c->quarantined;
 }
+
+#if OS_SHELL_TOOLS
+/* This extra check is only for stable-ID diagnostics. A failed probe must
+ * not turn a disk on another controller into an apparently unique match.
+ * Never touch ports on a rejected or quarantined controller. */
+bool os_ahci_inventory_complete_v1(unsigned expected_controllers) {
+    if (found > OS_INSTALL_DISK_LIMIT) return false;
+    unsigned ready = 0, disks = 0;
+    for (unsigned i = 0; i < OS_INSTALL_DISK_LIMIT; ++i) {
+        const struct hba *c = &controllers[i];
+        if (!c->surveyed) continue;
+        if (!same_controller(c, c->dma.token != 0)) return false;
+        ++ready;
+        for (unsigned n = 0; n < 32; ++n) {
+            if (!(c->mask & (1u << n))) continue;
+            volatile uint32_t *p = c->regs + 64 + n * 32;
+            const unsigned det = p[SSTS] & 15;
+            if (!det) continue;
+            if (det != 3 || !direct_port(p)) return false;
+            if (p[SIG] == 0xeb140101) continue; /* ATAPI, outside ATA disk inventory */
+            if (!linked(p)) return false;
+            unsigned j = 0;
+            while (j < found && (ports[j].hba != c || ports[j].disk.port != n)) ++j;
+            if (j == found || !ports[j].online) return false;
+            ++disks;
+        }
+    }
+    return ready == expected_controllers && disks == found;
+}
+#endif
 
 unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit) {
     if (!os_iommu_query_v1()->direct) return 0;

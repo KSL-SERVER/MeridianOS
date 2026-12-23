@@ -19,6 +19,8 @@ struct os_ahci_disk_v1 {
 /* Call once, on the BSP with the PIT running. A return larger than limit
  * denotes overflow: the caller must not offer a partial target inventory. */
 unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit);
+/* No skipped controller or unidentified attached disk in this snapshot. */
+bool os_ahci_inventory_complete_v1(unsigned expected_controllers);
 bool os_ahci_same_v1(unsigned index);
 /* A failed IDENTIFY is an I/O error, not evidence of changed media. */
 bool os_ahci_recheck_v1(unsigned index, bool *changed);

@@ -103,7 +103,10 @@ static const struct help_topic topics[] = {
     {"sched", H_RESOURCES, NO_ARGS,
      TR("Run the cooperative scheduling and thread cleanup test.",
         "测试协作调度和线程回收。", "測試協作排程與執行緒回收。")},
-    {"disk", H_RESOURCES, NO_ARGS,
+    {"disk", H_RESOURCES, TR("[partuuid [GUID]]", "[partuuid [GUID]]", "[partuuid [GUID]]"),
+     TR("partuuid: list or find GPT partition IDs without mounting or writing.",
+        "partuuid: 只读列出或查找 GPT 分区 ID，不挂载。",
+        "partuuid: 只讀列出或查找 GPT 分割區 ID，不掛載。"),
      TR("Manage SATA and Virtio partitions. Up/Down: move, Enter: select, Esc: back.\n"
         "Create, format, mount, unmount or delete. Format and delete need two confirmations.",
         "管理 SATA 和 Virtio 分区。Up/Down 选择，Enter 确认，Esc 返回。\n"

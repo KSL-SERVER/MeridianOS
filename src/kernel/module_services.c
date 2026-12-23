@@ -12,6 +12,7 @@
 #include <os/fat32.h>
 #include <os/install.h>
 #include <os/install_io.h>
+#include <os/partuuid.h>
 #if OS_TRUST_RDSEED
 #include "random.h"
 #endif
@@ -45,6 +46,8 @@ struct storage_module_v1 {
     struct os_module_iface_v1 abi;
     const struct os_data_io_v1 *(*data)(void);
     const struct os_install_io_v1 *(*installer)(void);
+    /* Optional read-only tail. DATA and installer only require the prefix. */
+    enum os_partuuid_status_v1 (*partuuid)(const char *, uint32_t, struct os_partuuid_report_v1 *);
 };
 
 static const struct storage_module_v1 storage = {
@@ -55,11 +58,39 @@ static const struct storage_module_v1 storage = {
     0,
 #endif
 #if OS_SHELL_INSTALLER
-    os_target_interface_v1
+    os_target_interface_v1,
+#else
+    0,
+#endif
+#if OS_SHELL_TOOLS
+    os_disk_partuuid_v1
 #else
     0
 #endif
 };
+
+#if OS_SHELL_TOOLS
+enum os_partuuid_status_v1 os_storage_partuuid_v1(const char *key, uint32_t length,
+                                                   struct os_partuuid_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_partuuid_report_v1))
+        return OS_PARTUUID_INVALID;
+    *out = (struct os_partuuid_report_v1){0};
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1),
+                             &ref) != OS_MODULE_OK) return OS_PARTUUID_INCOMPLETE;
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
+    const enum os_partuuid_status_v1 status =
+        blk->partuuid ? blk->partuuid(key, length, out) : OS_PARTUUID_INCOMPLETE;
+    (void)os_module_release_v1(ref.token);
+    if (status != OS_PARTUUID_OK || out->count > OS_INSTALL_DISK_LIMIT ||
+        out->shown > OS_PARTUUID_ROWS || out->shown > out->total ||
+        (key && out->shown != 1)) {
+        *out = (struct os_partuuid_report_v1){0};
+        return status != OS_PARTUUID_OK ? status : OS_PARTUUID_INCOMPLETE;
+    }
+    return OS_PARTUUID_OK;
+}
+#endif
 
 static bool storage_init(void *ctx, const struct os_module_iface_v1 *const *unused, size_t count) {
     (void)unused; (void)count;
@@ -84,7 +115,7 @@ static const struct os_module_dep_v1 tty_dep[] = {
 #if OS_SHELL_FAT32 || OS_SHELL_INSTALLER
 static const struct os_module_dep_v1 block_deps[] = {
     {OS_MOD_TTY, OS_MODULE_ABI_V1, sizeof(struct os_terminal_module_v1)},
-    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)}
+    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, offsetof(struct storage_module_v1, partuuid)}
 };
 #endif
 

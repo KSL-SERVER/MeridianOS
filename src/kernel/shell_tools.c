@@ -9,6 +9,7 @@
 #include <os/locale.h>
 #include <os/memory.h>
 #include <os/pci_io.h>
+#include <os/partuuid.h>
 #include <os/platform.h>
 #include <os/scheduler.h>
 #include <os/shell_files.h>
@@ -196,6 +197,57 @@ static void show_clock(struct os_shell *s, bool raw_rtc) {
 }
 
 #ifndef OS_SHELL_HOST_TEST
+static void print_guid(struct os_shell *s, const uint8_t id[16]) {
+    for (unsigned i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) put(s, "-");
+        number(s, id[i], 16, 2);
+    }
+}
+
+static bool partuuid(struct os_shell *s, const char *line) {
+    const char *prefix = "disk partuuid";
+    while (*prefix && *line == *prefix) { ++line; ++prefix; }
+    if (*prefix || (*line && *line != ' ')) return false;
+    const char *key = *line ? line + 1 : NULL;
+    uint32_t length = 0;
+    if (key) while (key[length]) ++length;
+    struct os_partuuid_report_v1 report;
+    switch (os_storage_partuuid_v1(key, length, &report)) {
+    case OS_PARTUUID_INVALID: msg(s, "GPT: invalid PARTUUID.\n"); return true;
+    case OS_PARTUUID_NOT_FOUND: msg(s, "GPT: PARTUUID not found.\n"); return true;
+    case OS_PARTUUID_CONFLICT: msg(s, "GPT: duplicate GUID. No selection.\n"); return true;
+    case OS_PARTUUID_BAD_TABLE: msg(s, "GPT: invalid or unsupported table.\n"); return true;
+    case OS_PARTUUID_OK: break;
+    default: msg(s, "GPT: incomplete inventory or I/O failure.\n"); return true;
+    }
+    put(s, "GPT: read-only disks="); decimal(s, report.count);
+    put(s, " partitions="); decimal(s, report.total);
+    put(s, " shown="); decimal(s, report.shown);
+    if (!key && report.total > report.shown) put(s, " (truncated)");
+    put(s, "\n");
+    for (unsigned i = 0; i < report.count; ++i) {
+        const struct os_install_disk_v1 disk = {.type = report.transport[i], .ordinal = i + 1};
+        char name[4];
+        os_shell_disk_name_v1(&disk, name);
+        if (key && report.rows[0].ordinal != i + 1) continue;
+        bool gpt = false;
+        for (unsigned j = 0; j < 16; ++j) gpt |= report.disk_ids[i][j] != 0;
+        put(s, name);
+        if (!gpt) { put(s, " no GPT\n"); continue; }
+        put(s, " disk-guid="); print_guid(s, report.disk_ids[i]); put(s, "\n");
+        for (unsigned j = 0; j < report.shown; ++j) {
+            const struct os_partuuid_row_v1 *p = &report.rows[j];
+            if (p->ordinal != i + 1) continue;
+            put(s, name); put(s, "p"); decimal(s, p->number);
+            put(s, " PARTUUID="); print_guid(s, p->id);
+            put(s, " first="); decimal(s, p->first);
+            put(s, " sectors="); decimal(s, p->sectors); put(s, "\n");
+            if (key) { put(s, "  type-guid="); print_guid(s, p->type); put(s, "\n"); }
+        }
+    }
+    return true;
+}
+
 /* QEMU presents its boot disk alongside the marked diagnostic fixture.
  * A protected install target may also be a writable data disk, so inspect
  * its capabilities: "protected" alone is not enough to skip the menu.
@@ -319,6 +371,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, " idle="); decimal(s, result.idle_runs);
         put(s, " ticks="); decimal(s, result.ticks); put(s, "\n");
         put(s, ok ? "SCHED demo PASS\n" : "SCHED demo FAIL\n");
+#ifndef OS_SHELL_HOST_TEST
+    } else if (partuuid(s, line)) {
+        return true;
+#endif
     } else if (equal(line, "disk")) {
         /* Preserve the noninteractive marked smoke path. */
 #ifndef OS_SHELL_HOST_TEST

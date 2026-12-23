@@ -147,6 +147,9 @@ OBJECTS += $(BUILD)/obj/src/kernel/pci_io.rs.obj
 ifeq ($(TRUST_RDSEED),1)
 OBJECTS += $(BUILD)/obj/src/kernel/random.rs.obj
 endif
+ifeq ($(SHELL_TOOLS),1)
+OBJECTS += $(BUILD)/obj/src/kernel/partuuid.rs.obj
+endif
 ifeq ($(SHELL_RAMFS),1)
 OBJECTS += $(BUILD)/obj/$(RUST_RAMFS).obj
 endif
