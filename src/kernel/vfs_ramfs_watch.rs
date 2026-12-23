@@ -1,4 +1,4 @@
-// Private typed adapter: one exact path and no change to filesystem data.
+// Private typed adapter: one exact path shared by the two watch modes.
 use core::ffi::c_char;
 use super::{try_state, os_vfs_root_ready_v1};
 use super::vfs_read_abi::{absolute_path, ramfs_fd_path, NAME_MAX, PATH_MAX};
@@ -23,11 +23,16 @@ unsafe extern "C" {
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_panic(message: *const c_char) -> !;
+    fn os_vfs_provider_probe_ramfs_dir_v1(path: *const u8, len: u32) -> i32;
     fn os_event_ramfs_bind_v1(owner: u64, set: u64) -> Token;
     fn os_event_ramfs_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { File, Directory }
+
 pub(super) struct Watch {
+    kind: Kind,
     owner: u64,
     set: u64,
     source: u64,
@@ -39,7 +44,7 @@ pub(super) struct Watch {
 
 impl Watch {
     pub(super) const EMPTY: Self = Self {
-        owner: 0, set: 0, source: 0, revision: 0, level: 0, len: 0, path: [0; PATH_MAX],
+        kind: Kind::File, owner: 0, set: 0, source: 0, revision: 0, level: 0, len: 0, path: [0; PATH_MAX],
     };
 
     fn refresh(&mut self) -> Result<(), u32> {
@@ -53,15 +58,24 @@ impl Watch {
         Ok(())
     }
 
-    fn select(&mut self, owner: u64, set: u64, source: u64) -> Result<(), u32> {
+    fn select(&mut self, kind: Kind, owner: u64, set: u64, source: u64) -> Result<(), u32> {
         if owner == 0 || set == 0 || source == 0 { return Err(INVALID); }
         if self.set != set || self.source != source { return Err(STALE); }
         if self.owner != owner { return Err(DENIED); }
+        if self.kind != kind { return Err(STALE); }
         // Also detects removal/close without holding a reference to the set.
         self.refresh()
     }
 
-    pub(super) fn committed(&mut self, path: &[u8]) {
+    pub(super) fn committed(&mut self, file: &[u8], created: bool) {
+        let path = match self.kind {
+            Kind::File => file,
+            Kind::Directory if created => {
+                let Some(slash) = file.iter().rposition(|&b| b == b'/') else { return; };
+                &file[..slash.max(1)]
+            }
+            Kind::Directory => return,
+        };
         // Compare canonical bytes without pulling a hosted memcmp into
         // the freestanding link. The explicit length excludes padded tail.
         if self.source == 0 || self.len != path.len() ||
@@ -95,7 +109,7 @@ pub(super) fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     unsafe {
         if !os_preempt_disable_v1() { return None; }
         let value = f();
-        if !os_preempt_enable_v1() { os_panic(c"RAMFS file watch guard".as_ptr()); }
+        if !os_preempt_enable_v1() { os_panic(c"RAMFS watch guard".as_ptr()); }
         Some(value)
     }
 }
@@ -105,27 +119,38 @@ fn request<T>(f: impl FnOnce(&mut Watch) -> Result<T, u32>) -> Result<T, u32> {
     guarded(|| try_state(|s| f(&mut s.watch)).unwrap_or(Err(BUSY))).unwrap_or(Err(CONTEXT))
 }
 
-fn file_path(path: &[u8]) -> bool {
-    if !ramfs_fd_path(path) || path == b"/" || path == b"/dev" || path.starts_with(b"/dev/") {
+fn watch_path(kind: Kind, path: &[u8]) -> bool {
+    if !ramfs_fd_path(path) || path == b"/dev" || path.starts_with(b"/dev/") {
         return false;
     }
+    if path == b"/" { return kind == Kind::Directory; }
     path.get(1..).is_some_and(|tail| tail.split(|&c| c == b'/').all(|name| name.len() <= NAME_MAX))
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn os_vfs_watch_ramfs_file_v1(owner: u64, set: u64, path: *const u8, len: u32) -> Token {
+unsafe fn bind(kind: Kind, owner: u64, set: u64, path: *const u8, len: u32) -> Token {
     let result = request(|w| {
         if owner == 0 || set == 0 { return Err(INVALID); }
         let Some(path) = (unsafe { absolute_path(path, len) }) else { return Err(INVALID); };
-        if !file_path(path) { return Err(INVALID); }
+        if !watch_path(kind, path) { return Err(INVALID); }
         if !unsafe { os_vfs_root_ready_v1() } { return Err(CLOSED); }
         // Prepare a complete path copy before occupying any event slot.
-        let mut fresh = Watch { owner, set, revision: 1, len: path.len(), ..Watch::EMPTY };
+        let mut fresh = Watch { kind, owner, set, revision: 1, len: path.len(), ..Watch::EMPTY };
         fresh.path.get_mut(..path.len()).ok_or(INVALID)?.copy_from_slice(path);
         match w.refresh() {
             Ok(()) => return Err(BUSY),
             Err(STALE) => (),
             Err(other) => return Err(other),
+        }
+        // A directory must exist when bound; later matching is by logical
+        // canonical path. No enumeration or retained provider reference.
+        if kind == Kind::Directory {
+            use super::vfs_read_abi as vfs;
+            match unsafe { os_vfs_provider_probe_ramfs_dir_v1(path.as_ptr(), len) } {
+                vfs::OK => (),
+                vfs::BUSY => return Err(BUSY),
+                vfs::UNAVAILABLE => return Err(CLOSED),
+                _ => return Err(INVALID),
+            }
         }
         let result = unsafe { os_event_ramfs_bind_v1(owner, set) };
         if result.status != OK { return Err(result.status); }
@@ -136,18 +161,16 @@ pub unsafe extern "C" fn os_vfs_watch_ramfs_file_v1(owner: u64, set: u64, path: 
     result.unwrap_or_else(|status| Token { token: 0, status, reserved: 0 })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn os_vfs_ramfs_file_revision_v1(owner: u64, set: u64, source: u64) -> Revision {
+fn revision(kind: Kind, owner: u64, set: u64, source: u64) -> Revision {
     request(|w| {
-        w.select(owner, set, source)?;
+        w.select(kind, owner, set, source)?;
         Ok(Revision { revision: w.revision, status: OK, pending: u32::from(w.level == READABLE) })
     }).unwrap_or_else(|status| Revision { revision: 0, status, pending: 0 })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn os_vfs_ack_ramfs_file_v1(owner: u64, set: u64, source: u64, seen: u64) -> u32 {
+fn ack(kind: Kind, owner: u64, set: u64, source: u64, seen: u64) -> u32 {
     request(|w| {
-        w.select(owner, set, source)?;
+        w.select(kind, owner, set, source)?;
         if w.revision != seen { return Err(STALE); }
         // Preserve the prior readiness if an unexpected provider failure
         // prevents confirming the clear. A stale update detaches the watch.
@@ -157,6 +180,32 @@ pub extern "C" fn os_vfs_ack_ramfs_file_v1(owner: u64, set: u64, source: u64, se
         if result.is_err() && w.source != 0 { w.level = previous; }
         result
     }).err().unwrap_or(OK)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_watch_ramfs_file_v1(owner: u64, set: u64, path: *const u8, len: u32) -> Token {
+    unsafe { bind(Kind::File, owner, set, path, len) }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn os_vfs_ramfs_file_revision_v1(owner: u64, set: u64, source: u64) -> Revision {
+    revision(Kind::File, owner, set, source)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn os_vfs_ack_ramfs_file_v1(owner: u64, set: u64, source: u64, seen: u64) -> u32 {
+    ack(Kind::File, owner, set, source, seen)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_watch_ramfs_directory_v1(owner: u64, set: u64, path: *const u8, len: u32) -> Token {
+    unsafe { bind(Kind::Directory, owner, set, path, len) }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn os_vfs_ramfs_directory_revision_v1(owner: u64, set: u64, source: u64) -> Revision {
+    revision(Kind::Directory, owner, set, source)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn os_vfs_ack_ramfs_directory_v1(owner: u64, set: u64, source: u64, seen: u64) -> u32 {
+    ack(Kind::Directory, owner, set, source, seen)
 }
 
 #[unsafe(no_mangle)]

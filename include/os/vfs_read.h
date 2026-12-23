@@ -261,6 +261,20 @@ struct os_vfs_module_v1 {
     struct os_event_token_v1 (*watch_ramfs_file)(uint64_t owner, uint64_t set, const char *path, uint32_t len);
     struct os_vfs_watch_revision_v1 (*ramfs_file_revision)(uint64_t owner, uint64_t set, uint64_t source);
     uint32_t (*ack_ramfs_file)(uint64_t owner, uint64_t set, uint64_t source, uint64_t seen);
+
+    /* Optional V1 tail: verify size and all three callbacks. Shares the
+     * single watch slot and typed event with the file watcher, but uses
+     * these distinct revision/ack callbacks. The canonical RAMFS directory
+     * (including /) must exist at bind; missing, non-directory and reserved
+     * paths return INVALID. Only VFS writes creating a regular direct child
+     * notify; writes to existing files, other parents, mkdir, remove and
+     * rename do not. Watches a logical path, not an inode: a later direct
+     * creation under the same path after recreation can notify. READABLE
+     * is only a request to reopen/relist using the normal RAMFS directory
+     * FD; not a promise of current existence. Other watch rules above apply. */
+    struct os_event_token_v1 (*watch_ramfs_directory)(uint64_t owner, uint64_t set, const char *path, uint32_t len);
+    struct os_vfs_watch_revision_v1 (*ramfs_directory_revision)(uint64_t owner, uint64_t set, uint64_t source);
+    uint32_t (*ack_ramfs_directory)(uint64_t owner, uint64_t set, uint64_t source, uint64_t seen);
 };
 
 /* Private v1 provider hook. A successful callback returns len <= 1024.
@@ -278,5 +292,11 @@ typedef int32_t os_dir_snapshot_read_v1(const uint8_t *, uint32_t, struct os_dir
 typedef int32_t os_file_snapshot_read_v1(const uint8_t *, uint32_t, struct os_file_snapshot_v1 *);
 typedef int32_t os_file_atomic_write_v1(uint32_t mode, const uint8_t *path, uint32_t path_len,
                                         const uint8_t *bytes, uint32_t bytes_len);
+/* Optional RAMFS provider tail; created is 0 on error and every update of
+ * an existing file, 1 only when that same writer transaction adds a file. */
+struct os_file_write_result_v1 { int32_t status; uint32_t created; };
+typedef struct os_file_write_result_v1 os_file_atomic_write_result_v1(
+    uint32_t mode, const uint8_t *path, uint32_t path_len, const uint8_t *bytes, uint32_t bytes_len);
+typedef int32_t os_file_probe_directory_v1(const uint8_t *path, uint32_t path_len);
 
 #endif

@@ -209,7 +209,7 @@ impl Fs {
         self.nodes.iter().skip(1).filter(move |n| n.kind != 0 && n.parent == id)
     }
 
-    fn write_complete(&mut self, mode: u32, path: &[u8], bytes: &[u8]) -> Result<()> {
+    fn write_complete(&mut self, mode: u32, path: &[u8], bytes: &[u8]) -> Result<bool> {
         let place = self.locate(ROOT, path, false)?;
         if let Some(id) = place.id {
             if self.get(id)?.kind != FILE { return Err(IsDir); }
@@ -235,7 +235,7 @@ impl Fs {
         if bytes.len() > BLOCK - staged.body.used { return Err(TooLarge); }
         staged.body.append(bytes);
         *self.get_mut(id)? = staged;
-        Ok(())
+        Ok(place.id.is_none())
     }
 
     fn list(&self, id: usize, out: &Output) -> Result<()> {
@@ -636,18 +636,59 @@ pub unsafe extern "C" fn os_ramfs_dir_snapshot_v1(
 pub unsafe extern "C" fn os_ramfs_atomic_write_v1(
     mode: u32, path: *const u8, len: u32, bytes: *const u8, bytes_len: u32,
 ) -> i32 {
-    if !vfs::valid_write_mode(mode) { return vfs::INVALID; }
-    if bytes_len as usize > BLOCK { return vfs::RANGE; }
-    if bytes_len != 0 && bytes.is_null() { return vfs::INVALID; }
+    unsafe { atomic_write(mode, path, len, bytes, bytes_len) }.status
+}
+
+#[cfg(os_ramfs_notify)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_atomic_write_result_v1(
+    mode: u32, path: *const u8, len: u32, bytes: *const u8, bytes_len: u32,
+) -> WriteResult {
+    unsafe { atomic_write(mode, path, len, bytes, bytes_len) }
+}
+
+#[cfg(os_ramfs_notify)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_probe_directory_v1(path: *const u8, len: u32) -> i32 {
     let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
     if !vfs::canonical(path) { return vfs::INVALID; }
+    let mut status = vfs::BUSY;
+    access(0, |fs, _| {
+        status = match fs.locate(ROOT, path, false).and_then(|p| fs.get(p.id.ok_or(Missing)?)) {
+            Ok(node) if node.kind == DIR => vfs::OK,
+            Ok(_) | Err(NotDir) => vfs::NOT_DIR,
+            Err(Missing) => vfs::NOT_FOUND,
+            Err(_) => vfs::INVALID,
+        };
+        true
+    });
+    status
+}
+
+#[repr(C)]
+pub struct WriteResult { status: i32, created: u32 }
+
+impl WriteResult {
+    fn error(status: i32) -> Self { Self { status, created: 0 } }
+}
+
+unsafe fn atomic_write(mode: u32, path: *const u8, len: u32,
+                       bytes: *const u8, bytes_len: u32) -> WriteResult {
+    if !vfs::valid_write_mode(mode) { return WriteResult::error(vfs::INVALID); }
+    if bytes_len as usize > BLOCK { return WriteResult::error(vfs::RANGE); }
+    if bytes_len != 0 && bytes.is_null() { return WriteResult::error(vfs::INVALID); }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return WriteResult::error(vfs::INVALID); };
+    if !vfs::canonical(path) { return WriteResult::error(vfs::INVALID); }
     let bytes = if bytes_len == 0 { &[] } else {
         unsafe { core::slice::from_raw_parts(bytes, bytes_len as usize) }
     };
-    let mut rc = vfs::BUSY;
+    let mut result = WriteResult::error(vfs::BUSY);
     access(0, |fs, _| {
-        rc = match fs.write_complete(mode, path, bytes) {
-            Ok(()) => vfs::OK,
+        let status = match fs.write_complete(mode, path, bytes) {
+            Ok(created) => {
+                result = WriteResult { status: vfs::OK, created: u32::from(created) };
+                return true;
+            },
             Err(Missing) => vfs::NOT_FOUND,
             Err(NotDir) => vfs::NOT_DIR,
             Err(IsDir) => vfs::IS_DIR,
@@ -657,7 +698,8 @@ pub unsafe extern "C" fn os_ramfs_atomic_write_v1(
             Err(TooLarge) => vfs::RANGE,
             Err(_) => vfs::INVALID,
         };
+        result = WriteResult::error(status);
         true
     });
-    rc
+    result
 }

@@ -404,6 +404,10 @@ struct snapshot_files_v1 {
     os_file_snapshot_read_v1 *snapshot;
     os_dir_snapshot_read_v1 *directory;
     os_file_atomic_write_v1 *atomic_write;
+#if OS_RAMFS_NOTIFY
+    os_file_atomic_write_result_v1 *atomic_write_result;
+    os_file_probe_directory_v1 *probe_directory;
+#endif
 };
 #endif
 
@@ -423,7 +427,10 @@ static void ramfs_watch_fini(void *ctx) {
 static const struct snapshot_files_v1 ram = {
     { ABI(snapshot_files_v1), false, os_ramfs_open_v1, os_ramfs_editing_v1,
     os_ramfs_cancel_v1, os_ramfs_command_v1, os_ramfs_read_dir_v1, os_ramfs_write_cwd_v1,
-      os_ramfs_remove_path_v1 }, os_ramfs_snapshot_v1, os_ramfs_dir_snapshot_v1, os_ramfs_atomic_write_v1
+      os_ramfs_remove_path_v1 }, os_ramfs_snapshot_v1, os_ramfs_dir_snapshot_v1, os_ramfs_atomic_write_v1,
+#if OS_RAMFS_NOTIFY
+    os_ramfs_atomic_write_result_v1, os_ramfs_probe_directory_v1,
+#endif
 };
 #endif
 
@@ -431,7 +438,10 @@ static const struct snapshot_files_v1 ram = {
 static const struct snapshot_files_v1 fat = {
     { ABI(snapshot_files_v1), true, os_fat32_open_v1, os_fat32_editing_v1,
     os_fat32_cancel_v1, os_fat32_command_v1, os_fat32_read_dir_v1, os_fat32_write_cwd_v1,
-      os_fat32_remove_path_v1 }, os_fat32_snapshot_v1, os_fat32_dir_snapshot_v1, NULL
+      os_fat32_remove_path_v1 }, os_fat32_snapshot_v1, os_fat32_dir_snapshot_v1, NULL,
+#if OS_RAMFS_NOTIFY
+    NULL, NULL,
+#endif
 };
 static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
     (void)ctx;
@@ -703,7 +713,11 @@ _Static_assert(sizeof(struct os_ramfs_dir_fd_v1) == 8 && sizeof(struct os_ramfs_
 extern struct os_event_token_v1 os_vfs_watch_ramfs_file_v1(uint64_t, uint64_t, const char *, uint32_t);
 extern struct os_vfs_watch_revision_v1 os_vfs_ramfs_file_revision_v1(uint64_t, uint64_t, uint64_t);
 extern uint32_t os_vfs_ack_ramfs_file_v1(uint64_t, uint64_t, uint64_t, uint64_t);
-_Static_assert(sizeof(struct os_vfs_watch_revision_v1) == 16, "VFS watch revision ABI");
+extern struct os_event_token_v1 os_vfs_watch_ramfs_directory_v1(uint64_t, uint64_t, const char *, uint32_t);
+extern struct os_vfs_watch_revision_v1 os_vfs_ramfs_directory_revision_v1(uint64_t, uint64_t, uint64_t);
+extern uint32_t os_vfs_ack_ramfs_directory_v1(uint64_t, uint64_t, uint64_t, uint64_t);
+_Static_assert(sizeof(struct os_vfs_watch_revision_v1) == 16 && sizeof(struct os_file_write_result_v1) == 8,
+               "VFS watch and write result ABI");
 #endif
 
 static const struct os_vfs_module_v1 vfs = {
@@ -736,9 +750,10 @@ static const struct os_vfs_module_v1 vfs = {
     NULL, NULL, NULL,
 #endif
 #if OS_RAMFS_NOTIFY
-    os_vfs_watch_ramfs_file_v1, os_vfs_ramfs_file_revision_v1, os_vfs_ack_ramfs_file_v1
+    os_vfs_watch_ramfs_file_v1, os_vfs_ramfs_file_revision_v1, os_vfs_ack_ramfs_file_v1,
+    os_vfs_watch_ramfs_directory_v1, os_vfs_ramfs_directory_revision_v1, os_vfs_ack_ramfs_directory_v1,
 #else
-    NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL,
 #endif
 };
 
@@ -788,6 +803,34 @@ int32_t os_vfs_provider_directory_v1(uint32_t backend, const uint8_t *path, uint
     return os_module_release_v1(ref.token) == OS_MODULE_OK ? status : OS_VFS_IO;
 }
 
+#if OS_RAMFS_NOTIFY
+struct os_file_write_result_v1 os_vfs_provider_atomic_write_result_v1(
+    uint32_t mode, const uint8_t *path, uint32_t len, const uint8_t *bytes, uint32_t bytes_len) {
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                       offsetof(struct snapshot_files_v1, probe_directory), &ref);
+    if (rc != OS_MODULE_OK)
+        return (struct os_file_write_result_v1){
+            rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE, 0};
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    const struct os_file_write_result_v1 result = files->atomic_write_result
+        ? files->atomic_write_result(mode, path, len, bytes, bytes_len)
+        : (struct os_file_write_result_v1){OS_VFS_UNAVAILABLE, 0};
+    /* Nothing after a commit may turn it into a reported write failure. */
+    (void)os_module_release_v1(ref.token);
+    return result;
+}
+
+int32_t os_vfs_provider_probe_ramfs_dir_v1(const uint8_t *path, uint32_t len) {
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    const int32_t status = files->probe_directory ? files->probe_directory(path, len) : OS_VFS_UNAVAILABLE;
+    return os_module_release_v1(ref.token) == OS_MODULE_OK ? status : OS_VFS_BUSY;
+}
+#else
 int32_t os_vfs_provider_atomic_write_v1(uint32_t mode, const uint8_t *path, uint32_t len,
                                         const uint8_t *bytes, uint32_t bytes_len) {
     struct os_module_ref_v1 ref;
@@ -801,6 +844,7 @@ int32_t os_vfs_provider_atomic_write_v1(uint32_t mode, const uint8_t *path, uint
     (void)os_module_release_v1(ref.token);
     return status;
 }
+#endif
 #endif
 
 #if OS_SHELL_INSTALLER

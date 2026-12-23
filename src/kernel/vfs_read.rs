@@ -133,9 +133,17 @@ fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 { try_state(f).unwrap_or
 unsafe extern "C" {
     fn os_vfs_root_ready_v1() -> bool;
     fn os_vfs_provider_snapshot_v1(backend: u32, path: *const u8, len: u32, file: *mut Snapshot) -> i32;
+    #[cfg(not(os_ramfs_notify))]
     fn os_vfs_provider_atomic_write_v1(mode: u32, path: *const u8, len: u32,
                                        bytes: *const u8, bytes_len: u32) -> i32;
+    #[cfg(os_ramfs_notify)]
+    fn os_vfs_provider_atomic_write_result_v1(mode: u32, path: *const u8, len: u32,
+                                              bytes: *const u8, bytes_len: u32) -> WriteResult;
 }
+
+#[cfg(os_ramfs_notify)]
+#[repr(C)]
+struct WriteResult { status: i32, created: u32 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn os_vfs_reset_v1() {
@@ -313,13 +321,18 @@ pub unsafe extern "C" fn os_vfs_write_file_path_v1(
         if state.binding.active() { return READ_ONLY; }
         match legacy_route(state, path) {
             Ok((RAMFS, target)) => {
-                let rc = unsafe {
+                #[cfg(os_ramfs_notify)]
+                {
+                    let result = unsafe { os_vfs_provider_atomic_write_result_v1(
+                        mode, target.as_ptr(), target.len() as u32, bytes, bytes_len) };
+                    if result.status == OK { state.watch.committed(target, result.created == 1); }
+                    result.status
+                }
+                #[cfg(not(os_ramfs_notify))]
+                unsafe {
                     os_vfs_provider_atomic_write_v1(mode, target.as_ptr(), target.len() as u32,
                                                      bytes, bytes_len)
-                };
-                #[cfg(os_ramfs_notify)]
-                if rc == OK { state.watch.committed(target); }
-                rc
+                }
             },
             Ok(_) => READ_ONLY,
             Err(rc) => rc,
