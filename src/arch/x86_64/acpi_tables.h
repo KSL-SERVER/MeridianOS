@@ -28,11 +28,13 @@ static const uint8_t *table(os_acpi_view_v1 view, const void *map, uint64_t addr
                             const char *id, size_t limit, size_t *len) {
     if (!address || address > UINT64_MAX - HEADER) return NULL;
     const uint8_t *p = view(map, address, HEADER);
-    if (!p || !signature(p, id)) return NULL;
+    // A NULL id asks for any checksummed SDT (inventory, not device access).
+    if (!p || (id && !signature(p, id))) return NULL;
+    const uint64_t first_signature = le(p, 4);
     size_t n = le(p + 4, 4);
     if (n < HEADER || n > limit || n > UINT64_MAX - address) return NULL;
     p = view(map, address, n);
-    if (!p || !signature(p, id) || le(p + 4, 4) != n || !checksum(p, n)) return NULL;
+    if (!p || le(p, 4) != first_signature || le(p + 4, 4) != n || !checksum(p, n)) return NULL;
     *len = n;
     return p;
 }

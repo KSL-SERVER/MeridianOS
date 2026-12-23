@@ -303,14 +303,22 @@ static bool map_runtime(uint64_t *root, uint64_t start, uint64_t end,
 }
 #endif
 
-bool os_x86_map_mmio_page_v1(uint32_t physical) {
+static bool map_mmio_page(uint32_t physical, uint64_t access) {
     if (physical < 0x100000 || physical % OS_PAGE_SIZE) return false;
     uint64_t *root = (uint64_t *)(uintptr_t)os_page_root();
-    const uint64_t flags = WRITABLE | UNCACHED | (vm_flags & NO_EXEC);
+    const uint64_t flags = access | UNCACHED | (vm_flags & NO_EXEC);
     if (!identity_map(root, physical, (uint64_t)physical + OS_PAGE_SIZE, flags, NULL))
         return false;
     __asm__ volatile("invlpg (%0)" :: "r"((uintptr_t)physical) : "memory");
     return true;
+}
+
+bool os_x86_map_mmio_page_v1(uint32_t physical) {
+    return map_mmio_page(physical, WRITABLE);
+}
+
+bool os_x86_map_ro_mmio_page_v1(uint32_t physical) {
+    return map_mmio_page(physical, 0);
 }
 
 bool os_paging_init(const struct os_boot_info *boot) {

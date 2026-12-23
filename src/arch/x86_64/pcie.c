@@ -1,6 +1,7 @@
 #include <os/arch.h>
 #include <os/boot.h>
 #include <os/log.h>
+#include <os/iommu.h>
 #include <os/memory.h>
 #include <os/pci.h>
 #include "acpi_tables.h"
@@ -131,8 +132,14 @@ bool os_x86_pci_bar_allowed_v1(uint32_t first, uint32_t limit) {
 
 /* Optional built-in device admission: exclude the entire chipset window,
  * not only the individual ECAM pages currently mapped. */
+bool os_x86_q35_window_v1(uint32_t base, uint32_t size) {
+    return window_admitted && window_enabled() && disjoint(base, size);
+}
+
 bool os_x86_q35_msi_allowed_v1(uint32_t base, uint32_t size) {
-    return direct_msi && window_admitted && window_enabled() && disjoint(base, size);
+    // Direct DMA permission is necessary, not sufficient: even a
+    // verified disabled DMAR still vetoes direct MSI at capture time.
+    return direct_msi && os_iommu_query_v1()->direct && os_x86_q35_window_v1(base, size);
 }
 
 static uint32_t page_of(const struct os_pci_function *f) {

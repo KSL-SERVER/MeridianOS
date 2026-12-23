@@ -15,6 +15,9 @@ static inline void select_register(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t
 /* Never assign the ECAM region to a device BAR. */
 bool os_x86_pci_bar_allowed_v1(uint32_t first, uint32_t limit);
 
+/* Require a live, admitted Q35 host and a range disjoint from its ECAM. */
+bool os_x86_q35_window_v1(uint32_t base, uint32_t size);
+
 /* Require firmware permission for direct MSI and a disjoint, admitted Q35 window. */
 bool os_x86_q35_msi_allowed_v1(uint32_t base, uint32_t size);
 #endif

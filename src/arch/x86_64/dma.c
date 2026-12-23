@@ -1,11 +1,12 @@
 #include <os/dma.h>
+#include <os/iommu.h>
 #include <os/pci.h>
 
 /* Segment zero, coherent x86 PC, no enabled remapping backend. The trusted
  * transport must have reset its queue or stopped all engines first. Re-read
  * hardware identity rather than trusting a cached PCI snapshot. */
 uint32_t os_arch_dma_requester_v1(const struct os_pci_function *f) {
-    if (!f || (uintptr_t)f % _Alignof(struct os_pci_function) ||
+    if (!os_iommu_query_v1()->direct || !f || (uintptr_t)f % _Alignof(struct os_pci_function) ||
         f->device >= 32 || f->function >= 8 || f->class_code != 1 ||
         !f->vendor_id || f->vendor_id == UINT16_MAX || f->device_id == UINT16_MAX ||
         os_pci_read32(f, 0) != ((uint32_t)f->device_id << 16 | f->vendor_id) ||

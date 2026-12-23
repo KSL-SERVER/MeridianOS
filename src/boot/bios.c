@@ -54,7 +54,10 @@ static void bios_acpi(const struct bios_e820_entry *map, uint32_t count) {
         for (uint32_t a = start; a && a + 20 <= end; a += 16) {
             if (!have_root) {
                 have_root = os_x86_capture_madt_v1(bios_view, &tables, a);
-                if (have_root) os_x86_capture_mcfg_v1(bios_view, &tables, a, bios_mmio);
+                if (have_root) {
+                    os_x86_capture_mcfg_v1(bios_view, &tables, a, bios_mmio);
+                    os_x86_capture_iommu_v1(bios_view, &tables, a, bios_mmio);
+                }
             }
             if (!have_root) continue;
 #if OS_SHELL_TOOLS

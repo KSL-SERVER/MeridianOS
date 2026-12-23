@@ -1,6 +1,7 @@
 #include <os/ahci.h>
 #include <os/arch.h>
 #include <os/dma.h>
+#include <os/iommu.h>
 #include <os/install.h>
 #include <os/interrupts.h>
 #include <os/log.h>
@@ -606,6 +607,7 @@ static void controller(const struct os_pci_function *f, void *unused) {
 }
 
 unsigned os_ahci_probe_v1(struct os_ahci_disk_v1 *out, unsigned limit) {
+    if (!os_iommu_query_v1()->direct) return 0;
     static bool probed;
     if (!probed) {
         probed = true;

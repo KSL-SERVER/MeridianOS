@@ -48,7 +48,8 @@ static const uint8_t *uefi_view(const void *unused, uint64_t address, size_t n) 
     for (size_t i = 0; i < map_size_bytes; i += descriptor_stride) {
         struct efi_memory_descriptor d = descriptor(i);
         if ((d.type == ACPI_RECLAIM || d.type == ACPI_NVS || d.type == RUNTIME_DATA) &&
-            contains(d, address, n)) return (const uint8_t *)(uintptr_t)address;
+            !(d.attributes & 0x2000u) && contains(d, address, n)) // EFI_MEMORY_RP
+            return (const uint8_t *)(uintptr_t)address;
     }
     return NULL;
 }
@@ -87,7 +88,10 @@ static void find_acpi(const struct efi_system_table *table) {
             uintptr_t rsdp = (uintptr_t)cfg[i].table;
             if (!have_root) {
                 have_root = os_x86_capture_madt_v1(uefi_view, NULL, rsdp);
-                if (have_root) os_x86_capture_mcfg_v1(uefi_view, NULL, rsdp, uefi_mmio);
+                if (have_root) {
+                    os_x86_capture_mcfg_v1(uefi_view, NULL, rsdp, uefi_mmio);
+                    os_x86_capture_iommu_v1(uefi_view, NULL, rsdp, uefi_mmio);
+                }
             }
             if (!have_root) continue;
 #if OS_SHELL_TOOLS

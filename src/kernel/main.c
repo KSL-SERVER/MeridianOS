@@ -7,6 +7,7 @@
 #include <os/memory.h>
 #include <os/interrupts.h>
 #include <os/irq.h>
+#include <os/iommu.h>
 #include <os/pci.h>
 #include <os/scheduler.h>
 #include <os/shell.h>
@@ -80,6 +81,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     if (!pci->cached)
         os_log("PCI: inventory limit exceeded; using full hardware scans\n");
     os_pci_init_extended_v1(info);
+    os_iommu_init_v1(info);
     os_scheduler_init();
     // The test device is optional. Boot never writes to disk.
     const bool storage = os_disk_init_v1();

@@ -1,6 +1,7 @@
 #include <os/arch.h>
 #include <os/disk_layout.h>
 #include <os/dma.h>
+#include <os/iommu.h>
 #include <os/interrupts.h>
 #include <os/install_io.h>
 #include <os/locale.h>
@@ -493,6 +494,10 @@ bool os_disk_init_v1(void) {
     static bool probed;
     if (probed) return found != 0;
     probed = true;
+    if (!os_iommu_query_v1()->direct) {
+        os_log("STORAGE: direct DMA blocked; skipping Virtio and SATA probes\n");
+        return false;
+    }
     const struct os_pci_match_v1 virtio = {
         .fields = OS_PCI_MATCH_VENDOR | OS_PCI_MATCH_CLASS,
         .value = {.vendor_id = 0x1af4, .class_code = 1}

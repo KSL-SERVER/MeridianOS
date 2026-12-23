@@ -4,6 +4,7 @@
 #include <os/rp_msix.h>
 #include <os/module_services.h>
 #include <os/interrupts.h>
+#include <os/iommu.h>
 #include <os/locale.h>
 #include <os/memory.h>
 #include <os/pci_io.h>
@@ -269,6 +270,15 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     } else if (equal(line, "rp irq")) {
         signal_rp(s);
 #endif
+    } else if (equal(line, "pci iommu")) {
+        const struct os_iommu_info_v1 *i = os_iommu_query_v1();
+        put(s, "IOMMU: "); put(s, i->status);
+        put(s, i->direct ? " direct=allowed" : " direct=blocked");
+        put(s, " isolation=none\n");
+        if (i->host_bits) {
+            put(s, "DMAR: segment=0 DRHD=1 host-bits="); decimal(s, i->host_bits);
+            put(s, " scopes="); decimal(s, i->scopes); put(s, "\n");
+        }
     } else if (equal(line, "pci tree")) {
         const size_t count = os_pci_walk(print_pci_tree, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
@@ -305,6 +315,8 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
 #ifndef OS_SHELL_HOST_TEST
         } else if (count) {
             os_shell_disk_open_v1(s, count);
+        } else if (!os_iommu_query_v1()->direct) {
+            msg(s, "Direct DMA blocked. See pci iommu.\n");
 #endif
         } else {
             msg(s, "No disk detected. Connect a supported disk and reboot.\n");

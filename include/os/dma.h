@@ -9,6 +9,7 @@ struct os_pci_function;
 
 /* Internal single-BSP ABI. Trusted built-in drivers only, in interruptible
  * thread context. DIRECT is an explicit opt-in to coherent, non-isolated DMA.
+ * DIRECT still requires boot admission by the platform IOMMU inventory.
  * ISOLATED currently fails closed: an ACPI table alone does not make a domain.
  * Open after reset or verified quiescence, with bus mastering off. Bindings are
  * exclusive per PCI function and must outlive all their buffers. Keep owner

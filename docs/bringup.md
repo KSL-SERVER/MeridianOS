@@ -73,6 +73,22 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 - 构建生成 `build/virtio-test.img`，QEMU 每次只挂载它的独立临时副本。不要把真实磁盘或宿主块设备传给 QEMU，
   也不要将这里的测试签名当作生产存储安全机制。
 
+### 只读 IOMMU 清单
+
+`pci iommu` 显示启动快照，不会重新访问硬件。看 `direct` 判断是否允许受支持的内置存储驱动申请直接 DMA。**所有结果均为 `isolation=none`**，没有硬件隔离、域切换或映射故障处理。
+
+- `ACPI=none-reported translation=unverified direct=allowed`：有效的 ACPI 清单未报告重映射器，沿用普通 PC 的直连路径。未检查转换寄存器，不能据此断言硬件不存在。
+- `ACPI=DMAR translation=disabled direct=allowed`：仅在[受控 Q35 条件](design.md#内存中断与设备)下核实 VT-d 处于关闭状态。`host-bits` 及 `scopes` 来自固件声明，不是可用 DMA 位宽或已隔离设备数。
+- `direct=blocked`：可能是无可核实的 ACPI 清单、表冲突、仅识别了 IVRS/VIOT、DMAR 不符合受控布局或转换已启用。系统跳过 Virtio 和 AHCI 存储接管，保留 TTY；默认文件后端为易失 RAMFS。不要绕过拒绝尝试写盘。诊断信息不反映固件此前是否启用过设备。
+
+在不挂载真实磁盘的单核 Q35 TCG 虚拟机中，从 Live 光盘启动后运行 `pci iommu`。去掉 `-device intel-iommu` 可对照未报告场景。
+
+```sh
+make iso
+qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
+  -device intel-iommu -cdrom build/MeridianOS-x86_64.iso -serial stdio
+```
+
 ### 可选的 QEMU EDU 中断
 
 默认镜像不含 EDU 驱动或命令。只在隔离的 QEMU TCG 单核 Q35 实验机上使用；不要挂载真实设备。

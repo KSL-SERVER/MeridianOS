@@ -19,4 +19,8 @@ typedef bool (*os_x86_mmio_range_v1)(const void *map, uint64_t start, uint64_t e
 void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp,
                             os_x86_mmio_range_v1 allowed);
 
+/* Capture the declaration only; no register access before CR3 changes. */
+void os_x86_capture_iommu_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp,
+                             os_x86_mmio_range_v1 allowed);
+
 #endif

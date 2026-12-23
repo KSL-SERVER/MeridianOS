@@ -110,6 +110,8 @@ static const struct message {
     {"Usage: install\n", "用法: install\n", "用法: install\n"},
     {"Boot from installation media to start the installer.\n",
      "请从安装介质启动后再运行安装程序。\n", "請從安裝媒體啟動後再執行安裝程式。\n"},
+    {"Direct DMA blocked. See pci iommu.\n",
+     "本次开机无法使用 DMA。请查看 pci iommu。\n", "本次開機無法使用 DMA。請查看 pci iommu。\n"},
     {"No disk detected. Connect a supported disk and reboot.\n",
      "未检测到磁盘。请连接受支持的磁盘再重新启动。\n",
      "未偵測到磁碟。請連接受支援的磁碟並重新啟動。\n"},
