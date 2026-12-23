@@ -229,6 +229,11 @@ else ifneq ($(EVENT_SETS),0)
 $(error EVENT_SETS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_EVENT_SETS=$(EVENT_SETS)
+ifeq ($(PTY_PAIRS)$(EVENT_SETS),11)
+SHELL_FLAGS += -DOS_PTY_EVENTS=1
+else
+SHELL_FLAGS += -DOS_PTY_EVENTS=0
+endif
 ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
@@ -259,6 +264,13 @@ DEPS := $(OBJECTS:.obj=.d)
 
 .PHONY: all iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
+
+# A bridge object must be rebuilt when either optional module is switched in
+# the same build directory. Keep the default Make target above these rules.
+ifeq ($(PTY_PAIRS)$(EVENT_SETS),11)
+$(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS := --cfg os_pty_events
+endif
+$(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: $(SHELL_CONFIG)
 
 # Re-evaluate on every build (including a tag change without a checkout).
 # Only touch the header if the value changed, so incremental builds stay cheap.
@@ -358,7 +370,7 @@ $(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 
 $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	@mkdir -p $(@D)
-	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
+	$(RUSTC) $(RUST_KERNEL_FLAGS) $(RUST_MODULE_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
 
 $(BUILD)/obj/src/kernel/clock.rs.obj $(BUILD)/obj/src/kernel/civil_time.rs.obj: src/kernel/calendar_math.rs
 

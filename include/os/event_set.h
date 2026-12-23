@@ -12,7 +12,12 @@
 enum {
     OS_EVENT_SETS_V1 = 4, OS_EVENT_SOURCES_V1 = 8, OS_EVENT_COMPLETIONS_V1 = 8
 };
-enum { OS_EVENT_READABLE_V1 = 1, OS_EVENT_WRITABLE_V1 = 2 };
+enum {
+    OS_EVENT_READABLE_V1 = 1, OS_EVENT_WRITABLE_V1 = 2,
+    /* Provider-only PTY states. EOF is combined with READABLE after drain.
+     * SOURCE_CLOSED means the watched side itself retired or provider stopped. */
+    OS_EVENT_EOF_V1 = 4, OS_EVENT_SOURCE_CLOSED_V1 = 8
+};
 enum {
     OS_EVENT_OK, OS_EVENT_CONTEXT, OS_EVENT_INVALID, OS_EVENT_STALE,
     OS_EVENT_DENIED, OS_EVENT_LIMIT, OS_EVENT_FULL, OS_EVENT_EMPTY, OS_EVENT_TIMEOUT,

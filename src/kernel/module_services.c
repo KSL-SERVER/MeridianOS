@@ -826,9 +826,21 @@ extern uint32_t os_pty_write_v1(const void *, struct os_pty_handle_v1, uint32_t,
 extern struct os_pty_read_v1 os_pty_read_v1(const void *, struct os_pty_handle_v1, uint32_t);
 extern uint32_t os_pty_close_v1(const void *, struct os_pty_handle_v1);
 extern uint32_t os_pty_set_input_v1(const void *, struct os_pty_handle_v1, uint32_t);
+#if OS_PTY_EVENTS
+extern struct os_pty_watch_v1 os_pty_watch_readable_v1(const void *, struct os_pty_handle_v1, uint64_t);
+_Static_assert(sizeof(struct os_pty_watch_v1) == 16, "PTY event ABI v1");
+#endif
 static const struct os_pty_module_v1 pty = {
-    ABI(os_pty_module_v1), os_pty_open_v1, os_pty_write_v1, os_pty_read_v1, os_pty_close_v1,
-    os_pty_set_input_v1
+#if OS_PTY_EVENTS
+    ABI(os_pty_module_v1),
+#else
+    { OS_MODULE_ABI_V1, offsetof(struct os_pty_module_v1, watch_readable) },
+#endif
+    .open = os_pty_open_v1, .write = os_pty_write_v1, .read = os_pty_read_v1,
+    .close = os_pty_close_v1, .set_input = os_pty_set_input_v1,
+#if OS_PTY_EVENTS
+    .watch_readable = os_pty_watch_readable_v1
+#endif
 };
 #endif
 

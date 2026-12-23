@@ -61,10 +61,71 @@ impl Queue {
         got as u32
     }
 }
-struct End { owner: *const c_void, open: bool, rx: Queue }
+#[cfg(os_pty_events)]
+#[repr(C)]
+pub struct WatchToken { source: u64, status: u32, reserved: u32 }
+#[cfg(os_pty_events)]
+#[derive(Clone, Copy)]
+struct Watch { set: u64, source: u64 }
+#[cfg(os_pty_events)]
+const NO_WATCH: Watch = Watch { set: 0, source: 0 };
+#[cfg(os_pty_events)]
+const BUSY: u32 = 10;
+#[cfg(os_pty_events)]
+const EVENT_READABLE: u32 = 1;
+#[cfg(os_pty_events)]
+const EVENT_EOF: u32 = EVENT_READABLE | 4;
+#[cfg(os_pty_events)]
+const EVENT_SOURCE_CLOSED: u32 = 8;
+#[cfg(os_pty_events)]
+extern "C" {
+    fn os_event_pty_bind_v1(owner: u64, set: u64, flags: u32) -> WatchToken;
+    fn os_event_pty_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
+}
+#[cfg(os_pty_events)]
+fn event_status(status: u32) -> u32 {
+    match status {
+        0 => OK, 2 => INVALID, 3 => STALE, 4 => OWNER, 5 => LIMIT, _ => UNAVAILABLE,
+    }
+}
+
+struct End {
+    owner: *const c_void, open: bool, rx: Queue,
+    #[cfg(os_pty_events)]
+    watch: Watch,
+}
 impl End {
-    const fn new() -> Self { Self { owner: ptr::null(), open: false, rx: Queue::new() } }
-    fn clear(&mut self) { self.owner = ptr::null(); self.open = false; self.rx.discard(); }
+    const fn new() -> Self {
+        Self {
+            owner: ptr::null(), open: false, rx: Queue::new(),
+            #[cfg(os_pty_events)]
+            watch: NO_WATCH,
+        }
+    }
+    fn clear(&mut self) {
+        #[cfg(os_pty_events)]
+        self.publish(EVENT_SOURCE_CLOSED);
+        self.owner = ptr::null(); self.open = false; self.rx.discard();
+    }
+
+    #[cfg(os_pty_events)]
+    fn readiness(&self, peer_open: bool) -> u32 {
+        if !self.open { EVENT_SOURCE_CLOSED }
+        else if self.rx.count != 0 { EVENT_READABLE }
+        else if !peer_open { EVENT_EOF }
+        else { 0 }
+    }
+
+    #[cfg(os_pty_events)]
+    fn publish(&mut self, flags: u32) {
+        let Watch { set, source } = self.watch;
+        if source == 0 { return; }
+        let result = unsafe { os_event_pty_level_v1(self.owner as usize as u64, set, source, flags) };
+        // A set/source may be dropped without touching the provider. A
+        // stale result is normal; never retain either a registry reference
+        // or a pointer to a consumer across calls or provider stop.
+        if result != 0 || flags == EVENT_SOURCE_CLOSED { self.watch = NO_WATCH; }
+    }
 }
 // The same bounded editor and termios classifier used by the real TTY.
 // The PTY admits an append/erase/submit subset and has no signal semantics.
@@ -89,6 +150,12 @@ impl Session {
     fn clear(&mut self) {
         self.master.clear(); self.slave.clear(); self.generation = 0;
         self.mode = 0; self.line.discard();
+    }
+
+    #[cfg(os_pty_events)]
+    fn publish_readiness(&mut self) {
+        self.master.publish(self.master.readiness(self.slave.open));
+        self.slave.publish(self.slave.readiness(self.master.open));
     }
 
     fn canonical(&mut self, bytes: &[u8]) -> Result<(), u32> {
@@ -187,9 +254,15 @@ pub unsafe extern "C" fn os_pty_init_v1(_: *mut c_void, _: *const *const c_void,
 #[no_mangle]
 pub unsafe extern "C" fn os_pty_fini_v1(_: *mut c_void) {
     if !os_scheduler_service_context_v1() { return; }
+    // Event publication during fini may wake a worker but cannot dispatch
+    // one until both directions have been revoked and the provider is down.
+    #[cfg(os_pty_events)]
+    if !os_preempt_disable_v1() { return; }
     let store = &mut *STORE.0.get();
     for s in &mut store.sessions { s.clear(); }
     store.live = false;
+    #[cfg(os_pty_events)]
+    if !os_preempt_enable_v1() { os_panic(c"PTY stop guard".as_ptr()); }
 }
 
 #[no_mangle]
@@ -223,7 +296,10 @@ pub unsafe extern "C" fn os_pty_write_v1(owner: *const c_void, h: Handle, bytes:
         let canonical = h.side == 1 && s.mode != 0;
         let (_, peer) = s.ends(owner, h.side)?;
         if !peer.open { return Err(CLOSED); }
-        if canonical { s.canonical(source) } else { peer.rx.send(source) }
+        if canonical { s.canonical(source)?; } else { peer.rx.send(source)?; }
+        #[cfg(os_pty_events)]
+        s.publish_readiness();
+        Ok(())
     }).err().unwrap_or(OK)
 }
 
@@ -235,7 +311,10 @@ pub unsafe extern "C" fn os_pty_read_v1(owner: *const c_void, h: Handle, limit: 
         let s = store.view(owner, &h)?;
         let (here, peer) = s.ends(owner, h.side)?;
         if here.rx.count == 0 { return Err(if peer.open { EMPTY } else { EOF }); }
-        Ok(here.rx.receive(limit as usize, &mut payload))
+        let got = here.rx.receive(limit as usize, &mut payload);
+        #[cfg(os_pty_events)]
+        s.publish_readiness();
+        Ok(got)
     });
     match result {
         Ok(bytes) => Read { status: OK, bytes, payload },
@@ -250,7 +329,10 @@ pub unsafe extern "C" fn os_pty_close_v1(owner: *const c_void, h: Handle) -> u32
         let (here, peer) = s.ends(owner, h.side)?;
         here.open = false;
         here.rx.discard();
-        if !peer.open { s.clear(); } else { s.line.discard(); }
+        let both_closed = !peer.open;
+        #[cfg(os_pty_events)]
+        s.publish_readiness();
+        if both_closed { s.clear(); } else { s.line.discard(); }
         Ok(())
     }).err().unwrap_or(OK)
 }
@@ -266,4 +348,26 @@ pub unsafe extern "C" fn os_pty_set_input_v1(owner: *const c_void, h: Handle, mo
         if s.mode != mode { s.line.discard(); s.mode = mode; }
         Ok(())
     }).err().unwrap_or(OK)
+}
+
+#[cfg(os_pty_events)]
+#[no_mangle]
+pub unsafe extern "C" fn os_pty_watch_readable_v1(owner: *const c_void, h: Handle,
+                                                   set: u64) -> WatchToken {
+    match guarded(|store| {
+        let s = store.view(owner, &h)?;
+        let (here, peer) = s.ends(owner, h.side)?;
+        let flags = here.readiness(peer.open);
+        // Forget a watch that was detached on the event side, even if no
+        // byte has moved since. A live watch cannot be replaced silently.
+        here.publish(flags);
+        if here.watch.source != 0 { return Err(BUSY); }
+        let result = os_event_pty_bind_v1(owner as usize as u64, set, flags);
+        if result.status != OK { return Err(event_status(result.status)); }
+        here.watch = Watch { set, source: result.source };
+        Ok(result)
+    }) {
+        Ok(result) => result,
+        Err(status) => WatchToken { source: 0, status, reserved: 0 },
+    }
 }

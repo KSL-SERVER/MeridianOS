@@ -8,6 +8,13 @@ const SOURCES: usize = 8;
 const COMPLETIONS: usize = 8;
 const READABLE: u32 = 1;
 const READY_MASK: u32 = 3;
+const SOURCE_TIMER: u32 = 1;
+#[cfg(os_pty_events)]
+const SOURCE_PTY: u32 = 2;
+#[cfg(os_pty_events)]
+const PTY_EOF: u32 = READABLE | 4;
+#[cfg(os_pty_events)]
+const PTY_CLOSED: u32 = 8;
 
 const OK: u32 = 0;
 const CONTEXT: u32 = 1;
@@ -80,8 +87,8 @@ impl Poll {
 }
 
 #[derive(Clone, Copy)]
-struct Source { producer: u64, timer: u64, ready: Ready }
-const NO_SOURCE: Source = Source { producer: 0, timer: 0, ready: NOT_READY };
+struct Source { producer: u64, timer: u64, ready: Ready, kind: u32 }
+const NO_SOURCE: Source = Source { producer: 0, timer: 0, ready: NOT_READY, kind: 0 };
 
 impl Source {
     fn release(&mut self) {
@@ -349,7 +356,7 @@ pub extern "C" fn os_event_timer_arm_v1(owner: u64, set: u64, deadline_ns: u64) 
         // The outer event guard publishes the binding before it can run.
         let timer = unsafe { os_timer_arm_v1(timer_owner(), deadline_ns, Some(timer_ready)) };
         if timer == 0 { return Err(LIMIT); }
-        *source = Source { timer, ready: Ready { source: token, ..NOT_READY }, ..NO_SOURCE };
+        *source = Source { timer, kind: SOURCE_TIMER, ready: Ready { source: token, ..NOT_READY }, ..NO_SOURCE };
         state.issued = token;
         Ok(token)
     }))
@@ -360,11 +367,50 @@ pub extern "C" fn os_event_timer_take_v1(owner: u64, set: u64, source: u64) -> u
     status(guarded(owner, |state| {
         let set = state.set(set)?.own(owner)?;
         let source = set.source(source)?;
-        if source.producer != 0 { return Err(INVALID); }
+        if source.kind != SOURCE_TIMER { return Err(INVALID); }
         if source.ready.flags == 0 { return Err(EMPTY); }
         // The timer has fired; taking consumes the level and releases this
         // one-shot source. It never had entries in the completion FIFO.
         *source = NO_SOURCE;
+        Ok(())
+    }))
+}
+
+// Private typed bridge for the built-in PTY provider only. The PTY verifies
+// its endpoint owner and handle before opening this source and holds its own
+// guard through publication. This side never calls back into that provider.
+#[cfg(os_pty_events)]
+fn pty_level(flags: u32) -> bool { matches!(flags, 0 | READABLE | PTY_EOF | PTY_CLOSED) }
+
+#[cfg(os_pty_events)]
+#[no_mangle]
+pub extern "C" fn os_event_pty_bind_v1(owner: u64, token: u64, flags: u32) -> Token {
+    Token::from(guarded(owner, |state| {
+        if !pty_level(flags) || flags == PTY_CLOSED { return Err(INVALID); }
+        let fresh = state.issued.checked_add(1).ok_or(LIMIT)?;
+        let set = state.set(token)?.own(owner)?;
+        let slot = set.sources.iter_mut().find(|s| s.ready.source == 0).ok_or(LIMIT)?;
+        *slot = Source {
+            kind: SOURCE_PTY, ready: Ready { source: fresh, flags, reserved: 0 }, ..NO_SOURCE
+        };
+        if flags != 0 { set.wake(false); }
+        state.issued = fresh;
+        Ok(fresh)
+    }))
+}
+
+#[cfg(os_pty_events)]
+#[no_mangle]
+pub extern "C" fn os_event_pty_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
+    status(guarded(owner, |state| {
+        if !pty_level(flags) { return Err(INVALID); }
+        let set = state.set(token)?.own(owner)?;
+        let watch = set.source(source)?;
+        if watch.kind != SOURCE_PTY || watch.ready.flags == PTY_CLOSED { return Err(STALE); }
+        if watch.ready.flags != flags {
+            watch.ready.flags = flags;
+            if flags != 0 { set.wake(false); }
+        }
         Ok(())
     }))
 }

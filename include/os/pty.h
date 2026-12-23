@@ -7,7 +7,7 @@ enum { OS_PTY_MASTER=1, OS_PTY_SLAVE=2 };
 enum { OS_PTY_RAW=0, OS_PTY_LINE=1, OS_PTY_LINE_ECHO=2, OS_PTY_LINE_MAX=127 };
 enum {
     OS_PTY_OK, OS_PTY_UNAVAILABLE, OS_PTY_INVALID, OS_PTY_STALE, OS_PTY_OWNER,
-    OS_PTY_LIMIT, OS_PTY_EMPTY, OS_PTY_FULL, OS_PTY_EOF, OS_PTY_CLOSED
+    OS_PTY_LIMIT, OS_PTY_EMPTY, OS_PTY_FULL, OS_PTY_EOF, OS_PTY_CLOSED, OS_PTY_BUSY
 };
 
 struct os_pty_handle_v1 { uint64_t generation; uint32_t side, reserved; };
@@ -17,6 +17,7 @@ struct os_pty_pair_v1 {
 };
 struct os_pty_data_v1 { uint8_t data[OS_PTY_TRANSFER_V1]; };
 struct os_pty_read_v1 { uint32_t status, bytes; struct os_pty_data_v1 payload; };
+struct os_pty_watch_v1 { uint64_t source; uint32_t status, reserved; };
 
 /* Acquire a live module reference before using the table, on a single-BSP
  * scheduler thread, not in IRQ/NMI. Owners are non-NULL, distinct kernel
@@ -56,6 +57,19 @@ struct os_pty_module_v1 {
      * without changing any of them. FULL can also mean the pending line
      * is full. Slave writes and both reads are unchanged byte streams. */
     uint32_t (*set_input)(const void *owner, struct os_pty_handle_v1 slave, uint32_t mode);
+    /* Optional tail, present only with PTY_PAIRS=EVENT_SETS=1. The caller
+     * must own this live side AND the event set opened with its own kernel
+     * identity cast to (uint64_t)(uintptr_t)owner. No pointer is dereferenced
+     * or returned in an event. One live watch per side; repeated bind gets
+     * BUSY. Drop the watch with os_event_remove_v1 or close the entire set.
+     * Hold the module reference only across this call, never for the watch
+     * or an event wait. Poll/wait (event_set.h) returns READABLE for buffered
+     * input, READABLE|EOF after peer close and drain, and SOURCE_CLOSED for
+     * local close/provider stop. A final terminal level belongs to the old
+     * source; the event owner must remove it when done. No writable signal.
+     * The existing read operation remains authoritative and unchanged. */
+    struct os_pty_watch_v1 (*watch_readable)(const void *owner, struct os_pty_handle_v1,
+                                            uint64_t set);
 };
 
 #endif
