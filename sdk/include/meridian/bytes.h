@@ -2,10 +2,7 @@
 #define MERIDIAN_SDK_BYTES_H
 
 #include <stddef.h>
-
-/* Experimental freestanding byte utilities; not the OS ABI version.
- * The suffix identifies this signature/contract within the preview. */
-#define MERIDIAN_SDK_BYTES_ABI_V1 1
+#include <meridian/abi.h>
 
 #ifdef __cplusplus
 extern "C" {

@@ -105,7 +105,9 @@ BIOS_LAYOUT := $(BUILD)/bios-kernel.inc
 VIRTIO_TEST := $(BUILD)/virtio-test.img
 # The separately requested SDK does not enter OBJECTS, early.img, or media.
 SDK := $(BUILD)/sdk
+SDK_DIST := $(BUILD)/sdk-dist
 SDK_TARGET := x86_64-unknown-none-elf
+SDK_ABI_HEADER := $(SDK)/include/meridian/abi.h
 SDK_BYTES_HEADER := $(SDK)/include/meridian/bytes.h
 SDK_BYTES_ARCHIVE := $(SDK)/lib/libmeridian_bytes_v1.a
 FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
@@ -348,16 +350,38 @@ HOST_TTY := $(BUILD)/host/tty_input.o
 HOST_PIXEL := $(BUILD)/host/pixel_codec.o
 DEPS := $(OBJECTS:.obj=.d)
 
-.PHONY: all sdk iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
+.PHONY: all sdk sdk-dist iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
 
-sdk: $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
+sdk: $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
 
-$(SDK_BYTES_HEADER): sdk/include/meridian/bytes.h
+# A relocatable handoff of headers, the same archive, and language/builder
+# documentation, not a toolchain or sysroot. Never copy object caches.
+sdk-dist: $(SDK_DIST)/include/meridian/abi.h $(SDK_DIST)/include/meridian/bytes.h \
+          $(SDK_DIST)/lib/libmeridian_bytes_v1.a $(SDK_DIST)/share/meridian/BUILDING.md \
+          $(SDK_DIST)/share/meridian/rust/bytes_v1.rs
+
+$(SDK_ABI_HEADER) $(SDK_BYTES_HEADER): $(SDK)/include/meridian/%.h: sdk/include/meridian/%.h
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(SDK)/obj/bytes.o: sdk/src/bytes.c $(SDK_BYTES_HEADER) Makefile
+$(SDK_DIST)/include/meridian/%.h: $(SDK)/include/meridian/%.h
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_DIST)/lib/libmeridian_bytes_v1.a: $(SDK_BYTES_ARCHIVE)
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_DIST)/share/meridian/BUILDING.md: sdk/BUILDING.md
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK_DIST)/share/meridian/rust/bytes_v1.rs: sdk/rust/bytes_v1.rs
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(SDK)/obj/bytes.o: sdk/src/bytes.c $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) --target=$(SDK_TARGET) -std=c17 -O2 -ffreestanding -fno-builtin \
 	    -fno-stack-protector -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
