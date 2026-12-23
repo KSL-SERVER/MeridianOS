@@ -163,9 +163,12 @@ static bool guard(uint32_t event) {
 bool os_preempt_disable_v1(void) { return guard(SLICE_HOLD); }
 bool os_preempt_enable_v1(void) { return guard(SLICE_RELEASE); }
 
+bool os_thread_can_park_v1(void) {
+    return os_thread_current_v1() && current->slice.depth == 1;
+}
+
 enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline) {
-    if (!queue || !os_thread_current_v1() || current->slice.depth != 1)
-        return OS_PARK_INVALID;
+    if (!queue || !os_thread_can_park_v1()) return OS_PARK_INVALID;
     os_interrupts_disable();
     current->deadline = deadline;
     if (deadline != UINT64_MAX && os_ticks() >= deadline) {

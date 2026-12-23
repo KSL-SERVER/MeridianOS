@@ -71,6 +71,9 @@ bool os_preempt_enable_v1(void);
  * Wake requires a guard, fails on a stale/mismatched/timed-out waiter and
  * never dispatches inside the caller's queue mutation. */
 enum os_park_result_v1 { OS_PARK_INVALID, OS_PARK_WAKE, OS_PARK_TIMEOUT, OS_PARK_CANCEL };
+/* Preflight with exactly one guard held, before releasing any resources.
+ * Remains true while the same thread retains that single guard. */
+bool os_thread_can_park_v1(void);
 enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline);
 bool os_thread_wake_v1(os_thread_id id, const void *queue, bool cancel);
 
