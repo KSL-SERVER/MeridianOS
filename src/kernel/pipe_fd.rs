@@ -24,8 +24,9 @@ struct State { issued: u64, slots: [Entry; SLOTS] }
 
 struct Bsp(UnsafeCell<State>);
 // SAFETY: the BSP guard covers both lookups and backing operations. A
-// nested raw pipe call cannot block, call back, or dispatch while the
-// outer guard holds the descriptor state. The two stores never alias.
+// nested backing pipe call cannot block or dispatch while the outer guard
+// holds the descriptor state. A typed event publication never calls back
+// into either pipe store. The guarded stores never alias.
 unsafe impl Sync for Bsp {}
 static FD: Bsp = Bsp(UnsafeCell::new(State { issued: 0, slots: [VACANT; SLOTS] }));
 
@@ -95,4 +96,76 @@ pub extern "C" fn os_pipe_fd_close_v1(owner: u64, fd: Fd) -> u32 {
         if answer == OK { *e = VACANT; }
         Ok(answer)
     }).unwrap_or_else(|status| status)
+}
+
+#[cfg(os_pipe_fd_events)]
+pub use watch::Watch;
+#[cfg(os_pipe_fd_events)]
+mod watch {
+    use super::{guarded, Fd, CONTEXT, DENIED, INVALID, LIMIT, OK, READER, STALE};
+    use crate::{guarded as pipe_guarded, Pipe};
+
+    const BUSY: u32 = 12;
+    const READABLE: u32 = 1;
+    const EOF: u32 = READABLE | 4;
+    const CLOSED: u32 = 8;
+
+    #[repr(C)]
+    pub struct Token { source: u64, status: u32, reserved: u32 }
+    const _: () = assert!(core::mem::size_of::<Token>() == 16);
+
+    extern "C" {
+        fn os_event_pipe_fd_bind_v1(owner: u64, set: u64, flags: u32) -> Token;
+        fn os_event_pipe_fd_level_v1(owner: u64, set: u64, source: u64, flags: u32) -> u32;
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Watch { set: u64, source: u64 }
+    impl Watch {
+        pub const NONE: Self = Self { set: 0, source: 0 };
+    }
+
+    impl Pipe {
+        fn readiness(&self) -> u32 {
+            if !self.reader.live { CLOSED }
+            else if self.bytes.len() != 0 { READABLE }
+            else if !self.writer.live { EOF }
+            else { 0 }
+        }
+
+        pub(crate) fn publish_readiness(&mut self) {
+            let Watch { set, source } = self.watch;
+            if source == 0 { return; }
+            let flags = self.readiness();
+            let r = unsafe { os_event_pipe_fd_level_v1(self.reader.owner, set, source, flags) };
+            // Event-side detach is independent. No reference pins a set;
+            // its stale token is forgotten before reuse or rebinding.
+            if r != OK || flags == CLOSED { self.watch = Watch::NONE; }
+        }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn os_pipe_fd_watch_readable_v1(owner: u64, fd: Fd, set: u64) -> Token {
+        let result = guarded(owner, |fds| {
+            let e = fds.get(owner, fd, Some(READER))?;
+            pipe_guarded(owner, |pipes| {
+                let pipe = pipes.access(owner, e.raw, Some(READER), true)?;
+                // The same thread holds both provider guards. Neither a
+                // byte-state change nor dispatch can split check and bind.
+                pipe.publish_readiness();
+                if pipe.watch.source != 0 { return Err(BUSY); }
+                let bound = unsafe { os_event_pipe_fd_bind_v1(owner, set, pipe.readiness()) };
+                match bound.status {
+                    OK => {
+                        pipe.watch = Watch { set, source: bound.source };
+                        Ok(bound)
+                    }
+                    // Statuses 1..5 agree across these two private v1 ABIs.
+                    INVALID | STALE | DENIED | LIMIT => Err(bound.status),
+                    _ => Err(CONTEXT),
+                }
+            })
+        });
+        result.unwrap_or_else(|status| Token { source: 0, status, reserved: 0 })
+    }
 }

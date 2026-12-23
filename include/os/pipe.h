@@ -24,7 +24,8 @@ struct os_pipe_read_v1 { uint32_t status, bytes; struct os_pipe_data_v1 payload;
  * nonzero kernel-assigned identity (not a credential). Reader and writer
  * must be distinct owners. Each end has a separately issued, never reused
  * generation and tagged direction. There is no implicit ownership or
- * transfer, and no scheduling, I/O callback, allocation or blocking.
+ * transfer. Raw operations neither publish events nor dispatch, allocate,
+ * call I/O callbacks or block.
  *
  * Write 1..64 bytes all-or-nothing: FULL preserves old data, BROKEN means
  * the reader has closed. Read up to 1..64 requested bytes, returning EMPTY

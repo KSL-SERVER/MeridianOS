@@ -14,7 +14,7 @@ enum {
 };
 enum {
     OS_EVENT_READABLE_V1 = 1, OS_EVENT_WRITABLE_V1 = 2,
-    /* Provider-only PTY states. EOF is combined with READABLE after drain.
+    /* Provider-only PTY and pipe-FD states. EOF is combined with READABLE after drain.
      * SOURCE_CLOSED means the watched side itself retired or provider stopped. */
     OS_EVENT_EOF_V1 = 4, OS_EVENT_SOURCE_CLOSED_V1 = 8
 };

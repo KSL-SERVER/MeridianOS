@@ -252,6 +252,16 @@ else ifneq ($(EVENT_SETS),0)
 $(error EVENT_SETS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_EVENT_SETS=$(EVENT_SETS)
+# The bridge can be cut without removing either provider.
+PIPE_FD_EVENTS ?= $(if $(filter 11,$(PIPE_FDS)$(EVENT_SETS)),1,0)
+ifeq ($(PIPE_FD_EVENTS),1)
+ifneq ($(PIPE_FDS)$(EVENT_SETS),11)
+$(error PIPE_FD_EVENTS=1 requires PIPE_FDS=1 and EVENT_SETS=1)
+endif
+else ifneq ($(PIPE_FD_EVENTS),0)
+$(error PIPE_FD_EVENTS must be 0 or 1)
+endif
+SHELL_FLAGS += -DOS_PIPE_FD_EVENTS=$(PIPE_FD_EVENTS)
 ifeq ($(PTY_PAIRS)$(EVENT_SETS),11)
 SHELL_FLAGS += -DOS_PTY_EVENTS=1
 else
@@ -296,6 +306,9 @@ endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: $(SHELL_CONFIG)
 ifeq ($(PIPE_FDS),1)
 $(BUILD)/obj/src/kernel/pipe.rs.obj: RUST_MODULE_FLAGS := --cfg os_pipe_fds
+endif
+ifeq ($(PIPE_FD_EVENTS),1)
+$(BUILD)/obj/src/kernel/pipe.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pipe_fd_events
 endif
 $(BUILD)/obj/src/kernel/pipe.rs.obj: $(SHELL_CONFIG) src/kernel/pipe_fd.rs
 

@@ -46,8 +46,16 @@ struct End { generation: u64, owner: u64, live: bool }
 const NO_END: End = End { generation: 0, owner: 0, live: false };
 
 #[derive(Clone, Copy)]
-struct Pipe { reader: End, writer: End, bytes: ByteRing, private: bool }
-const NO_PIPE: Pipe = Pipe { reader: NO_END, writer: NO_END, bytes: ByteRing::new(), private: false };
+struct Pipe {
+    reader: End, writer: End, bytes: ByteRing, private: bool,
+    #[cfg(os_pipe_fd_events)]
+    watch: pipe_fd::Watch,
+}
+const NO_PIPE: Pipe = Pipe {
+    reader: NO_END, writer: NO_END, bytes: ByteRing::new(), private: false,
+    #[cfg(os_pipe_fd_events)]
+    watch: pipe_fd::Watch::NONE,
+};
 
 impl Pipe {
     fn end(&self, side: u32) -> &End { if side == READER { &self.reader } else { &self.writer } }
@@ -59,6 +67,8 @@ impl Pipe {
         } else {
             self.writer.live = false;
         }
+        #[cfg(os_pipe_fd_events)]
+        self.publish_readiness();
         if !self.reader.live && !self.writer.live {
             // The reader always discards or has already discarded the
             // ring by this point; both generations now become stale.
@@ -131,7 +141,10 @@ fn write_in(owner: u64, end: Handle, bytes: u32, data: Data, private: bool) -> u
         let src = data.data.get(..bytes as usize).filter(|s| !s.is_empty()).ok_or(INVALID)?;
         let p = state.access(owner, end, Some(WRITER), private)?;
         if !p.reader.live { return Err(BROKEN); }
-        p.bytes.push(src).then_some(()).ok_or(FULL)
+        if !p.bytes.push(src) { return Err(FULL); }
+        #[cfg(os_pipe_fd_events)]
+        p.publish_readiness();
+        Ok(())
     }).err().unwrap_or(OK)
 }
 
@@ -146,7 +159,10 @@ fn read_in(owner: u64, end: Handle, limit: u32, private: bool) -> Read {
         let dst = payload.data.get_mut(..limit as usize).filter(|d| !d.is_empty()).ok_or(INVALID)?;
         let p = state.access(owner, end, Some(READER), private)?;
         if p.bytes.len() == 0 { return Err(if p.writer.live { EMPTY } else { EOF }); }
-        Ok(p.bytes.pop(dst) as u32)
+        let bytes = p.bytes.pop(dst) as u32;
+        #[cfg(os_pipe_fd_events)]
+        p.publish_readiness();
+        Ok(bytes)
     });
     match result {
         Ok(bytes) => Read { status: OK, bytes, payload },

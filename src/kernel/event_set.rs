@@ -11,10 +11,12 @@ const READY_MASK: u32 = 3;
 const SOURCE_TIMER: u32 = 1;
 #[cfg(os_pty_events)]
 const SOURCE_PTY: u32 = 2;
-#[cfg(os_pty_events)]
-const PTY_EOF: u32 = READABLE | 4;
-#[cfg(os_pty_events)]
-const PTY_CLOSED: u32 = 8;
+#[cfg(os_pipe_fd_events)]
+const SOURCE_PIPE_FD: u32 = 3;
+#[cfg(any(os_pty_events, os_pipe_fd_events))]
+const PROVIDER_EOF: u32 = READABLE | 4;
+#[cfg(any(os_pty_events, os_pipe_fd_events))]
+const PROVIDER_CLOSED: u32 = 8;
 
 const OK: u32 = 0;
 const CONTEXT: u32 = 1;
@@ -376,22 +378,23 @@ pub extern "C" fn os_event_timer_take_v1(owner: u64, set: u64, source: u64) -> u
     }))
 }
 
-// Private typed bridge for the built-in PTY provider only. The PTY verifies
-// its endpoint owner and handle before opening this source and holds its own
-// guard through publication. This side never calls back into that provider.
-#[cfg(os_pty_events)]
-fn pty_level(flags: u32) -> bool { matches!(flags, 0 | READABLE | PTY_EOF | PTY_CLOSED) }
+// A typed provider checks its live handle and holds its own guard through
+// publication. This side independently checks set ownership and source kind,
+// never calls back into a provider, and never exposes generic producer rights.
+#[cfg(any(os_pty_events, os_pipe_fd_events))]
+fn provider_level(flags: u32) -> bool {
+    matches!(flags, 0 | READABLE | PROVIDER_EOF | PROVIDER_CLOSED)
+}
 
-#[cfg(os_pty_events)]
-#[no_mangle]
-pub extern "C" fn os_event_pty_bind_v1(owner: u64, token: u64, flags: u32) -> Token {
+#[cfg(any(os_pty_events, os_pipe_fd_events))]
+fn provider_bind(owner: u64, token: u64, flags: u32, kind: u32) -> Token {
     Token::from(guarded(owner, |state| {
-        if !pty_level(flags) || flags == PTY_CLOSED { return Err(INVALID); }
+        if !provider_level(flags) || flags == PROVIDER_CLOSED { return Err(INVALID); }
         let fresh = state.issued.checked_add(1).ok_or(LIMIT)?;
         let set = state.set(token)?.own(owner)?;
         let slot = set.sources.iter_mut().find(|s| s.ready.source == 0).ok_or(LIMIT)?;
         *slot = Source {
-            kind: SOURCE_PTY, ready: Ready { source: fresh, flags, reserved: 0 }, ..NO_SOURCE
+            kind, ready: Ready { source: fresh, flags, reserved: 0 }, ..NO_SOURCE
         };
         if flags != 0 { set.wake(false); }
         state.issued = fresh;
@@ -399,18 +402,41 @@ pub extern "C" fn os_event_pty_bind_v1(owner: u64, token: u64, flags: u32) -> To
     }))
 }
 
-#[cfg(os_pty_events)]
-#[no_mangle]
-pub extern "C" fn os_event_pty_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
+#[cfg(any(os_pty_events, os_pipe_fd_events))]
+fn provider_update(owner: u64, token: u64, source: u64, flags: u32, kind: u32) -> u32 {
     status(guarded(owner, |state| {
-        if !pty_level(flags) { return Err(INVALID); }
+        if !provider_level(flags) { return Err(INVALID); }
         let set = state.set(token)?.own(owner)?;
         let watch = set.source(source)?;
-        if watch.kind != SOURCE_PTY || watch.ready.flags == PTY_CLOSED { return Err(STALE); }
+        if watch.kind != kind || watch.ready.flags == PROVIDER_CLOSED { return Err(STALE); }
         if watch.ready.flags != flags {
             watch.ready.flags = flags;
             if flags != 0 { set.wake(false); }
         }
         Ok(())
     }))
+}
+
+#[cfg(os_pty_events)]
+#[no_mangle]
+pub extern "C" fn os_event_pty_bind_v1(owner: u64, token: u64, flags: u32) -> Token {
+    provider_bind(owner, token, flags, SOURCE_PTY)
+}
+
+#[cfg(os_pty_events)]
+#[no_mangle]
+pub extern "C" fn os_event_pty_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
+    provider_update(owner, token, source, flags, SOURCE_PTY)
+}
+
+#[cfg(os_pipe_fd_events)]
+#[no_mangle]
+pub extern "C" fn os_event_pipe_fd_bind_v1(owner: u64, token: u64, flags: u32) -> Token {
+    provider_bind(owner, token, flags, SOURCE_PIPE_FD)
+}
+
+#[cfg(os_pipe_fd_events)]
+#[no_mangle]
+pub extern "C" fn os_event_pipe_fd_level_v1(owner: u64, token: u64, source: u64, flags: u32) -> u32 {
+    provider_update(owner, token, source, flags, SOURCE_PIPE_FD)
 }

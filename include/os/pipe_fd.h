@@ -24,11 +24,27 @@ struct os_pipe_fd_pair_v1 {
  * Close each descriptor before retiring its owner; a successful close
  * consumes the descriptor and closes its underlying end once. Later use
  * of the same descriptor is STALE even before the opposite end closes.
- * No runtime unload, event registration or blocking. */
+ * No runtime unload or blocking I/O. */
 struct os_pipe_fd_pair_v1 os_pipe_fd_create_v1(uint64_t reader_owner, uint64_t writer_owner);
 uint32_t os_pipe_fd_write_v1(uint64_t owner, struct os_pipe_fd_v1 fd,
                               uint32_t bytes, struct os_pipe_data_v1 data);
 struct os_pipe_read_v1 os_pipe_fd_read_v1(uint64_t owner, struct os_pipe_fd_v1 fd, uint32_t limit);
 uint32_t os_pipe_fd_close_v1(uint64_t owner, struct os_pipe_fd_v1 fd);
+
+/* Optional bridge, linked only with PIPE_FD_EVENTS=1 (requires both
+ * PIPE_FDS=1 and EVENT_SETS=1). The same trusted owner must own the live
+ * read descriptor and event set. One live watch per reader; BUSY never
+ * replaces it. Result has zero source/reserved on error; status is pipe.
+ *
+ * READABLE means data; consuming the last byte clears it while the writer
+ * is live, or changes it to READABLE|EOF once the writer has closed. Own
+ * close publishes SOURCE_CLOSED, distinct from EOF. It remains until the
+ * set owner removes it; it never follows the recycled descriptor. Remove
+ * via os_event_remove_v1 or close the set to detach; no provider or set
+ * is pinned. Snapshots reserve no bytes. No raw-pipe or write-side watch. */
+enum { OS_PIPE_FD_WATCH_BUSY = 12 };
+struct os_pipe_fd_watch_v1 { uint64_t source; uint32_t status, reserved; };
+struct os_pipe_fd_watch_v1 os_pipe_fd_watch_readable_v1(
+    uint64_t owner, struct os_pipe_fd_v1 reader, uint64_t set);
 
 #endif
