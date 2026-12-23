@@ -525,6 +525,12 @@ tools:
 $(TOOLS)/%: | tools
 	@test -f "$@"
 
+# The Live PE includes the installed PE verbatim. Prefer compact code in
+# the interactive Shell front end, which is present in both copies; keep
+# boot, scheduler, storage, driver and Rust optimization unchanged.
+SHELL_SIZE_SOURCES := shell.c shell_disk.c shell_file_commands.c shell_files.c shell_glob.c shell_tools.c
+$(addprefix $(BUILD)/obj/src/kernel/,$(addsuffix .obj,$(SHELL_SIZE_SOURCES))): private CFLAGS += -Os
+
 $(BUILD)/obj/%.c.obj: %.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
