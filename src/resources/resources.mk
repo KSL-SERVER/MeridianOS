@@ -76,6 +76,11 @@ $(LIVE)/resource-data.obj: src/resources/live.c $(RES)/mrd_header_v1.inc \
 	@mkdir -p '$(@D)'
 	$(CLANG) -I$(RES) $(ARCH_FLAGS) $(CFLAGS) -Oz -DOS_LIVE_RESOURCE_TABLES_V1=1 \
 	  -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+# Fit page-backed RAMFS plus system language in the fixed BIOS Live budget.
+# Only the Live locale front end changes; the embedded ordinary PE does not.
+ifeq ($(RAMFS_PAGES)$(CONFIG_LANGUAGE),11)
+$(LIVE)/resource-kernel-locale.obj: private CFLAGS += -Oz
+endif
 $(LIVE)/resource-kernel-%.obj: src/kernel/%.c $(RES_RULES) $(SHELL_CONFIG)
 	@mkdir -p '$(@D)'
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(MRD_CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
