@@ -154,7 +154,7 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 ## 可复制的三语言 SDK 工程模板
 
-`make sdk-lines` 将字节、arena、scope 三个静态库和[行尾转换工程](sdk/examples/lines/README.md)放到 `build/sdk-lines/`。复制整个目录后在副本中运行 `make`，用 C17 调用、C++17 管理初始化与逆序清理、Rust `no_std` 转换文本。第二步另需 ld.lld 及 Rust 的 `x86_64-unknown-none` 目标。结果 `out/normalize.o` 是单个 ELF 可重定位对象，不是可执行程序；与 `sdk-dist` 复用同一套组件配置，不改变系统构建。
+`make sdk-lines` 将字节、arena、scope 三个静态库和[行尾转换工程](sdk/examples/lines/README.md)放到 `build/sdk-lines/`。复制整个目录后在副本中运行 `make`，用 C17 调用、C++17 管理初始化与逆序清理、Rust `no_std` 转换文本。第二步另需 ld.lld 及 Rust 的 `x86_64-unknown-none` 目标。结果 `out/normalize.o` 是单个 ELF 可重定位对象，不是可执行程序；与 `sdk-dist` 复用同一套组件配置，不改变系统构建。若要与其他组件共用同一份 SDK，在副本中运行 [`make library`](sdk/examples/lines/README.md#与其他静态组件共用-sdk)，得到不内嵌 SDK 实现的 `out/libexample_lines_v1.a`，由最终工程按需链接。
 
 ## 相关文档
 

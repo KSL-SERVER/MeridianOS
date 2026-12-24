@@ -4,6 +4,7 @@ CLANGXX ?= clang++
 RUSTC ?= rustc
 LD_LLD ?= ld.lld
 NM ?= nm
+SDK_AR ?= ar
 TARGET := share/meridian/targets/x86_64
 HEADERS := lines.h include/meridian/scope.h include/meridian/arena.h \
            include/meridian/bytes.h include/meridian/abi.h include/meridian/start_data.h
@@ -11,8 +12,9 @@ LIBS := lib/libmeridian_scope_v1.a lib/libmeridian_arena_v1.a lib/libmeridian_by
 OBJECTS := out/lines.o out/input.o out/lifetime.o out/fold.o
 
 .DELETE_ON_ERROR:
-.PHONY: all
+.PHONY: all library
 all: out/normalize.o
+library: out/libexample_lines_v1.a
 
 out:
 	mkdir -p out
@@ -30,3 +32,12 @@ out/normalize.o: $(OBJECTS) $(LIBS) $(TARGET)/component.ld Makefile
 	$(LD_LLD) -m elf_x86_64 -r -static -T "$(TARGET)/component.ld" $(OBJECTS) $(LIBS) -o $@
 	@missing=$$($(NM) -u "$@") || exit 1; \
 	    if test -n "$$missing"; then printf '%s\n' "$$missing" >&2; exit 1; fi
+
+# Require the closed link above, but leave the SDK libraries to the consumer.
+# Start afresh so a previous build cannot leave extra members in the archive.
+out/libexample_lines_v1.a: out/normalize.o $(OBJECTS)
+	@set -eu; rm -f "$@.tmp"; trap 'rm -f "$@.tmp"' EXIT; \
+	    $(SDK_AR) rcsD "$@.tmp" $(OBJECTS); \
+	    members=$$($(SDK_AR) t "$@.tmp"); \
+	    test "$$members" = "$$(printf '%s\n' $(notdir $(OBJECTS)))"; \
+	    mv -f "$@.tmp" "$@"

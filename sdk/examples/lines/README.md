@@ -35,6 +35,30 @@ struct example_lines_result_v1 convert(unsigned char out[4])
 - 本例只用显式调用、普通栈对象、core、原始指针和版本化 C ABI。C++ 不用标准库、异常、RTTI、静态构造或退出钩子。Rust 不使用 std、分配器、展开或跨语言 panic。所有回调必须正常返回。
 - 本模板对外提供 `example_lines_v1` 和下述 `example_lines_input_v1`。其他 `example_lines_*_v1` 符号和内部结构只在模板内使用，不是 Meridian OS 的系统 ABI。字节、arena 和 scope 各自保持现有 v1 约定；`abi.h` 仍只登记原字节库的能力。
 
+## 与其他静态组件共用 SDK
+
+只用本例时，默认的 `out/normalize.o` 已带上所需的 SDK 实现。若另一个已合并的组件也包含同名实现，直接合并两者可能出现重复定义。此时在 **`make sdk-lines` 生成的完整副本**中改用 `make library`（`sdk-sysroot` 只附示例源码，没有本工程的 Makefile）。需要支持确定性归档的 GNU ar 或 `SDK_AR=llvm-ar`。可用一次 `make -j2 all library` 构建两个目标，不要在同一目录并发启动多个 make。
+
+把上面的 `convert` 示例保存为 `caller.c`，在同一目录执行：
+
+```sh
+set -e
+make library
+TARGET=share/meridian/targets/x86_64
+clang @"$TARGET/clang.rsp" -std=c17 -Iinclude -c caller.c -o out/caller.o
+ld.lld -m elf_x86_64 -r -static -T "$TARGET/component.ld" \
+    out/caller.o out/libexample_lines_v1.a \
+    lib/libmeridian_scope_v1.a lib/libmeridian_arena_v1.a lib/libmeridian_bytes_v1.a \
+    -o out/combined.o
+readelf -h out/combined.o
+missing=$(nm -u out/combined.o)
+test -z "$missing"
+```
+
+`make library` 先通过原有的闭合链接检查，再把 `lines.o`、`input.o`、`lifetime.o` 和 `fold.o` 单独收进 `out/libexample_lines_v1.a`。归档不含 SDK 实现，成员间及对 SDK 的引用留给最终链接解析。只用 `example_lines_v1` 时不会因此带入 `input.o` 和只读参数查询；调用 `example_lines_input_v1` 时才需要它们。
+
+把其他同 ABI 的调用对象放在 `out/caller.o` 之后、所有归档之前。各组件须共用同一版 SDK，最后只列一组 SDK 归档，不再加 `out/normalize.o` 或强制装入全部成员。只在构建成功后取用产物；交付给 C/C++ 工程时带上 `lines.h`、模板归档和匹配的 SDK 头、库与链接配置，接收方无需重编 Rust。上例产物仍是无未解析符号的 ELF64 `REL`，不是用户程序。
+
 ## 用一个参数或具名默认值作为正文
 
 `example_lines_input_v1` 把前两个参数换成 `meridian/start_data.h` 的只读数据块和总字节数。目标和临时区仍须与整块互不重叠。给一个参数就转换该参数（包括空参数）；不给参数时只取同一块中的 `LINES_TEXT`，绝不查宿主环境。以下两块分别提供相同的 `a\r\nb`，二者均输出三个字节 `a\nb`。
