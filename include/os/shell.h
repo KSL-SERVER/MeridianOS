@@ -30,6 +30,9 @@ struct os_shell {
     struct os_chardev device;
     unsigned index;
     bool raw;
+#if OS_SHELL_FAT32
+    bool fat_edit_prompt; /* Last prompt shown here, not current volume state. */
+#endif
     struct os_termios saved;
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     struct os_shell_remove_v1 remove;

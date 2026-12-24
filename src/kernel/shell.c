@@ -76,7 +76,11 @@ static void write_span(void *context, const char *bytes, size_t len) {
 
 static void prompt(struct os_shell *s) {
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
-    if (os_shell_files_editing_v1(s->index)) { put(s, "edit> "); return; }
+    const bool editing = os_shell_files_editing_v1(s->index);
+#if OS_SHELL_FAT32
+    s->fat_edit_prompt = editing && os_shell_files_persistent_v1();
+#endif
+    if (editing) { put(s, "edit> "); return; }
 #endif
     tty_name(s); put(s, " OS:");
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
@@ -1120,6 +1124,10 @@ static enum os_tty_reply_v1 edit_line(void *client, enum os_tty_request_v1 reque
         return OS_TTY_EDIT;
     }
     if (s->install_mode) return OS_TTY_LITERAL;
+#if OS_SHELL_FAT32
+    /* Keep history and completion out of a still-visible edit prompt. */
+    if (s->fat_edit_prompt) return OS_TTY_LITERAL;
+#endif
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     if (os_shell_files_editing_v1(s->index)) return OS_TTY_LITERAL;
 #endif
@@ -1245,6 +1253,15 @@ static bool consume_event(struct os_shell *s) {
         s->raw = false;
     } else {
         if (!(attrs.flags & OS_TTY_ECHO)) put(s, "\n");
+#if OS_SHELL_FAT32
+        /* A local save or cancel redraws the prompt before the next read;
+         * an active edit blocks unmount. DATA going offline on another
+         * request can drop this draft without updating this terminal.
+         * Consume the stale edit record before history or command dispatch. */
+        if (s->fat_edit_prompt && !os_shell_files_editing_v1(s->index)) {
+            msg(s, "FAT32 DATA went offline. Edit cancelled without saving.\n");
+        } else
+#endif
         if (n == OS_TTY_INTR) {
 #if OS_SHELL_INSTALLER
             if (s->install_mode) {

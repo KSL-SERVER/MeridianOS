@@ -17,6 +17,10 @@ static const struct message messages[] = {
     {"Files: unavailable.\n", "文件功能不可用。\n", "檔案功能無法使用。\n"},
     {"Files: FAT32 DATA (persistent).\n",
      "文件: FAT32 DATA（重启保留）。\n", "檔案: FAT32 DATA（重啟保留）。\n"},
+#if OS_SHELL_FAT32
+    {"FAT32 DATA went offline. Edit cancelled without saving.\n",
+     "FAT32 DATA 停用时，编辑已取消，未保存。\n", "FAT32 DATA 停用時，編輯已取消，未儲存。\n"},
+#endif
     {"Files: RAMFS (lost on reboot).\n",
      "文件: RAMFS（重启丢失）。\n", "檔案: RAMFS（重啟遺失）。\n"},
     {"GPT: invalid PARTUUID.\n", "GPT: 分区 ID 格式无效。\n", "GPT: 分割區 ID 格式無效。\n"},
