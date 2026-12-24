@@ -127,3 +127,32 @@ mrd_copy_fat = mmd -i "$(1)" ::/MERIDIAN; \
 else ifneq ($(LIVE_RESOURCES),0)
 $(error LIVE_RESOURCES must be 0 or 1)
 endif
+
+# Offline review only. Target paths are text, never host filesystem operands.
+# Keep the evidence independent of the checkout name and BUILD directory.
+mrd_layout_file = test -f '$(1)' && test ! -L '$(1)' && test -s '$(1)' || \
+    { echo 'root-layout: expected a regular, nonempty $(1)' >&2; exit 1; }; \
+  bytes=$$(wc -c < '$(1)'); digest=$$(sha256sum < '$(1)'); \
+  printf 'file\t%s\t%s\t0\t0\t%s\t%s\t%s\n' '$(2)' '$(3)' '$(4)' "$$bytes" "$${digest%% *}"
+
+.PHONY: root-layout
+root-layout: live-resources $(VERSION_HEADER) LICENSE src/resources/defaults.conf
+	@set -eu; export LC_ALL=C; \
+	  version=$$(cut -d '"' -f2 < '$(VERSION_HEADER)'); \
+	  report='$(BUILD)/root-layout.tsv'; tmp=$$(mktemp "$$report.XXXXXXXX"); \
+	  trap 'rm -f "$$tmp"' EXIT; \
+	  { printf '# Meridian OS\troot-layout-preview\t%s\n' "$$version"; \
+	    printf 'kind\tpath\tmode\tuid\tgid\trole\tbytes\tsha256\n'; \
+	    printf 'dir\t%s\t0755\t0\t0\tsystem\t-\t-\n' / /bin /sbin /lib /boot /etc /etc/meridian \
+	      /usr /usr/bin /usr/sbin /usr/lib /usr/share /usr/share/meridian /var /mnt /media /opt; \
+	    printf 'dir\t/root\t0700\t0\t0\tprivate\t-\t-\n'; \
+	    printf 'dir\t/home\t0755\t0\t0\thome-choice\t-\t-\n'; \
+	    printf 'dir\t/boot/efi\t0700\t0\t0\tesp\t-\t-\n'; \
+	    printf 'dir\t%s\t0755\t0\t0\tvirtual\t-\t-\n' /dev /proc /sys; \
+	    printf 'dir\t/run\t0755\t0\t0\tvolatile\t-\t-\n'; \
+	    printf 'dir\t/tmp\t1777\t0\t0\ttemporary\t-\t-\n'; \
+	    $(call mrd_layout_file,src/resources/defaults.conf,/etc/meridian/defaults.conf,0644,defaults); \
+	    $(call mrd_layout_file,$(RES_FILE),/usr/share/meridian/MERIDIAN.RSC,0444,tty); \
+	    $(call mrd_layout_file,LICENSE,/usr/share/meridian/LICENSE,0444,license); \
+	  } > "$$tmp"; \
+	  chmod 0444 "$$tmp"; mv -fT "$$tmp" "$$report"

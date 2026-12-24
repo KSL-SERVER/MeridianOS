@@ -76,6 +76,18 @@ cat --resource LANG 0 32
 
 每行最多 32 字节，每字节两位小写十六进制；剔除换行即可还原原始字节。请求超过剩余长度时只输出剩余内容，再单独输出 `EOF`。位置等于条目长度时只输出 `EOF`，位置更大则报错。`FONT` 含原始来源和 OFL 许可；`LANG` 含字符串间的零字节。若介质副本不可用，命令会明确报错，不读取磁盘或代用内嵌数据。单参数 `cat --resource` 仍按文件名处理。
 
+## 根文件树预览
+
+`make VERSION=dev root-layout` 只在宿主生成 `build/root-layout.tsv`，用于比较不同构建的目录规划和资源内容。依赖上面的 `live-resources`（要求 `SHELL_LOCALE=1`），无需生成启动介质。首行是预览标识和本次构建版本，随后列出类型、目标路径、建议的八进制权限、UID、GID、用途、字节数和 SHA-256。三项普通文件可直接对照：
+
+| 用途 | 构建输入 | 预览中的目标路径 |
+| --- | --- | --- |
+| defaults | [非敏感示例](src/resources/defaults.conf) | `/etc/meridian/defaults.conf` |
+| tty | `build/live-resources/MERIDIAN.RSC`（含字体的 OFL） | `/usr/share/meridian/MERIDIAN.RSC` |
+| license | [项目许可](LICENSE) | `/usr/share/meridian/LICENSE` |
+
+若改变 `BUILD`，上表和输出路径中的 `build/` 随之改变，不写入报告。重新生成失败时不发布新报告，已有报告仍代表上一次成功生成的内容。摘要只供比较，不认证来源。预览不是安装清单，不创建目标目录、不应用权限、不加载配置，也不改变 Live 介质上的实际路径。目录用途与限制见[目标根卷布局](docs/design.md#目标根卷布局)。
+
 ## 独立 SDK 字节库
 
 当前 `make sdk` 和 `make sdk-dist` 只提供字节库及其配套文件。阶段 3 规划的 [C++ 与 Rust 图形 SDK](docs/design.md#显示与应用) 尚未发布，以下命令不会生成窗口客户端、控件库或用户态运行时。
