@@ -128,7 +128,7 @@ struct Entry { name: Name, is_dir: bool, size: usize, cluster: u32 }
 impl Entry {
     fn matches(self, other: Entry) -> bool {
         self.cluster == other.cluster && self.size == other.size
-            && self.is_dir == other.is_dir && same(&self.name, &other.name)
+            && self.is_dir == other.is_dir && self.name == other.name
     }
     fn decode(e: &[u8]) -> Result<Self> {
         let mut name = [0;11];
@@ -162,6 +162,7 @@ impl Entry {
 #[derive(Clone, Copy)]
 struct Slot { parent: u32, index: usize, entry: Entry }
 struct Scan { found: Option<Slot>, vacant: Option<usize> }
+enum SlotCheck<'a> { None, Entry(&'a Entry), Directory(&'a Block) }
 fn slots_in(dir: u32, b: &Block) -> impl Iterator<Item=Result<Slot>> + '_ {
     b.chunks_exact(32).take_while(|e| get(e, 0) != 0).enumerate()
         .filter(|(_,e)| get(e,0) != 0xe5 && get(e,11) != 0x08)
@@ -272,15 +273,31 @@ impl State {
             Ok([e.cluster, next])
         }
     }
+    #[inline(never)]
     fn scan(&self, dir: u32, name: &Name) -> Result<Scan> {
-        let mut b = [0;SECTOR];
-        self.contents(dir,&mut b)?;
+        self.scan_into(dir, name, &mut [0; SECTOR], false)
+    }
+    // Track the first free slot while scanning names. A file save also
+    // needs this exact sector for the final check and a unique match.
+    #[inline(never)]
+    fn scan_into(&self, dir: u32, name: &Name, b: &mut Block, saving: bool) -> Result<Scan> {
+        self.contents(dir, b)?;
         let mut found = None;
-        for entry in slots_in(dir, &b) {
-            let slot = entry?;
-            if same(&slot.entry.name, name) { found = Some(slot); }
+        let mut vacant = None;
+        for (index, raw) in b.chunks_exact(32).enumerate() {
+            let first = get(raw, 0);
+            if matches!(first, 0 | 0xe5) {
+                if vacant.is_none() { vacant = Some(index); }
+                if first == 0 { break; }
+                continue;
+            }
+            if get(raw, 11) == 0x08 { continue; }
+            let entry = Entry::decode(raw).map_err(|e| if saving { Invalid } else { e })?;
+            if entry.name == *name {
+                if saving && found.is_some() { return Err(Invalid); }
+                found = Some(Slot { parent: dir, index, entry });
+            }
         }
-        let vacant = b.chunks_exact(32).position(|e| matches!(get(e, 0), 0 | 0xe5));
         Ok(Scan {found, vacant})
     }
     fn parent(&self, dir: u32) -> Result<u32> {
@@ -371,17 +388,21 @@ impl State {
         if used == take { Ok(chain) } else { Err(Full) }
     }
     fn set_slot(&self, dir: u32, index: usize, bytes: &Dentry) -> Result<()> {
-        self.set_slot_if(dir, index, bytes, None)
+        self.set_slot_if(dir, index, bytes, SlotCheck::None)
     }
     #[inline(never)]
-    fn set_slot_if(&self, dir: u32, index: usize, bytes: &Dentry, expected: Option<Entry>) -> Result<()> {
+    fn set_slot_if(&self, dir: u32, index: usize, bytes: &Dentry, expected: SlotCheck<'_>) -> Result<()> {
         if index >= SLOTS { return Err(Invalid); }
         let mut b = [0;SECTOR];
         self.contents(dir,&mut b)?;
         let off = index * 32;
-        if let Some(entry) = expected {
-            let actual = Entry::decode(b.get(off..off+32).ok_or(Invalid)?)?;
-            if !actual.matches(entry) { return Err(Invalid); }
+        match expected {
+            SlotCheck::Entry(entry) => {
+                let actual = Entry::decode(b.get(off..off+32).ok_or(Invalid)?)?;
+                if !actual.matches(*entry) { return Err(Invalid); }
+            }
+            SlotCheck::Directory(before) if !same(&b, before) => return Err(Invalid),
+            _ => {}
         }
         if get(&b, off) == 0 && index+1 < SLOTS { set(&mut b, off+32, &[0]); }
         set(&mut b, off, bytes);
@@ -408,11 +429,19 @@ impl State {
     }
     #[inline(never)]
     fn replace(&mut self, parent: u32, name: Name, text: &Text, old: Option<Slot>, dir: bool) -> Result<()> {
-        let index = if let Some(slot) = old {
-            if slot.entry.is_dir || dir { return Err(IsDir); }
-            slot.index
+        if old.is_some_and(|s| dir || s.entry.is_dir) { return Err(IsDir); }
+        // Snapshot at save, not at edit: another VT may have changed a sibling.
+        let mut before = [0; SECTOR];
+        let scan = self.scan_into(parent, &name, &mut before, !dir)?;
+        let index = if let Some(prior) = old {
+            let current = scan.found.ok_or(Invalid)?;
+            if prior.parent != parent || prior.index != current.index || !prior.entry.matches(current.entry) {
+                return Err(Invalid);
+            }
+            prior.index
         } else {
-            self.scan(parent,&name)?.vacant.ok_or(Full)?
+            if !dir && scan.found.is_some() { return Err(Invalid); }
+            scan.vacant.ok_or(Full)?
         };
         let old_chain = if let Some(s) = old { self.clusters(s.entry)? } else { [0;2] };
         let take = if dir {1} else {text.len.div_ceil(SECTOR)};
@@ -442,13 +471,17 @@ impl State {
             d.flush()?;
         }
         let e = Entry {name,is_dir:dir,cluster:first,size:text.len};
-        self.set_slot(parent, index, &e.encode())?;
+        // Recheck the complete directory sector after staging. On conflict
+        // or uncertain publication, never free either chain or retry writes:
+        // up to two staged clusters may remain for offline inspection.
+        let check = if dir { SlotCheck::None } else { SlotCheck::Directory(&before) };
+        self.set_slot_if(parent, index, &e.encode(), check)?;
         self.free_chain(old_chain)
     }
     fn detach(&self, slot: Slot) -> Result<()> {
         let mut deleted = [0;32];
         set(&mut deleted, 0, &[0xe5]);
-        self.set_slot_if(slot.parent, slot.index, &deleted, Some(slot.entry))
+        self.set_slot_if(slot.parent, slot.index, &deleted, SlotCheck::Entry(&slot.entry))
     }
     fn unlink(&mut self, slot: Slot) -> Result<()> {
         let chain = self.clusters(slot.entry)?;
