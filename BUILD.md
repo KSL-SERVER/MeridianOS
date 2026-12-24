@@ -87,7 +87,7 @@ make sdk                       # 可另用 BUILD=build-sdk
 # 产物：build/sdk/include/meridian/{abi,bytes}.h、build/sdk/lib/libmeridian_bytes_v1.a
 ```
 
-需要在别的项目或机器上使用时，运行 `make sdk-dist`，仅复制 `build/sdk-dist/`。相对路径为 `include/meridian/`、`lib/` 和 `share/meridian/`；目录没有构建缓存、固定位置或仓库依赖，可整体移动。C ABI 布局版本、目标和能力可通过 `<meridian/abi.h>` 的编译期常量查询；这些标识仅针对预览 SDK，不声明系统调用 ABI 或 Linux/Posix 兼容。C、C++ 与 Rust 的可重定位静态链接命令见随包的 [SDK 构建说明](sdk/BUILDING.md)。Rust 裸目标需已有对应 `core`；宿主 ELF 测试不能代替裸目标验证。
+需要在别的项目或机器上使用时，运行 `make sdk-dist`，仅复制 `build/sdk-dist/`。相对路径为 `include/meridian/`、`lib/` 和 `share/meridian/`；目录没有构建缓存、固定位置或仓库依赖，可整体移动。C ABI 布局版本、目标和能力可通过 `<meridian/abi.h>` 的编译期常量查询；这些标识仅针对预览 SDK，不声明系统调用 ABI 或 Linux/Posix 兼容。`share/meridian/targets/x86_64/` 提供 C、C++ 与 Rust 的交叉编译参数和可重定位组件链接配置，命令见随包的 [SDK 构建说明](sdk/BUILDING.md#x86-64-静态组件)。Rust 裸目标需已有对应 `core`；宿主 ELF 测试不能代替裸目标验证。
 
 库提供不重叠字节复制、字节填充、无符号字节比较、有上限的 NUL 查找，另有允许重叠的移动与[限长字符串复制](sdk/BUILDING.md#重叠移动与限长字符串复制)。字符串复制先确认源端终止符和目标容量，失败不写目标，不补齐尾部。调用者负责有效缓冲区及长度；零长度不访问缓冲区。版本后缀和头中宏标识本次预览合同，不是稳定的系统 ABI。归档无系统调用、分配器、I/O 或额外运行库依赖；不会被默认构建或加入 PE、ISO、USB 或 NASM 早期样本，**未在 MeridianOS 用户态运行**。同一工具版本下可从洁净检出重复得到相同归档。
 
@@ -101,7 +101,7 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 ## 可复制的三语言 SDK 工程模板
 
-`make sdk-lines` 将字节、arena、scope 三个静态库和[行尾转换工程](sdk/examples/lines/README.md)放到 `build/sdk-lines/`。复制整个目录后在副本中运行 `make`，用 C17 调用、C++17 管理初始化与逆序清理、Rust `no_std` 转换文本。第二步另需 ld.lld 及 Rust 的 `x86_64-unknown-none` 目标。结果 `out/normalize.o` 是单个 ELF 可重定位对象，不是可执行程序；不改变默认构建和 `sdk-dist`。
+`make sdk-lines` 将字节、arena、scope 三个静态库和[行尾转换工程](sdk/examples/lines/README.md)放到 `build/sdk-lines/`。复制整个目录后在副本中运行 `make`，用 C17 调用、C++17 管理初始化与逆序清理、Rust `no_std` 转换文本。第二步另需 ld.lld 及 Rust 的 `x86_64-unknown-none` 目标。结果 `out/normalize.o` 是单个 ELF 可重定位对象，不是可执行程序；与 `sdk-dist` 复用同一套组件配置，不改变系统构建。
 
 ## 相关文档
 

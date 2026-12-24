@@ -1,0 +1,10 @@
+--edition=2021
+--target=x86_64-unknown-none
+--crate-type=lib
+--emit=obj
+-D
+warnings
+-C
+panic=abort
+-C
+opt-level=2

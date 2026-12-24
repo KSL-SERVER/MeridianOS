@@ -6,28 +6,29 @@
 - include/meridian/bytes.h：六个带版本后缀的 C ABI 函数和有效缓冲区约定，兼容 C++ 的 C linkage。
 - lib/libmeridian_bytes_v1.a：x86-64 ELF64、SysV AMD64 调用约定的静态归档，无运行时依赖。
 - share/meridian/rust/bytes_v1.rs：同一 C ABI 的 Rust 声明，不需要 Cargo 依赖，不自行决定链接器或宿主 sysroot。
+- share/meridian/targets/x86_64/：Clang、Clang++ 和 Rust 的编译参数文件及可重定位组件的 LLD 配置。
 
-在独立项目中，将 SDK 设为复制后的目录的绝对路径。C/C++ 源须以 #include <meridian/bytes.h> 引用库并调用所需函数。以下链接只产生可重定位 ELF 对象，不指定程序入口，也不执行输出：
+## x86-64 静态组件
 
-    SDK="/path/to/copied sdk"
-    clang --target=x86_64-unknown-none-elf -ffreestanding -fno-builtin -I"$SDK/include" -c buffer.c -o buffer.o
-    ld.lld -r buffer.o "$SDK/lib/libmeridian_bytes_v1.a" -o buffer-with-bytes.o
+把下文三个示例分别保存为 `buffer.c`、`buffer.cpp`、`buffer.rs`。将 `SDK` 设为复制后目录的绝对路径。下列命令合并三个调用者；只用一种语言时，略去另两条编译命令和对应的链接输入。
 
-C++ 使用相同命令，将 clang 换成 clang++，把 buffer.c 换成 buffer.cpp，并添加 -fno-exceptions -fno-rtti。若使用自己的运行时，异常、全局初始化、堆、类型信息与标准库集成仍由调用方负责。
+```sh
+SDK="/path/to/copied sdk"
+TARGET="$SDK/share/meridian/targets/x86_64"
+clang @"$TARGET/clang.rsp" -std=c17 -I"$SDK/include" -c buffer.c -o c.o
+clang++ @"$TARGET/clang.rsp" @"$TARGET/cxx.rsp" -I"$SDK/include" -c buffer.cpp -o cpp.o
+MERIDIAN_SDK_DIR="$SDK" rustc @"$TARGET/rustc.rsp" buffer.rs -o rs.o
+ld.lld -m elf_x86_64 -r -static -T "$TARGET/component.ld" c.o cpp.o rs.o \
+    "$SDK/lib/libmeridian_bytes_v1.a" -o combined.o
+readelf -h -S -r combined.o
+nm -u combined.o
+```
 
-Rust 源使用 #![no_std]，以一个子模块从 SDK 目录导入 FFI 声明：
-
-    mod bytes {
-        include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/bytes_v1.rs"));
-    }
-
-也可复制 FFI 文件并用普通 mod 引入。用已安装 x86_64-unknown-none 目标 core 的 Rust 工具链（不由 SDK 提供）。采用项目固定版本时，可在自己的宿主工具目录显式执行 rustup target add --toolchain 1.85.1 x86_64-unknown-none；SDK 构建不会安装组件，也不把内核的 x86_64-unknown-uefi 目标当作裸 ELF 工具链：
-
-    MERIDIAN_SDK_DIR="$SDK" rustc --edition=2021 --target x86_64-unknown-none --crate-type=lib \
-        --emit=obj -C panic=abort buffer.rs -o buffer-rust.o
-    ld.lld -r buffer-rust.o "$SDK/lib/libmeridian_bytes_v1.a" -o buffer-rust-with-bytes.o
-
-需要的库放在引用它的对象之后。可用 readelf -h 和 nm -u 分别核对 ET_REL 与未解析引用。若 Rust 工具链只有宿主 core，不要把宿主 no_std 对象或常规宿主运行当成裸目标验证。头文件的布局/能力标识只表示 SDK 预览，不是系统 ABI、sysroot、CRT、POSIX、权限、入口/启动约定或 Meridian OS 可执行性声明。
+- C17、C++17 都使用 `clang.rsp`（`x86_64-unknown-none-elf`）。C++ 另加 `cxx.rsp`，不使用 C++ 标准库、异常、RTTI、线程安全静态初始化或自动退出钩子。只使用显式初始化和清理。
+- Rust 使用 `rustc.rsp`（edition 2021、`x86_64-unknown-none`、`panic=abort`），每行一个参数。调用方须自备目标 `core`。使用 rustup 时可在自己的工具链运行 `rustup target add --toolchain 1.85.1 x86_64-unknown-none`，再用该版本的 rustc。宿主或 UEFI 目标不是替代品。
+- `component.ld` 仅配合上述 `ld.lld -r` 命令做静态合并。它拒绝已选输入中非空的 `.preinit_array`、`.init_array`、`.fini_array`、`.ctors`、`.dtors`（含它们的点分后缀）和 `.init`、`.fini`，不静默丢弃这些内容，也不检查任意自定义节的用途。
+- 结果应为 x86-64 SysV 的 ELF64 `REL` 对象，保留重定位，入口值和程序头数量均为 0。归档放在引用它的对象之后。`-r` 允许未解析符号，只有 `nm -u` 检查成功且没有输出时才接受这个独立组件。
+- 配置不含宿主工具链、sysroot、程序入口、装载地址或执行规则。产物是后续链接的输入，不是可启动程序，不表示系统 ABI、POSIX 兼容或 Meridian OS 用户态已可用。
 
 ## 重叠移动与限长字符串复制
 

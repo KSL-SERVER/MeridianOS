@@ -1,0 +1,6 @@
+-std=c++17
+-nostdinc++
+-fno-exceptions
+-fno-rtti
+-fno-threadsafe-statics
+-fno-use-cxa-atexit

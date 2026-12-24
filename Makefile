@@ -700,11 +700,18 @@ all: uefi bios $(VIRTIO_TEST)
 
 sdk: $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
 
-# A relocatable handoff of headers, the same archive, and language/builder
-# documentation, not a toolchain or sysroot. Never copy object caches.
+# Host-side relocatable component settings, shared by both SDK handoffs.
+# No startup files, target core, host toolchain or build caches.
+SDK_COMPONENT_FILES := clang.rsp cxx.rsp rustc.rsp component.ld
+SDK_COMPONENT_DIR := share/meridian/targets/x86_64
 sdk-dist: $(SDK_DIST)/include/meridian/abi.h $(SDK_DIST)/include/meridian/bytes.h \
           $(SDK_DIST)/lib/libmeridian_bytes_v1.a $(SDK_DIST)/share/meridian/BUILDING.md \
-          $(SDK_DIST)/share/meridian/rust/bytes_v1.rs
+          $(SDK_DIST)/share/meridian/rust/bytes_v1.rs \
+          $(addprefix $(SDK_DIST)/$(SDK_COMPONENT_DIR)/,$(SDK_COMPONENT_FILES))
+
+$(SDK_DIST)/$(SDK_COMPONENT_DIR)/%: sdk/targets/x86_64/%
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
 
 $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER): $(SDK)/include/meridian/%.h: sdk/include/meridian/%.h
 	@mkdir -p "$(@D)"
@@ -743,7 +750,8 @@ $(SDK_BYTES_ARCHIVE): $(SDK_BYTES_OBJECTS)
 SDK_LINES := $(BUILD)/sdk-lines
 .PHONY: sdk-lines
 sdk-lines: sdk sdk-scope sdk-arena
-	@mkdir -p "$(SDK_LINES)/include/meridian" "$(SDK_LINES)/lib" "$(SDK_LINES)/rust"
+	@mkdir -p "$(SDK_LINES)/include/meridian" "$(SDK_LINES)/lib" "$(SDK_LINES)/rust" "$(SDK_LINES)/$(SDK_COMPONENT_DIR)"
+	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES)) "$(SDK_LINES)/$(SDK_COMPONENT_DIR)/"
 	cp -p $(addprefix sdk/examples/lines/,Makefile README.md lines.h lines.c lifetime.cpp fold.rs) "$(SDK_LINES)/"
 	cp -p "$(SDK_ABI_HEADER)" "$(SDK_BYTES_HEADER)" "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_LINES)/include/meridian/"
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_LINES)/lib/"

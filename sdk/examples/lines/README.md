@@ -10,7 +10,9 @@ nm -u out/normalize.o
 
 需要 GNU Make、Clang/Clang++、ELF 链接器 ld.lld、nm 和带 `x86_64-unknown-none` 目标 core 的 Rust（项目固定版本为 1.85.1）。如使用 rustup，可在自己的工具链中先运行 `rustup target add --toolchain 1.85.1 x86_64-unknown-none`，在复制后的目录用 `RUSTUP_TOOLCHAIN=1.85.1 make`。构建不安装目标组件，不使用宿主或 UEFI 目标替代。可用 `CLANG`、`CLANGXX`、`RUSTC`、`LD_LLD`、`NM` 指定工具。
 
-交付物是 x86-64 SysV 的 ELF64 **可重定位对象**，类型为 REL，未解析符号列表应为空。仅用 `ld.lld -r` 仍可能保留缺失符号；本例在链接后运行 `nm -u`，发现未解析符号时构建失败，不交付残缺对象。没有进程入口、系统调用、堆或自动初始化，不是可启动程序。另一个同 ABI 的调用方可以引用 `lines.h`，以 `ld.lld -r caller.o out/normalize.o -o combined.o` 静态合并；不要再重复加入本例已链接的三个归档。
+此模板与 `make sdk-dist` 共用 `share/meridian/targets/x86_64/` 下的编译参数和组件链接配置。C/C++ 使用 `clang.rsp`，C++ 另加 `cxx.rsp`，Rust 使用 `rustc.rsp`。`component.ld` 拒绝常见的非空隐式初始化与清理节，不安排启动代码或加载地址。
+
+交付物是 x86-64 SysV 的 ELF64 **可重定位对象**，类型为 REL，未解析符号列表应为空。仅用 `ld.lld -r` 仍可能保留缺失符号；本例在链接后运行 `nm -u`，发现未解析符号时构建失败，不交付残缺对象。没有进程入口、系统调用、堆或自动初始化，不是可启动程序。另一个同 ABI 的调用方可以引用 `lines.h`，以 `ld.lld -m elf_x86_64 -r -static -T share/meridian/targets/x86_64/component.ld caller.o out/normalize.o -o combined.o` 静态合并并复查 `nm -u combined.o`；不要再重复加入本例已链接的三个归档。
 
 ## 在已运行的代码里调用
 
