@@ -483,6 +483,40 @@ static void show_history(struct os_shell *s) {
     }
 }
 
+/* Group only the requested KiB fields; never alter IDs, dates or ordinary
+ * command output. A uint64_t has at most 20 digits, hence six suffixes. */
+static inline void memory_kib(struct os_shell *s, uint64_t pages, const char *separator) {
+    uint64_t kib = pages * 4;
+#if OS_TIME_ZONES
+    uint16_t suffix[6];
+    unsigned n = 0;
+    while (separator && kib >= 1000) {
+        suffix[n++] = (uint16_t)(kib % 1000);
+        kib /= 1000;
+    }
+    decimal(s, kib);
+    while (n) {
+        put(s, separator);
+        number(s, suffix[--n], 10, 3);
+    }
+#else
+    (void)separator;
+    decimal(s, kib);
+#endif
+}
+
+#if OS_TIME_ZONES
+static const char *memory_separator(struct os_shell *s) {
+    struct shell_hostname host = {0};
+    const char *group = env_lookup(s, "NUMBER_GROUP", sizeof "NUMBER_GROUP" - 1, &host);
+    if (!group || equal(group, "none")) return NULL;
+    if (equal(group, "comma")) return ",";
+    if (equal(group, "dot")) return ".";
+    msg(s, "Invalid NUMBER_GROUP. Using none.\n");
+    return NULL;
+}
+#endif
+
 static void show_calendar(struct os_shell *s, struct os_calendar dt, const char *source) {
     number(s, dt.year, 10, 4); put(s, "-"); number(s, dt.month, 10, 2);
     put(s, "-"); number(s, dt.day, 10, 2); put(s, " ");
@@ -1115,11 +1149,17 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, shell_hostname(&host)); put(s, "\n");
     } else if (equal(line, "history")) {
         show_history(s);
+#if OS_TIME_ZONES
+    } else if (equal(line, "free") || equal(line, "free local")) {
+        const char *separator = line[4] ? memory_separator(s) : NULL;
+#else
     } else if (equal(line, "free")) {
+        const char *separator = NULL;
+#endif
         const uint64_t total = os_pages_total(), available = os_pages_free();
-        put(s, "KiB total="); decimal(s, total * 4);
-        put(s, " used="); decimal(s, (total - available) * 4);
-        put(s, " free="); decimal(s, available * 4); put(s, "\n");
+        put(s, "KiB total="); memory_kib(s, total, separator);
+        put(s, " used="); memory_kib(s, total - available, separator);
+        put(s, " free="); memory_kib(s, available, separator); put(s, "\n");
     } else if (equal(line, "reboot") || equal(line, "shutdown")) {
         const bool reboot = equal(line, "reboot");
         msg(s, reboot ? "Rebooting...\n" : "Shutting down...\n");

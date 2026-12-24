@@ -55,6 +55,8 @@ static const struct message messages[] = {
 #if OS_TIME_ZONES
     {"Usage: date zone [NAME 12h|24h]\n", "用法: date zone [NAME 12h|24h]\n",
      "用法: date zone [NAME 12h|24h]\n"},
+    {"Invalid NUMBER_GROUP. Using none.\n", "NUMBER_GROUP 无效。使用 none。\n",
+     "NUMBER_GROUP 無效。使用 none。\n"},
     {"Unknown time zone. See help date.\n", "未知时区。请查看 help date。\n",
      "未知時區。請查看 help date。\n"},
     {"Time zone data: UTC 2000-2099 only.\n", "时区数据仅支持 UTC 2000-2099。\n",

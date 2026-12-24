@@ -104,7 +104,14 @@ static const struct help_topic topics[] = {
     {"ps", H_RESOURCES, NO_ARGS,
      TR("List kernel threads and their states, like threads.",
         "列出内核线程及其状态，与 threads 相同。", "列出核心執行緒及狀態，與 threads 相同。")},
+#if OS_TIME_ZONES
+    {"free", H_RESOURCES, TR("[local]", "[local]", "[local]"),
+     TR("local: use this VT's NUMBER_GROUP (none|comma|dot).",
+        "local: 使用本终端的 NUMBER_GROUP (none|comma|dot)。",
+        "local: 使用本終端的 NUMBER_GROUP (none|comma|dot)。"),
+#else
     {"free", H_RESOURCES, NO_ARGS,
+#endif
      TR("Show total, used and free physical memory in KiB.",
         "显示物理内存的总量、已用量和可用量（KiB）。", "顯示實體記憶體總量、已用量與可用量（KiB）。")},
     {"mem", H_RESOURCES, NO_ARGS,
