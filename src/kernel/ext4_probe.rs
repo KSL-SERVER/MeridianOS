@@ -675,3 +675,6 @@ unsafe fn read_large(view: *const View, path: *const u8, length: u32, expected: 
         }
     }
 }
+
+#[cfg(os_ext4_dir_diag)]
+mod ext4_dir_self;

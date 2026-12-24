@@ -514,6 +514,67 @@ static enum os_partuuid_status_v1 list_public_ext4_dir(const char *key, uint32_t
     return rc;
 }
 
+#if OS_EXT4_DIR_DIAG
+_Static_assert(sizeof(struct os_ext4_dir_self_v1) == 36 &&
+               offsetof(struct os_ext4_dir_self_v1, generation) == 20 &&
+               offsetof(struct os_ext4_module_v1, inspect_public_dir) == 72,
+               "Live directory observation ABI");
+
+struct dir_self_result {
+    const struct os_ext4_path_v1 *path;
+    const uint8_t *uuid;
+    enum os_ext4_status_v1 status;
+    bool visited;
+    struct os_ext4_dir_self_v1 self;
+};
+
+static void visit_dir_self(const struct os_partition_view_v1 *view, void *context) {
+    struct dir_self_result *result = context;
+    if (result->visited) { result->status = OS_EXT4_IO; return; }
+    result->visited = true;
+    result->status = os_ext4_observe_dir_v1(view, result->path->path, result->path->length,
+                                            result->uuid, &result->self);
+}
+
+static bool valid_dir_self_uuid(const uint8_t uuid[16]) {
+    if (!uuid) return false;
+    unsigned nonzero = 0, not_ff = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        nonzero |= uuid[i];
+        not_ff |= uuid[i] ^ 0xffu;
+    }
+    return nonzero && not_ff;
+}
+
+static enum os_partuuid_status_v1 inspect_public_ext4_dir(const char *key, uint32_t length,
+    const struct os_ext4_path_v1 *path, const uint8_t uuid[16], enum os_ext4_status_v1 *status,
+    struct os_ext4_dir_self_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ext4_dir_self_v1)) return OS_PARTUUID_INVALID;
+    *out = (struct os_ext4_dir_self_v1){0};
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_INVALID;
+    if (!key || length != 36 || !valid_dir_self_uuid(uuid) || !path ||
+        (uintptr_t)path % _Alignof(struct os_ext4_path_v1) || path->reserved ||
+        path->length > 32 || !os_ext4_public_path_v1(path->path, path->length))
+        return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_IO;
+    const struct storage_module_v1 *blk = probe_storage;
+    struct os_ext4_dir_diag_stamp_v1 before, after;
+    if (!blk || blk->abi.size < sizeof(*blk) || !blk->inspect || !blk->ext4_dir_stamp ||
+        !blk->ext4_dir_stamp(&before) || !before.identity || !before.sectors)
+        return OS_PARTUUID_INCOMPLETE;
+    struct dir_self_result result = {.path = path, .uuid = uuid, .status = OS_EXT4_IO};
+    const enum os_partuuid_status_v1 rc = blk->inspect(key, length, visit_dir_self, &result);
+    if (rc != OS_PARTUUID_OK) return rc;
+    if (!blk->ext4_dir_stamp(&after) || before.identity != after.identity ||
+        before.generation != after.generation || before.sectors != after.sectors)
+        return OS_PARTUUID_INCOMPLETE;
+    *status = result.status;
+    if (*status == OS_EXT4_OK) *out = result.self;
+    return OS_PARTUUID_OK;
+}
+#endif
+
 #if OS_EXT4_RSC_CHECK
 struct rsc_check {
     const uint8_t *uuid;
@@ -562,7 +623,10 @@ static const struct os_ext4_module_v1 probe = {
     ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file, read_public_ext4_path,
     read_public_ext4_pair, read_public_ext4_bulk, list_public_ext4_dir, read_public_ext4_extent_data,
 #if OS_EXT4_RSC_CHECK
-    .check_live_rsc = check_live_rsc
+    .check_live_rsc = check_live_rsc,
+#endif
+#if OS_EXT4_DIR_DIAG
+    .inspect_public_dir = inspect_public_ext4_dir,
 #endif
 };
 #endif
@@ -844,6 +908,38 @@ static bool printable_ext4_directory(const struct os_dir_capture_v1 *out) {
         }
     }
     return true;
+}
+
+int32_t os_storage_ext4_dir_self_v1(const char *partuuid, const uint8_t uuid[16],
+                                    const uint8_t *path, uint32_t len, struct os_ext4_dir_self_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ext4_dir_self_v1)) return OS_VFS_INVALID;
+    *out = (struct os_ext4_dir_self_v1){0};
+    if (!partuuid || !valid_dir_self_uuid(uuid) || len > 32 || !os_ext4_public_path_v1(path, len))
+        return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+                                             sizeof(struct os_ext4_module_v1), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct os_ext4_module_v1 *ext4 = (const void *)ref.iface;
+    int32_t result = OS_VFS_UNAVAILABLE;
+    struct os_ext4_dir_self_v1 tmp = {0};
+    if (ext4->inspect_public_dir) {
+        const struct os_ext4_path_v1 request = {path, len, 0};
+        enum os_ext4_status_v1 status = OS_EXT4_IO;
+        const enum os_partuuid_status_v1 rc =
+            ext4->inspect_public_dir(partuuid, 36, &request, uuid, &status, &tmp);
+        result = ext4_vfs_status(rc, status);
+        if (result == OS_VFS_OK) {
+            if (tmp.inode < 11 || tmp.inode > 32768 || tmp.mode > 0777 || (tmp.mode & 5) != 5)
+                result = OS_VFS_IO;
+            for (unsigned i = 0; i < 16; ++i)
+                if (tmp.uuid[i] != uuid[i]) result = OS_VFS_IO;
+        }
+    }
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
+    if (result == OS_VFS_OK) *out = tmp;
+    return result;
 }
 
 int32_t os_storage_ext4_dir_diag_v1(const char *partuuid, const uint8_t uuid[16],

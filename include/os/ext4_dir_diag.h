@@ -24,6 +24,17 @@ struct os_dir_capture_v1;
  * coarse types, not file content, authorization, a mount or a handle. */
 int32_t os_storage_ext4_dir_diag_v1(const char *partuuid, const uint8_t fsuuid[16],
                                     const uint8_t *path, uint32_t len, struct os_dir_capture_v1 *out);
+
+/* Same single-component Live selection and buffer rules. Reports only
+ * the public directory itself. No child data, access right or durable
+ * identity; generation is the observed inode field (zero is possible).
+ * mode is the low nine permission bits. All fields zero on failure. */
+struct os_ext4_dir_self_v1 {
+    uint8_t uuid[16];
+    uint32_t inode, generation, uid, gid, mode;
+};
+int32_t os_storage_ext4_dir_self_v1(const char *partuuid, const uint8_t fsuuid[16],
+                                    const uint8_t *path, uint32_t len, struct os_ext4_dir_self_v1 *out);
 #endif
 
 #endif

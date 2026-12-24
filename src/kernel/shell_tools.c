@@ -773,6 +773,9 @@ static bool ext4_dir_diag(struct os_shell *s, const char *line) {
     const char *prefix = "disk ext4-dir";
     while (*prefix && *line == *prefix) { ++line; ++prefix; }
     if (*prefix || (*line && *line != ' ')) return false;
+    const bool self = line[0] == ' ' && line[1] == '-' && line[2] == 'd' &&
+                      (line[3] == ' ' || !line[3]);
+    if (self) line += 3;
     uint8_t uuid[16];
     if (*line != ' ' || !dir_guid(++line, uuid)) goto usage;
     const char *partuuid = line;
@@ -782,10 +785,20 @@ static bool ext4_dir_diag(struct os_shell *s, const char *line) {
     uint32_t len = 0;
     while (len < 33 && line[len]) ++len;
     struct os_dir_capture_v1 rows;
-    const int32_t rc = os_storage_ext4_dir_diag_v1(partuuid, uuid, (const uint8_t *)line, len, &rows);
+    struct os_ext4_dir_self_v1 meta;
+    const int32_t rc = self ? os_storage_ext4_dir_self_v1(partuuid, uuid, (const uint8_t *)line, len, &meta)
+                            : os_storage_ext4_dir_diag_v1(partuuid, uuid, (const uint8_t *)line, len, &rows);
     if (rc == OS_VFS_INVALID) goto usage;
     if (rc != OS_VFS_OK) {
         put(s, "ext4-dir: rejected, status -"); decimal(s, (uint32_t)(-rc)); put(s, "\n");
+        return true;
+    }
+    if (self) {
+        put(s, "ext4-dir: dir inode="); decimal(s, meta.inode);
+        put(s, " generation="); decimal(s, meta.generation);
+        put(s, " uid="); decimal(s, meta.uid);
+        put(s, " gid="); decimal(s, meta.gid);
+        put(s, " mode="); number(s, meta.mode, 8, 4); put(s, "\n");
         return true;
     }
     put(s, "ext4-dir: entries="); decimal(s, rows.count); put(s, "\n");
@@ -797,7 +810,8 @@ static bool ext4_dir_diag(struct os_shell *s, const char *line) {
     }
     return true;
 usage:
-    msg(s, "Usage: disk ext4-dir PARTUUID FSUUID /DIR\n");
+    msg(s, self ? "Usage: disk ext4-dir -d PARTUUID FSUUID /DIR\n" :
+                  "Usage: disk ext4-dir PARTUUID FSUUID /DIR\n");
     return true;
 }
 #endif

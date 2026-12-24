@@ -461,8 +461,10 @@ static void show_help(struct os_shell *s, const char *query) {
         }
 #endif
 #if OS_EXT4_DIR_DIAG
-        if (equal(t->name, "disk") && help_available(t->group))
+        if (equal(t->name, "disk") && help_available(t->group)) {
             put(s, "disk ext4-dir PARTUUID FSUUID /DIR: read-only data directory.\n");
+            put(s, "disk ext4-dir -d PARTUUID FSUUID /DIR: public directory metadata only.\n");
+        }
 #endif
 #if OS_GPT_COPY_DIAG
         if (equal(t->name, "disk") && help_available(t->group)) {

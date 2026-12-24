@@ -1151,15 +1151,22 @@ endif
 ifeq ($(MBR_CHAIN_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/arch/x86_64/mbr_chain.c.obj
 endif
-ifeq ($(EXT4_RSC_CHECK),1)
-$(LIVE)/ext4_probe.obj: src/kernel/ext4_probe.rs src/kernel/ext4_rsc.rs src/kernel/vfs_read_abi.rs rust-toolchain.toml Makefile $(SHELL_CONFIG)
+ifneq ($(filter 1,$(EXT4_RSC_CHECK) $(EXT4_DIR_DIAG)),)
+$(LIVE)/ext4_probe.obj: src/kernel/ext4_probe.rs src/kernel/ext4_rsc.rs src/kernel/ext4_dir_self.rs src/kernel/vfs_read_abi.rs rust-toolchain.toml Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(RUSTC) $(RUST_KERNEL_FLAGS) --cfg os_ext4_rsc_check --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
-$(LIVE)/resource-data.obj: private CFLAGS += -DOS_EXT4_RSC_CHECK=1
+	$(RUSTC) $(RUST_KERNEL_FLAGS) $(if $(filter 1,$(EXT4_RSC_CHECK)),--cfg os_ext4_rsc_check) \
+	    $(if $(filter 1,$(EXT4_DIR_DIAG)),--cfg os_ext4_dir_diag) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
 LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/ext4_probe.rs.obj,$(LIVE)/ext4_probe.obj,$(LIVE_OBJECTS))
+endif
+ifeq ($(EXT4_RSC_CHECK),1)
+$(LIVE)/resource-data.obj: private CFLAGS += -DOS_EXT4_RSC_CHECK=1
 endif
 ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(EXT4_RSC_CHECK)),)
 # Optional diagnostic tails belong only to Live, not its embedded system.
+ifeq ($(EXT4_DIR_DIAG),1)
+# The directory and resource checks must still fit together in BIOS Live.
+$(LIVE)/module_services.obj: private CFLAGS += -Oz
+endif
 
 $(LIVE)/module_services.obj: src/kernel/module_services.c Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
