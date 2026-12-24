@@ -110,3 +110,15 @@ pub unsafe extern "C" fn compact_v1(buf: *mut u8, used: usize, prefix: usize) ->
 3. 有效块中无此项返回 `MISSING`；命中返回 `OK`。空参数或空值是命中。
 
 Rust `no_std` 可用 `pub mod start_data { include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/start_data_v1.rs")); }` 引入绑定。除裸声明外，模块还提供 `argument(data, index)` 与 `environment(data, name)`。二者接受字节切片，返回 `Result<&[u8], u32>`，切片只借用原块；错误值同上。
+
+## 有界十进制解析
+
+`<meridian/decimal.h>` 和 `rust/decimal_v1.rs` 的预览版本为 1。C17、C++17 和 Rust `no_std` 复用字节归档里的同一个独立成员；未调用此接口的工程不会拉入该成员。使用来自同一 SDK 的头、Rust 声明和归档。调用示例：
+
+```c
+const uint8_t count[] = {'0', '6', '4'};
+struct meridian_decimal_u64_v1 n = meridian_parse_u64_dec_v1(count, sizeof count);
+/* n.status == MERIDIAN_DECIMAL_OK_V1, n.value == 64 */
+```
+
+Rust 可调用 `decimal::parse_u64(b"064")` 或 `decimal::parse_i64(b"-0")`。该接口读取 1 到 64 字节的完整输入，不要求结尾 NUL；NUL 本身不是数字。只接受 ASCII `0`–`9`，有符号接口另接受一个开头的 `-`。前导零与有符号负零合法；拒绝 `+`、空白、后缀和任何非 ASCII 数字。指针为 NULL、空输入或过长返回 `INVALID`，不读缓冲区；其余输入由调用方保证整个范围可读。语法不符总是 `SYNTAX`，即使先前数字已经溢出；语法正确但超出目标整数范围返回 `RANGE`。失败时 `value` 为零，`reserved` 始终为零。没有分配、全局错误状态、区域设置或系统调用；未提供 POSIX `strto*` 接口或应用入口。
