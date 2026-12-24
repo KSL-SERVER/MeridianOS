@@ -18,8 +18,8 @@ enum os_sync_result_v1 {
  * are nonrecursive. Both explicit exit and return with a mutex held are
  * fatal; no automatic unlock. Acquire multiple locks in a
  * fixed order, unlock in reverse and hold only the associated mutex when
- * waiting on a condition. FIFO handoff; no lock graph checks or recovery
- * of abandoned ordinary locks.
+ * waiting on a condition. FIFO handoff; no general lock ordering checks
+ * or recovery of abandoned ordinary locks.
  *
  * A CPU owner can extend its current turn up to the largest base weight
  * among CPU workers parked directly on any of its ordinary locks. Tick
@@ -56,7 +56,13 @@ bool os_semaphore_cancel_v1(struct os_semaphore_v1 *s, os_thread_id waiter);
 
 bool os_mutex_init_v1(struct os_mutex_v1 *m);
 /* At most OS_MUTEX_HELD_V1 locks per thread. A further distinct lock
- * returns FULL before taking ownership or queuing, even if uncontended. */
+ * returns FULL before taking ownership or queuing, even if uncontended.
+ * As well as recursion or invalid use, INVALID rejects a blocking request
+ * that would close a verified chain of live ordinary mutex waits back to
+ * this caller. The refused request neither queues nor changes ownership.
+ * This does not detect cycles through other wait types or predict future
+ * lock ordering. A full queue or elapsed deadline still takes precedence
+ * over this chain check. */
 enum os_sync_result_v1 os_mutex_lock_v1(struct os_mutex_v1 *m, uint64_t deadline);
 bool os_mutex_unlock_v1(struct os_mutex_v1 *m);
 bool os_mutex_cancel_v1(struct os_mutex_v1 *m, os_thread_id waiter);

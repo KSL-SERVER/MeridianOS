@@ -29,6 +29,10 @@ enum os_park_result_v1 os_thread_sync_park_v1(const void *queue, uint64_t deadli
  * recipient has a writable ledger. Do not borrow across park or unguard. */
 uintptr_t *os_thread_mutex_slots_v1(uint64_t id, const void *handoff, size_t capacity);
 _Noreturn void os_thread_mutex_fault_v1(void);
+/* Private to sync.rs, one BSP guard. Follow one ordinary mutex identity,
+ * never an object pointer. Return the caller at closure, a parked owner's
+ * ID plus its wait key and deadline, or zero for no usable edge. */
+uint64_t os_thread_mutex_edge_v1(uintptr_t *key, uint64_t *deadline);
 bool os_thread_repair_cooperative_v1(void);
 /* Private terminal-worker path with IRQs masked, after all fatal checks and
  * before publishing exit. No call into caller-owned storage or code. */

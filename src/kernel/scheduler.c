@@ -127,6 +127,30 @@ uintptr_t *os_thread_mutex_slots_v1(uint64_t id, const void *handoff, size_t cap
     return t->mutexes;
 }
 
+/* The BSP guard pins all thread records and ordinary lock ledgers. IRQs
+ * stay enabled: ticks can expire an edge but cannot switch this thread.
+ * Never follow an address recorded by a lock owner or a parked waiter. */
+_Static_assert(SLOTS <= 128, "sync.rs mutex chain bound");
+__attribute__((cold))
+uint64_t os_thread_mutex_edge_v1(uintptr_t *key, uint64_t *deadline) {
+    if (!os_thread_can_park_v1() || !key || !deadline || !*key) return 0;
+    const struct thread *owner = NULL;
+    for (unsigned i = 0; i < SLOTS; ++i) {
+        const struct thread *t = thread_at(i);
+        if (!t) continue;
+        for (unsigned j = 0; j < OS_MUTEX_HELD_V1; ++j) {
+            if (t->mutexes[j] != *key) continue;
+            if (owner) return 0; /* Ambiguous ownership proves nothing. */
+            owner = t;
+        }
+    }
+    if (!owner || owner == current) return owner ? owner->id : 0;
+    if (owner->state != PARKED || !owner->mutex_wait || !owner->queue) return 0;
+    *key = (uintptr_t)owner->queue;
+    *deadline = owner->deadline;
+    return owner->id;
+}
+
 static void require_no_mutexes(const struct thread *t) {
     unsigned held = 0;
     for (unsigned i = 0; i < OS_MUTEX_HELD_V1; ++i)

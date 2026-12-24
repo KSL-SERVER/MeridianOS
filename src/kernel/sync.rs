@@ -15,6 +15,8 @@ extern "C" {
     fn os_thread_current_v1() -> u64;
     fn os_thread_mutex_slots_v1(id: u64, handoff: *const Queue, capacity: usize) -> *mut [usize; HELD];
     fn os_thread_mutex_fault_v1() -> !;
+    fn os_thread_mutex_edge_v1(key: *mut usize, deadline: *mut u64) -> u64;
+    fn os_clock_counter_v1() -> u64;
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_thread_can_park_v1() -> bool;
@@ -147,7 +149,7 @@ pub struct Semaphore {
 }
 #[repr(C)]
 pub struct Mutex {
-    queue: Queue,
+    queue: Queue, // First in repr(C): parked queue and held ledger use the same key.
     owner: u64,
     initialized: bool,
 }
@@ -267,6 +269,21 @@ pub unsafe extern "C" fn os_mutex_init_v1(m: *mut Mutex) -> bool {
     true
 }
 
+// One outgoing wait per thread, at most 128 published slots on the BSP.
+// A repeated, unrelated chain can never reach us. Only a complete path
+// back to this caller proves a loop. Recheck the earliest finite deadline
+// at the end because PIT ticks continue under the guard.
+unsafe fn closes_cycle(mut key: usize, first: u64, me: u64, mut until: u64) -> bool {
+    for hop in 0..128 {
+        let mut expiry = u64::MAX;
+        let owner = os_thread_mutex_edge_v1(&mut key, &mut expiry);
+        if owner == 0 || (hop == 0 && owner != first) { return false; }
+        if owner == me { return until == u64::MAX || os_clock_counter_v1() < until; }
+        until = until.min(expiry);
+    }
+    false
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn os_mutex_lock_v1(m: *mut Mutex, deadline: u64) -> SyncResult {
     if !valid(m) || !addr_of!((*m).initialized).read() || !os_preempt_disable_v1() {
@@ -275,13 +292,25 @@ pub unsafe extern "C" fn os_mutex_lock_v1(m: *mut Mutex, deadline: u64) -> SyncR
     let me = os_thread_current_v1();
     let owner = addr_of_mut!((*m).owner);
     let previous = owner.read();
-    let result = if me == 0 || previous == me {
-        SyncResult::Invalid
-    } else if !(*os_thread_mutex_slots_v1(me, core::ptr::null(), HELD)).contains(&0) {
+    if me == 0 || previous == me {
+        os_preempt_enable_v1();
+        return SyncResult::Invalid;
+    }
+    let held = os_thread_mutex_slots_v1(me, core::ptr::null(), HELD);
+    let occupied = (*held).iter().filter(|&&key| key != 0).count();
+    let result = if occupied == HELD {
         SyncResult::Full
     } else if previous == 0 {
         set_owner(m, me);
         SyncResult::Ok
+    } else if !(*m).queue.room() {
+        SyncResult::Full
+    } else if !os_thread_can_park_v1() {
+        SyncResult::Invalid
+    } else if deadline != u64::MAX && os_clock_counter_v1() >= deadline {
+        SyncResult::Timeout
+    } else if occupied != 0 && closes_cycle(m.addr(), previous, me, deadline) {
+        SyncResult::Invalid
     } else {
         Queue::wait(addr_of_mut!((*m).queue), deadline, true)
     };
