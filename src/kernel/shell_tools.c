@@ -1264,6 +1264,20 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         const uint64_t reclaimed = os_scheduler_walk(print_thread, s);
         put(s, "SCHED cooperative reclaimed="); decimal(s, reclaimed); put(s, "\n");
     } else if (equal(line, "sched")) {
+#ifndef OS_SHELL_HOST_TEST
+        /* The demo needs the global reclaim counter and an idle interval
+         * to itself. The cooperative console does not yield between this
+         * worker-only snapshot and entering the demo. */
+        struct os_scheduler_load_v1 load;
+        if (!os_scheduler_load_v1(&load)) {
+            put(s, "SCHED demo FAIL\n");
+            return true;
+        }
+        if (load.ready || load.running || load.sleeping || load.blocked || load.exited) {
+            put(s, "SCHED demo BUSY: worker slots in use\n");
+            return true;
+        }
+#endif
         struct os_sched_result result;
         const bool ok = os_scheduler_demo(&result);
         put(s, "SCHED trace="); put(s, result.trace);
