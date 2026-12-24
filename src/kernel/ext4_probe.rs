@@ -6,6 +6,8 @@
 use core::ffi::c_void;
 #[allow(dead_code)]
 mod vfs_read_abi;
+#[cfg(os_ext4_rsc_check)]
+mod ext4_rsc;
 use vfs_read_abi::{DirCapture, DIR_FULL};
 
 type Read = unsafe extern "C" fn(*mut c_void, u32, u32) -> *const u8;
@@ -56,7 +58,9 @@ const _: () = assert!(size_of::<View>() == 24 && size_of::<Report>() == 32 &&
 
 #[repr(u32)]
 pub enum Status { Ok, Invalid, Unsupported, Dirty, Corrupt, Duplicate, Io, NotFound, NotPublic,
-                  Identity, TooSmall, NotDir, DirFull }
+                  Identity, TooSmall, NotDir, DirFull,
+                  #[cfg(os_ext4_rsc_check)] RscMismatch,
+                  #[cfg(os_ext4_rsc_check)] RscUnavailable }
 use Status::{Corrupt, Dirty, Duplicate, Identity, Invalid, Io, NotFound, NotPublic,
              TooSmall, Unsupported, NotDir, DirFull};
 

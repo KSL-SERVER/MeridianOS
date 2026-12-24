@@ -12,6 +12,13 @@ bool os_live_data_preload_v1(const uint8_t *source, size_t bytes);
 const struct shell_glyph *os_live_glyphs_v1(size_t *count);
 const struct message *os_live_messages_v1(size_t *count);
 
+#if OS_EXT4_RSC_CHECK
+/* Compare only; no address or byte in the verified Live copy escapes.
+ * Zero size means no such copy. The block loan ends on return. */
+uint32_t os_live_rsc_verified_size_v1(void);
+bool os_live_rsc_matches_v1(uint32_t offset, const uint8_t *block, uint32_t bytes);
+#endif
+
 #ifdef OS_LIVE_RESOURCE_READ_V1
 /* Private to the Live reader and the maintenance Shell. Offsets are in
  * bytes relative to one entry. The caller provides a distinct, writable

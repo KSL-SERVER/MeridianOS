@@ -51,6 +51,15 @@ endif
 else ifneq ($(EXT4_DIR_DIAG),0)
 $(error EXT4_DIR_DIAG must be 0 or 1)
 endif
+# Live-only, trusted deployment check. Nothing runs automatically.
+EXT4_RSC_CHECK ?= 0
+ifeq ($(EXT4_RSC_CHECK),1)
+ifneq ($(EXT4_PROBE)$(LIVE_RESOURCES),11)
+$(error EXT4_RSC_CHECK=1 requires EXT4_PROBE=1 and LIVE_RESOURCES=1)
+endif
+else ifneq ($(EXT4_RSC_CHECK),0)
+$(error EXT4_RSC_CHECK must be 0 or 1)
+endif
 SHELL_RAMFS ?= 1
 SHELL_FAT32 ?= 1
 MBR_CHAIN_DIAG ?= 0
@@ -143,6 +152,9 @@ SHELL_CONFIG := $(BUILD)/shell-modules.cfg
 LIVE_STORAGE_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG) -DOS_MBR_CHAIN_DIAG=$(MBR_CHAIN_DIAG) -DOS_GPT_COPY_DIAG=$(GPT_COPY_DIAG)
 ifeq ($(EXT4_DIR_DIAG),1)
 LIVE_STORAGE_DIAG_FLAGS += -DOS_EXT4_DIR_DIAG=1
+endif
+ifeq ($(EXT4_RSC_CHECK),1)
+LIVE_STORAGE_DIAG_FLAGS += -DOS_EXT4_RSC_CHECK=1
 endif
 ifeq ($(DISK_INFO),1)
 LIVE_STORAGE_DIAG_FLAGS += -DOS_DISK_INFO=1
@@ -1139,7 +1151,14 @@ endif
 ifeq ($(MBR_CHAIN_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/arch/x86_64/mbr_chain.c.obj
 endif
-ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG)),)
+ifeq ($(EXT4_RSC_CHECK),1)
+$(LIVE)/ext4_probe.obj: src/kernel/ext4_probe.rs src/kernel/ext4_rsc.rs src/kernel/vfs_read_abi.rs rust-toolchain.toml Makefile $(SHELL_CONFIG)
+	@mkdir -p $(@D)
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --cfg os_ext4_rsc_check --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
+$(LIVE)/resource-data.obj: private CFLAGS += -DOS_EXT4_RSC_CHECK=1
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/ext4_probe.rs.obj,$(LIVE)/ext4_probe.obj,$(LIVE_OBJECTS))
+endif
+ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(EXT4_RSC_CHECK)),)
 # Optional diagnostic tails belong only to Live, not its embedded system.
 
 $(LIVE)/module_services.obj: src/kernel/module_services.c Makefile $(SHELL_CONFIG)

@@ -15,7 +15,10 @@ enum os_ext4_status_v1 {
     OS_EXT4_OK = 0, OS_EXT4_INVALID, OS_EXT4_UNSUPPORTED, OS_EXT4_DIRTY,
     OS_EXT4_CORRUPT, OS_EXT4_DUPLICATE, OS_EXT4_IO,
     OS_EXT4_NOT_FOUND, OS_EXT4_NOT_PUBLIC, OS_EXT4_IDENTITY, OS_EXT4_TOO_SMALL,
-    OS_EXT4_NOT_DIR, OS_EXT4_DIR_FULL
+    OS_EXT4_NOT_DIR, OS_EXT4_DIR_FULL,
+#if OS_EXT4_RSC_CHECK
+    OS_EXT4_RSC_MISMATCH, OS_EXT4_RSC_UNAVAILABLE
+#endif
 };
 enum { OS_EXT4_PATH_MAX = 256, OS_EXT4_FILE_MAX = 1024, OS_EXT4_PATH_COMPONENTS = 5,
        OS_EXT4_BULK_MAX = 8192 };
@@ -92,9 +95,22 @@ struct os_ext4_module_v1 {
         const struct os_ext4_path_v1 *path, const uint8_t expected_uuid[16],
         enum os_ext4_status_v1 *status, struct os_ext4_file_info_v1 *info,
         uint8_t *bytes, uint32_t capacity);
+#if OS_EXT4_RSC_CHECK
+    /* Opt-in Live tail, only while holding a full-size module reference.
+     * One serialized trusted BSP caller, disjoint kernel spans. Check only
+     * /usr/share/meridian/MERIDIAN.RSC against this Live boot's verified
+     * copy. Only two OK statuses indicate equality of the observed bytes.
+     * No bytes, snapshot, authorization, activation or handle are returned. */
+    enum os_partuuid_status_v1 (*check_live_rsc)(const char *key, uint32_t length,
+        const uint8_t expected_uuid[16], enum os_ext4_status_v1 *status);
+#endif
 };
 
 /* Private ABI. Valid, aligned, disjoint kernel buffers only. */
+#if OS_EXT4_RSC_CHECK
+enum os_ext4_status_v1 os_ext4_check_rsc_v1(const struct os_partition_view_v1 *view,
+                                            const uint8_t expected_uuid[16]);
+#endif
 enum os_ext4_status_v1 os_ext4_probe_v1(const struct os_partition_view_v1 *view,
                                         struct os_ext4_report_v1 *out);
 bool os_ext4_public_path_v1(const uint8_t *path, uint32_t length);

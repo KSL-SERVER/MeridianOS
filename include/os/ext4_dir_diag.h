@@ -4,14 +4,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#if OS_EXT4_DIR_DIAG
-struct os_dir_capture_v1;
+#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK
 
 /* Trusted serial BSP, opt-in Live only. Storage stamp reflects cached
  * eligibility of the single enumerated device; obtaining it performs
  * no device operation. No persistent borrow or authority. */
 struct os_ext4_dir_diag_stamp_v1 { uint64_t identity; uint32_t generation, sectors; };
 bool os_disk_ext4_dir_diag_stamp_v1(struct os_ext4_dir_diag_stamp_v1 *out);
+#endif
+
+#if OS_EXT4_DIR_DIAG
+struct os_dir_capture_v1;
 
 /* Valid aligned exclusive output and disjoint readable input spans.
  * Requires explicit GPT PARTUUID (36 bytes), canonical FS UUID bytes,

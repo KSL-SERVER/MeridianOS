@@ -102,6 +102,18 @@ const struct message *os_live_messages_v1(size_t *count) {
     return p;
 }
 
+#if OS_EXT4_RSC_CHECK
+uint32_t os_live_rsc_verified_size_v1(void) {
+    return source_kind == PRELOADED ? MRD_DATA_BYTES : 0;
+}
+
+bool os_live_rsc_matches_v1(uint32_t offset, const uint8_t *block, uint32_t bytes) {
+    if (source_kind != PRELOADED || !block || !bytes || bytes > 4096 ||
+        offset > MRD_DATA_BYTES || bytes > MRD_DATA_BYTES - offset) return false;
+    return match((const uint8_t *)&snapshot + offset, block, bytes);
+}
+#endif
+
 #ifdef OS_LIVE_RESOURCE_READ_V1
 int os_live_data_read_v1(enum os_live_entry_v1 entry, uint32_t offset,
                          uint8_t *dst, size_t capacity) {

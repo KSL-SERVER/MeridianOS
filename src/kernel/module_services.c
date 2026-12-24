@@ -24,6 +24,9 @@
 #include <os/partuuid.h>
 #include <os/ext4_probe.h>
 #include <os/ext4_dir_diag.h>
+#if OS_EXT4_RSC_CHECK
+#include "../resources/live.h"
+#endif
 #if OS_MBR_CHAIN_DIAG
 #include <os/mbr_diag.h>
 #endif
@@ -77,7 +80,7 @@ struct storage_module_v1 {
 #if OS_GPT_COPY_DIAG
     enum os_gpt_copy_status_v1 (*gpt_copy)(const struct os_install_disk_v1 *, struct os_gpt_copy_report_v1 *);
 #endif
-#if OS_EXT4_DIR_DIAG
+#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK
     bool (*ext4_dir_stamp)(struct os_ext4_dir_diag_stamp_v1 *);
 #endif
 };
@@ -112,7 +115,7 @@ static const struct storage_module_v1 storage = {
 #if OS_GPT_COPY_DIAG
     .gpt_copy = os_disk_gpt_copy_check_v1,
 #endif
-#if OS_EXT4_DIR_DIAG
+#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK
     .ext4_dir_stamp = os_disk_ext4_dir_diag_stamp_v1,
 #endif
 };
@@ -511,9 +514,56 @@ static enum os_partuuid_status_v1 list_public_ext4_dir(const char *key, uint32_t
     return rc;
 }
 
+#if OS_EXT4_RSC_CHECK
+struct rsc_check {
+    const uint8_t *uuid;
+    enum os_ext4_status_v1 status;
+    bool visited;
+};
+
+static void visit_rsc(const struct os_partition_view_v1 *view, void *context) {
+    struct rsc_check *check = context;
+    if (check->visited) { check->status = OS_EXT4_IO; return; }
+    check->visited = true;
+    check->status = os_ext4_check_rsc_v1(view, check->uuid);
+}
+
+static enum os_partuuid_status_v1 check_live_rsc(const char *key, uint32_t length,
+    const uint8_t uuid[16], enum os_ext4_status_v1 *status) {
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_INVALID;
+    if (!key || length != 36 || !uuid) return OS_PARTUUID_INVALID;
+    unsigned nonzero = 0, not_ff = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        nonzero |= uuid[i];
+        not_ff |= uuid[i] ^ 0xffu;
+    }
+    if (!nonzero || !not_ff) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_RSC_UNAVAILABLE;
+    const struct storage_module_v1 *blk = probe_storage;
+    struct os_ext4_dir_diag_stamp_v1 before, after;
+    if (!os_live_rsc_verified_size_v1() || !blk || blk->abi.size < sizeof(*blk) ||
+        !blk->inspect || !blk->ext4_dir_stamp || !blk->ext4_dir_stamp(&before) ||
+        !before.identity || !before.sectors)
+        return OS_PARTUUID_INCOMPLETE;
+    *status = OS_EXT4_IO;
+    struct rsc_check check = {.uuid = uuid, .status = OS_EXT4_IO};
+    const enum os_partuuid_status_v1 rc = blk->inspect(key, length, visit_rsc, &check);
+    if (rc != OS_PARTUUID_OK) return rc;
+    if (!blk->ext4_dir_stamp(&after) || before.identity != after.identity ||
+        before.generation != after.generation || before.sectors != after.sectors)
+        return OS_PARTUUID_INCOMPLETE;
+    *status = check.status;
+    return OS_PARTUUID_OK;
+}
+#endif
+
 static const struct os_ext4_module_v1 probe = {
     ABI(os_ext4_module_v1), inspect_ext4, read_public_ext4_file, read_public_ext4_path,
-    read_public_ext4_pair, read_public_ext4_bulk, list_public_ext4_dir, read_public_ext4_extent_data
+    read_public_ext4_pair, read_public_ext4_bulk, list_public_ext4_dir, read_public_ext4_extent_data,
+#if OS_EXT4_RSC_CHECK
+    .check_live_rsc = check_live_rsc
+#endif
 };
 #endif
 

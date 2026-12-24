@@ -88,6 +88,12 @@ cat --resource LANG 0 32
 
 若改变 `BUILD`，上表和输出路径中的 `build/` 随之改变，不写入报告。重新生成失败时不发布新报告，已有报告仍代表上一次成功生成的内容。摘要只供比较，不认证来源。预览不是安装清单，不创建目标目录、不应用权限、不加载配置，也不改变 Live 介质上的实际路径。目录用途与限制见[目标根卷布局](docs/design.md#目标根卷布局)。
 
+### 核对资料分区上的 TTY 资源副本
+
+`make LIVE_RESOURCES=1 EXT4_RSC_CHECK=1 iso usb` 在 Live 内核增加一项只读诊断。默认关闭，需要 `EXT4_PROBE=1` 和 `SHELL_LOCALE=1`。构建本身不创建资料分区，不复制或启用盘上的文件；普通系统不带该入口。
+
+仅可信内核客户可在串行上下文中按完整表长借用 [ext4 模块](include/os/ext4_probe.h)，向 `check_live_rsc` 提供 36 字节 GPT PARTUUID 与 16 字节规范序 FS UUID。它只核对上表的 `tty` 项，须本次 Live 已验证自身介质的资源副本。两个状态均为 OK 才表示本次读到的内容相同；没有 Shell 命令，不会自动检查、挂载或修复。见[限制](docs/design.md#目标根卷布局)。
+
 ## 独立 SDK 字节库
 
 当前 `make sdk` 和 `make sdk-dist` 只提供字节库及其配套文件。阶段 3 规划的 [C++ 与 Rust 图形 SDK](docs/design.md#显示与应用) 尚未发布，以下命令不会生成窗口客户端、控件库或用户态运行时。
