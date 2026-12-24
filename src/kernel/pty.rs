@@ -43,6 +43,11 @@ pub struct WatchToken { source: u64, status: u32, reserved: u32 }
 struct Watch { set: u64, source: u64 }
 #[cfg(os_pty_events)]
 const NO_WATCH: Watch = Watch { set: 0, source: 0 };
+#[cfg(os_pty_input_ready)]
+#[derive(Clone, Copy)]
+struct InputWatch { watch: Watch, submit: usize, echo: usize }
+#[cfg(os_pty_input_ready)]
+const NO_INPUT: InputWatch = InputWatch { watch: NO_WATCH, submit: 0, echo: 0 };
 #[cfg(os_pty_events)]
 const BUSY: u32 = 10;
 #[cfg(os_pty_events)]
@@ -129,6 +134,8 @@ struct Session {
     write_watch: Watch,
     #[cfg(os_pty_writable)]
     write_min: usize,
+    #[cfg(os_pty_input_ready)]
+    input: InputWatch,
 }
 impl Session {
     const fn new() -> Self {
@@ -138,11 +145,15 @@ impl Session {
             write_watch: NO_WATCH,
             #[cfg(os_pty_writable)]
             write_min: 0,
+            #[cfg(os_pty_input_ready)]
+            input: NO_INPUT,
         }
     }
     fn clear(&mut self) {
         #[cfg(os_pty_writable)]
         self.publish_write(EVENT_SOURCE_CLOSED);
+        #[cfg(os_pty_input_ready)]
+        self.publish_input(EVENT_SOURCE_CLOSED);
         self.master.clear(); self.slave.clear(); self.generation = 0;
         self.mode = 0; self.line.discard();
     }
@@ -153,6 +164,8 @@ impl Session {
         self.slave.publish(self.slave.readiness(self.master.open));
         #[cfg(os_pty_writable)]
         self.publish_write(self.writable(self.write_min));
+        #[cfg(os_pty_input_ready)]
+        self.publish_input(self.input_level(self.input));
     }
 
     #[cfg(os_pty_writable)]
@@ -172,6 +185,42 @@ impl Session {
             self.write_watch = NO_WATCH;
             self.write_min = 0;
         }
+    }
+
+    #[cfg(os_pty_input_ready)]
+    fn input_level(&self, input: InputWatch) -> u32 {
+        if !self.master.open || !self.slave.open { EVENT_SOURCE_CLOSED }
+        else if byte_ring::CAPACITY - self.slave.rx.len() >= input.submit &&
+                byte_ring::CAPACITY - self.master.rx.len() >= input.echo { EVENT_WRITABLE }
+        else { 0 }
+    }
+
+    #[cfg(os_pty_input_ready)]
+    fn publish_input(&mut self, flags: u32) {
+        let Watch { set, source } = self.input.watch;
+        if source == 0 { return; }
+        let owner = self.master.owner as usize as u64;
+        let result = unsafe { os_event_pty_write_level_v1(owner, set, source, flags) };
+        if result != 0 || flags == EVENT_SOURCE_CLOSED { self.input = NO_INPUT; }
+    }
+
+    // Canonical edits depend on the pending line, not queued byte values.
+    // Replay against empty scratch rings to distinguish transient pressure
+    // from a batch no amount of draining can accept. Keep only the counts;
+    // a later master edit or mode change retires this exact preview.
+    #[cfg(os_pty_input_ready)]
+    fn preview(&self, bytes: &[u8]) -> Result<InputWatch, u32> {
+        if self.mode == 0 { return Ok(InputWatch { submit: bytes.len(), ..NO_INPUT }); }
+        let mut scratch = Session::new();
+        scratch.mode = self.mode;
+        scratch.line = self.line;
+        let result = scratch.canonical(bytes);
+        let submit = scratch.slave.rx.len();
+        let echo = scratch.master.rx.len();
+        scratch.line.discard();
+        scratch.slave.rx.discard();
+        scratch.master.rx.discard();
+        result.map(|_| InputWatch { watch: NO_WATCH, submit, echo })
     }
 
     fn canonical(&mut self, bytes: &[u8]) -> Result<(), u32> {
@@ -319,6 +368,8 @@ pub unsafe extern "C" fn os_pty_write_v1(owner: *const c_void, h: Handle, bytes:
         let (_, peer) = s.ends(owner, h.side)?;
         if !peer.open { return Err(CLOSED); }
         if canonical { s.canonical(source)?; } else { send(&mut peer.rx, source)?; }
+        #[cfg(os_pty_input_ready)]
+        if canonical { s.publish_input(EVENT_SOURCE_CLOSED); }
         #[cfg(os_pty_events)]
         s.publish_readiness();
         Ok(())
@@ -370,7 +421,12 @@ pub unsafe extern "C" fn os_pty_set_input_v1(owner: *const c_void, h: Handle, mo
         let (_, peer) = s.ends(owner, h.side)?;
         if h.side != 2 { return Err(OWNER); }
         if !peer.open { return Err(CLOSED); }
-        if s.mode != mode { s.line.discard(); s.mode = mode; }
+        if s.mode != mode {
+            #[cfg(os_pty_input_ready)]
+            s.publish_input(EVENT_SOURCE_CLOSED);
+            s.line.discard();
+            s.mode = mode;
+        }
         Ok(())
     }).err().unwrap_or(OK)
 }
@@ -412,6 +468,30 @@ pub unsafe extern "C" fn os_pty_watch_writable_v1(owner: *const c_void, h: Handl
         if result.status != OK { return Err(event_status(result.status)); }
         s.write_watch = Watch { set, source: result.source };
         s.write_min = min as usize;
+        Ok(result)
+    }) {
+        Ok(result) => result,
+        Err(status) => WatchToken { source: 0, status, reserved: 0 },
+    }
+}
+
+#[cfg(os_pty_input_ready)]
+#[no_mangle]
+pub unsafe extern "C" fn os_pty_watch_input_v1(owner: *const c_void, h: Handle, set: u64,
+                                                bytes: u32, data: Data) -> WatchToken {
+    match guarded(|store| {
+        let s = store.view(owner, &h)?;
+        let (_, peer) = s.ends(owner, h.side)?;
+        if h.side != 1 || bytes == 0 || bytes as usize > MAX { return Err(INVALID); }
+        if !peer.open { return Err(CLOSED); }
+        s.publish_input(s.input_level(s.input));
+        if s.input.watch.source != 0 { return Err(BUSY); }
+        let source = data.data.get(..bytes as usize).ok_or(INVALID)?;
+        let mut input = s.preview(source)?;
+        let result = os_event_pty_write_bind_v1(owner as usize as u64, set, s.input_level(input));
+        if result.status != OK { return Err(event_status(result.status)); }
+        input.watch = Watch { set, source: result.source };
+        s.input = input;
         Ok(result)
     }) {
         Ok(result) => result,

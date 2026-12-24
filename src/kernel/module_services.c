@@ -1419,19 +1419,36 @@ extern struct os_pty_watch_v1 os_pty_watch_writable_v1(const void *, struct os_p
 #endif
 _Static_assert(OS_PTY_MODULE_READ_EVENTS_SIZE_V1 == 56 && sizeof(struct os_pty_module_v1) == 64,
                "PTY event prefixes v1");
+#if OS_PTY_INPUT_READY
+_Static_assert(offsetof(struct os_pty_input_module_v1, watch_input) == 64 &&
+               sizeof(struct os_pty_input_module_v1) == 72, "PTY input extension v1");
+extern struct os_pty_watch_v1 os_pty_watch_input_v1(const void *, struct os_pty_handle_v1,
+                                                    uint64_t, uint32_t, struct os_pty_data_v1);
+#define PTY_TABLE pty.base
+static const struct os_pty_input_module_v1 pty = {
+    .watch_input = os_pty_watch_input_v1,
+    .base = { .abi = ABI(os_pty_input_module_v1),
+#else
+#define PTY_TABLE pty
 static const struct os_pty_module_v1 pty = {
 #if OS_PTY_WRITABLE
     ABI(os_pty_module_v1),
-    .watch_writable = os_pty_watch_writable_v1,
 #elif OS_PTY_EVENTS
     { OS_MODULE_ABI_V1, OS_PTY_MODULE_READ_EVENTS_SIZE_V1 },
 #else
     { OS_MODULE_ABI_V1, offsetof(struct os_pty_module_v1, watch_readable) },
 #endif
+#endif
+#if OS_PTY_WRITABLE
+    .watch_writable = os_pty_watch_writable_v1,
+#endif
     .open = os_pty_open_v1, .write = os_pty_write_v1, .read = os_pty_read_v1,
     .close = os_pty_close_v1, .set_input = os_pty_set_input_v1,
 #if OS_PTY_EVENTS
     .watch_readable = os_pty_watch_readable_v1
+#endif
+#if OS_PTY_INPUT_READY
+    }
 #endif
 };
 #endif
@@ -1463,7 +1480,7 @@ static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_ACCOUNTS, 0, 0, 0, accounts, os_accounts_init_v1, os_accounts_fini_v1, 0),
 #endif
 #if OS_PTY_PAIRS
-    DESC(OS_MOD_PTY, 0, 0, 0, pty, os_pty_init_v1, os_pty_fini_v1, 0),
+    DESC(OS_MOD_PTY, 0, 0, 0, PTY_TABLE, os_pty_init_v1, os_pty_fini_v1, 0),
 #endif
 #if OS_CONFIG_SNAPSHOT
     DESC(OS_MOD_CONFIG, 0, 0, 0, config, os_config_init_v1, os_config_fini_v1, 0),

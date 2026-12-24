@@ -98,4 +98,29 @@ struct os_pty_module_v1 {
 /* Acquire only the required prefix, and check the optional function. */
 #define OS_PTY_MODULE_READ_EVENTS_SIZE_V1 ((uint32_t)offsetof(struct os_pty_module_v1, watch_writable))
 
+/* Optional v1 extension (PTY_INPUT_READY=1). Acquire this full size and
+ * check watch_input before use. The old table/prefixes do not change.
+ *
+ * The live master and event set must have the same trusted owner. One
+ * input watch per pair, independent of both read watches and the slave
+ * write watch. Pass the intended 1..64 byte master write. RAW watches the
+ * slave ring's room for that many bytes. In line modes the editor previews
+ * the exact batch against the current pending line, with both rings empty.
+ * INVALID input, or FULL even with empty rings, installs no source. Actual
+ * backpressure installs a source at level zero. WRITABLE means both the
+ * submitted lines and the echo would fit now. No byte is sent, reserved
+ * or retained by the watch. Retry the original write and check its result.
+ *
+ * Either close, provider stop or input mode change retires this source as
+ * SOURCE_CLOSED. In line modes ANY successful master write also retires
+ * the preview, even if it only edits a pending line. Remove that source
+ * and bind again for the next batch. Failed writes, unchanged mode, and
+ * reads never invalidate a preview. RAW watches survive successful writes.
+ * As with watch_readable, remove or close the set to reclaim the slot. */
+struct os_pty_input_module_v1 {
+    struct os_pty_module_v1 base;
+    struct os_pty_watch_v1 (*watch_input)(const void *owner, struct os_pty_handle_v1 master,
+                                         uint64_t set, uint32_t bytes, struct os_pty_data_v1 payload);
+};
+
 #endif

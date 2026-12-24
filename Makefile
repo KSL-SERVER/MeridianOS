@@ -529,6 +529,16 @@ else ifneq ($(PTY_WRITABLE),0)
 $(error PTY_WRITABLE must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_PTY_WRITABLE=$(PTY_WRITABLE)
+# Optional master transaction readiness; reuses the typed PTY write source.
+PTY_INPUT_READY ?= 0
+ifeq ($(PTY_INPUT_READY),1)
+ifneq ($(PTY_WRITABLE),1)
+$(error PTY_INPUT_READY=1 requires PTY_WRITABLE=1)
+endif
+SHELL_FLAGS += -DOS_PTY_INPUT_READY=1
+else ifneq ($(PTY_INPUT_READY),0)
+$(error PTY_INPUT_READY must be 0 or 1)
+endif
 RAMFS_FDS ?= $(SHELL_RAMFS)
 ifeq ($(RAMFS_FDS),1)
 ifneq ($(SHELL_RAMFS),1)
@@ -761,6 +771,10 @@ $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUS
 endif
 ifeq ($(PTY_WRITABLE),1)
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_writable
+endif
+ifeq ($(PTY_INPUT_READY),1)
+# The PTY unit is linked into Live twice. Keep the default provider unchanged.
+$(BUILD)/obj/src/kernel/pty.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_input_ready -C opt-level=s
 endif
 ifeq ($(PTY_LINE_CLEAR),1)
 $(BUILD)/obj/src/kernel/pty.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_line_clear

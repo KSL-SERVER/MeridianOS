@@ -16,7 +16,8 @@ enum {
     OS_EVENT_READABLE_V1 = 1, OS_EVENT_WRITABLE_V1 = 2,
     /* Provider-only terminal levels. PTY/pipe combine EOF with READABLE after
      * drain. SOURCE_CLOSED means the watched object retired, a watched
-     * writer lost its peer, or the provider stopped. */
+     * writer lost its peer, a PTY input preview expired (see pty.h),
+     * or the provider stopped. */
     OS_EVENT_EOF_V1 = 4, OS_EVENT_SOURCE_CLOSED_V1 = 8
 };
 enum {
