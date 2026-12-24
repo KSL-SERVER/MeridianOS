@@ -7,7 +7,7 @@
  * font data, not to the renderer. Keep the license with the glyphs in the
  * linked image, not only in a source comment.
  */
-struct shell_glyph { uint16_t code, rows[16]; };
+#include "../resources/types.h"
 static const struct {
     char license[4250];
     struct shell_glyph glyphs[504];

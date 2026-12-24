@@ -1,7 +1,9 @@
 #include <os/text.h>
 #include <stddef.h>
 #include <os/shell_modules.h>
-#if OS_SHELL_LOCALE
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+#include "../resources/live.h"
+#elif OS_SHELL_LOCALE
 #include "shell_glyphs.h"
 #endif
 
@@ -80,10 +82,16 @@ static unsigned slot(const struct os_text *text, unsigned row) {
 enum { WIDE_TAIL = 0xffff, WRAP_PAD = 0xfffe };
 static const uint16_t *wide_glyph(uint16_t code) {
 #if OS_SHELL_LOCALE
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+    size_t lo = 0, hi;
+    const struct shell_glyph *glyphs = os_live_glyphs_v1(&hi);
+#else
     size_t lo = 0, hi = sizeof shell_font.glyphs / sizeof shell_font.glyphs[0];
+    const struct shell_glyph *glyphs = shell_font.glyphs;
+#endif
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        const struct shell_glyph *g = &shell_font.glyphs[mid];
+        const struct shell_glyph *g = &glyphs[mid];
         if (code == g->code) return g->rows;
         if (code < g->code) hi = mid;
         else lo = mid + 1;

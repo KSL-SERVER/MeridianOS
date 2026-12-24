@@ -1106,7 +1106,7 @@ MEDIA_LAYOUT := $(LIVE)/bios-kernel.inc
 MEDIA_INCLUDE := $(LIVE)
 
 $(CD_STAGE2): src/boot/bios/stage2.asm $(MEDIA_LAYOUT) Makefile $(SHELL_CONFIG)
-	$(NASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(MEDIA_INCLUDE)/ $< -o $@
+	$(NASM) $(MRD_ASM) -DBOOT_CD=1 -f bin -Wall -Werror -I$(MEDIA_INCLUDE)/ $< -o $@
 
 # Optical image only: an El Torito CD is not a disk-emulation or hybrid USB image.
 $(ISO): $(MEDIA_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
@@ -1118,10 +1118,11 @@ $(ISO): $(MEDIA_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
 	  truncate -s %2048 "$$dir/root/bios-cd.img"; \
 	  truncate -s 16M "$$dir/root/esp.img"; \
 	  mkfs.vfat -F 16 -s 1 "$$dir/root/esp.img"; \
+	  $(call mrd_copy_fat,$$dir/root/esp.img); \
 	  mmd -i "$$dir/root/esp.img" ::/EFI ::/EFI/BOOT; \
 	  mcopy -i "$$dir/root/esp.img" '$(MEDIA_EFI)' ::/EFI/BOOT/; \
 	  $(call mrd_copy_dir,$$dir/root); \
-	  $(call mrd_copy_fat,$$dir/root/esp.img); \
+	  $(call mrd_verify_fat,$$dir/root/esp.img,16); \
 	  $(XORRISO) -as mkisofs -iso-level 3 $(if $(REPRO_ISO_DATE),--set_all_file_dates $(REPRO_ISO_DATE)) \
 	    -full-iso9660-filenames -volid MERIDIANOS \
 	    -b bios-cd.img -no-emul-boot -boot-load-size 4 -boot-info-table \
@@ -1132,6 +1133,7 @@ $(ISO): $(MEDIA_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
 	  awk '/^El Torito boot img :/ && $$6 == 1 && $$7 == "BIOS" && $$8 == "y" && $$9 == "none" && $$12 == 4 { b=1 } \
 	       /^El Torito boot img :/ && $$6 == 2 && $$7 == "UEFI" && $$8 == "y" && $$9 == "none" && $$12 == 32768 { e=1 } \
 	       END { exit !(b && e) }' "$$dir/catalog"; \
+	  $(mrd_verify_cd); \
 	  mv "$$dir/meridian.iso" '$@'
 
 # Raw USB disk, not the optical ISO. Use the same Live PE in the BIOS
@@ -1142,7 +1144,7 @@ $(USB_MBR): src/boot/bios/mbr.asm Makefile
 		-f bin -Wall -Werror $< -o $@
 
 $(USB_STAGE2): src/boot/bios/stage2.asm $(MEDIA_LAYOUT) Makefile $(SHELL_CONFIG)
-	$(NASM) -f bin -Wall -Werror -I$(MEDIA_INCLUDE)/ $< -o $@
+	$(NASM) $(MRD_ASM) $(if $(MRD_ASM),-DMRD_USB_BASE=$(USB_ESP_LBA) -DMRD_USB_SECTORS=$(USB_ESP_SECTORS)) -f bin -Wall -Werror -I$(MEDIA_INCLUDE)/ $< -o $@
 
 $(USB): $(TOOLS)/scripts/bios_image.py $(MEDIA_EFI) $(USB_MBR) $(USB_STAGE2) Makefile
 	@set -eu; dir=$$(mktemp -d '$(@D)/usb.XXXXXXXX'); trap 'rm -rf -- "$$dir"' EXIT; \
@@ -1152,11 +1154,12 @@ $(USB): $(TOOLS)/scripts/bios_image.py $(MEDIA_EFI) $(USB_MBR) $(USB_STAGE2) Mak
 	  truncate -s "$$prefix_bytes" "$$dir/prefix"; \
 	  truncate -s "$$esp_bytes" "$$dir/esp"; \
 	  mkfs.vfat --invariant -F 32 -S 512 -s 1 -h $(USB_ESP_LBA) "$$dir/esp"; \
+	  $(call mrd_copy_fat,$$dir/esp); \
 	  mmd -i "$$dir/esp" ::/EFI ::/EFI/BOOT; \
 	  mcopy -i "$$dir/esp" '$(MEDIA_EFI)' ::/EFI/BOOT/BOOTX64.EFI; \
 	  mcopy -i "$$dir/esp" ::/EFI/BOOT/BOOTX64.EFI "$$dir/efi-copy"; \
 	  cmp '$(MEDIA_EFI)' "$$dir/efi-copy"; \
-	  $(call mrd_copy_fat,$$dir/esp); \
+	  $(call mrd_verify_fat,$$dir/esp,32); \
 	  cat "$$dir/prefix" "$$dir/esp" > "$$dir/meridian.img"; \
 	  test "$$(wc -c < "$$dir/meridian.img")" -eq "$$(( prefix_bytes + esp_bytes ))"; \
 	  mv "$$dir/meridian.img" '$@'

@@ -1,4 +1,7 @@
 #include "uefi.h"
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+#include "uefi_live_data.h"
+#endif
 #include "loader.h"
 #if OS_UEFI_ROOT_OBSERVE
 #include "uefi_root_observe.h"
@@ -184,6 +187,12 @@ static efi_status get_image(struct efi_boot_services *services, void *handle,
         return EFI_LOAD_ERROR;
     boot->image_base = (uintptr_t)image->base;
     boot->image_size = image->size;
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+    /* Before GetMemoryMap and the first ExitBootServices attempt. No
+     * retries or objects in the final map depend on this transient file. */
+    const bool copied = read_live_data(services, image->device, map_buffer, sizeof map_buffer);
+    os_live_data_preload_v1(copied ? map_buffer : NULL, os_live_data_size_v1());
+#endif
     return 0;
 }
 

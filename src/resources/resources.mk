@@ -1,5 +1,5 @@
-# Offline Live data pipeline. This does not change the 112-byte boot record
-# or ask either firmware to resolve a path. No installer, disk or runtime I/O.
+# Optional Live data only; the ordinary PE, installer and 112-byte boot
+# record do not participate. Firmware readers never scan for another disk.
 LIVE_RESOURCES ?= 0
 RES := $(BUILD)/live-resources
 RES_TOOL := $(RES)/mrd-resource
@@ -16,7 +16,7 @@ live-resources:
 	@echo 'live-resources requires SHELL_LOCALE=1' >&2; exit 1
 endif
 
-$(RES)/catalog.o: src/resources/catalog.c src/boot/cksum.h src/kernel/locale_catalog.h \
+$(RES)/catalog.o: src/resources/catalog.c src/resources/types.h src/boot/cksum.h src/kernel/locale_catalog.h \
                   src/kernel/shell_glyphs.h include/os/shell_modules.h $(SHELL_CONFIG) $(RES_RULES)
 	@mkdir -p '$(@D)'
 	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror -c $< -o $@
@@ -25,7 +25,7 @@ $(RES)/libmeridian_manifest.rlib: src/resources/manifest.rs rust-toolchain.toml 
 	@mkdir -p '$(@D)'
 	$(RUSTC) --edition=2021 --crate-type=rlib --crate-name meridian_manifest -D warnings $< -o $@
 
-$(RES_TOOL): src/resources/bundle.rs $(RES)/catalog.o $(RES)/libmeridian_manifest.rlib $(RES_RULES)
+$(RES_TOOL): src/resources/bundle.rs src/resources/profile.rs $(RES)/catalog.o $(RES)/libmeridian_manifest.rlib $(RES_RULES)
 	$(RUSTC) --edition=2021 -D warnings --extern meridian_manifest=$(RES)/libmeridian_manifest.rlib \
 	  -C link-arg=$(RES)/catalog.o $< -o $@
 
@@ -43,31 +43,51 @@ $(LIVE)/resource-mode: mrd-resource-force
 	  if ! cmp -s "$$tmp" '$@'; then mv -f "$$tmp" '$@'; fi
 $(LIVE_EFI): $(LIVE)/resource-mode
 
+mrd_verify_fat = :
+mrd_verify_cd = :
 mrd_copy_dir = :
 mrd_copy_fat = :
 ifeq ($(LIVE_RESOURCES),1)
 ifneq ($(SHELL_LOCALE),1)
 $(error LIVE_RESOURCES=1 requires SHELL_LOCALE=1)
 endif
+$(RES)/mrd_header_v1.inc: private RESOURCE_KIND := header
 $(RES)/mrd_font_v1.inc: private RESOURCE_KIND := font
 $(RES)/mrd_locale_v1.inc: private RESOURCE_KIND := locale
-$(RES)/mrd_font_v1.inc $(RES)/mrd_locale_v1.inc: $(RES_FILE) mrd-resource-force | live-resources
+$(RES)/mrd_header_v1.inc $(RES)/mrd_font_v1.inc $(RES)/mrd_locale_v1.inc: $(RES_FILE) mrd-resource-force | live-resources
 	@set -eu; tmp=$$(mktemp '$@.XXXXXXXX'); trap 'rm -f "$$tmp"' EXIT; \
 	  $(RES_TOOL) $(RESOURCE_KIND) < '$(RES_FILE)' > "$$tmp"; \
 	  if test -L '$@' || ! cmp -s "$$tmp" '$@'; then mv -f "$$tmp" '$@'; fi
 
-$(LIVE)/resource-text.obj: $(RES)/mrd_font_v1.inc
-$(LIVE)/resource-locale.obj: $(RES)/mrd_locale_v1.inc
-$(LIVE)/resource-%.obj: src/kernel/%.c $(RES_RULES) $(SHELL_CONFIG)
+MRD_BOUNCE := 0x10000
+MRD_ASM = -DMRD_LIVE_BOUNCE=$(MRD_BOUNCE) -DMRD_DATA_BYTES=$$(wc -c < '$(RES_FILE)')
+MRD_CFLAGS := -DOS_LIVE_RESOURCE_PRELOAD_V1=1 -DMRD_LIVE_BOUNCE=$(MRD_BOUNCE)
+$(CD_STAGE2) $(USB_STAGE2): src/boot/bios/live_data.inc $(RES_FILE) $(RES_RULES) | live-resources
+$(LIVE)/resource-data.obj: src/resources/live.c $(RES)/mrd_header_v1.inc \
+                           $(RES)/mrd_font_v1.inc $(RES)/mrd_locale_v1.inc $(RES_RULES) $(SHELL_CONFIG)
 	@mkdir -p '$(@D)'
-	$(CLANG) -I$(RES) $(ARCH_FLAGS) $(CFLAGS) -DOS_LIVE_RESOURCE_TABLES_V1=1 \
+	$(CLANG) -I$(RES) $(ARCH_FLAGS) $(CFLAGS) -Oz -DOS_LIVE_RESOURCE_TABLES_V1=1 \
 	  -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
-DEPS += $(LIVE)/resource-text.d $(LIVE)/resource-locale.d
-LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/text.c.obj,$(LIVE)/resource-text.obj,$(LIVE_OBJECTS))
-LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/locale.c.obj,$(LIVE)/resource-locale.obj,$(LIVE_OBJECTS))
+$(LIVE)/resource-kernel-%.obj: src/kernel/%.c $(RES_RULES) $(SHELL_CONFIG)
+	@mkdir -p '$(@D)'
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(MRD_CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+$(LIVE)/resource-boot-%.obj: src/boot/%.c $(RES_RULES) $(SHELL_CONFIG)
+	@mkdir -p '$(@D)'
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) $(MRD_CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
+DEPS += $(addprefix $(LIVE)/resource-,data.d kernel-text.d kernel-locale.d boot-uefi.d boot-bios.d)
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/text.c.obj,$(LIVE)/resource-kernel-text.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/locale.c.obj,$(LIVE)/resource-kernel-locale.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/boot/uefi.c.obj,$(LIVE)/resource-boot-uefi.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/boot/bios.c.obj,$(LIVE)/resource-boot-bios.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS += $(LIVE)/resource-data.obj
 
-# Common bytes in the ISO directory, El Torito FAT16 and removable FAT32.
-# Keep the existing EFI file ahead of the data files and compare on readback.
+# Place data first so the limited BIOS reader uses only fixed sectors in
+# this build's own ESP. Reject unexpected extents instead of guessing them.
+mrd_verify_fat = $(RES_TOOL) fat$(2) < "$(1)"
+mrd_verify_cd = awk -v n=$$(($$(wc -c < "$$dir/root/bios-cd.img") / 2048)) \
+  '/^El Torito boot img :/ && $$6 == 1 { b=$$13 } \
+   /^El Torito boot img :/ && $$6 == 2 { e=$$13 } \
+   END { exit !(b > 0 && e == b + n) }' "$$dir/catalog"
 $(ISO) $(USB): $(RES_FILE) LICENSE src/resources/resources.mk | live-resources
 mrd_copy_dir = mkdir -p "$(1)/MERIDIAN"; \
   cp '$(RES_FILE)' "$(1)/MERIDIAN/MERIDIAN.RSC"; cp LICENSE "$(1)/MERIDIAN/LICENSE.TXT"; \

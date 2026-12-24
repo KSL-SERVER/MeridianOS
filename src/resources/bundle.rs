@@ -1,5 +1,6 @@
 // Offline producer for the existing, configured TTY tables. Not a firmware
 // program. All generated C tokens are fixed punctuation or numeric literals.
+mod profile;
 use meridian_manifest as m;
 use std::{env, ffi::{c_char, CStr}, io::{self, Read, Write}, process::ExitCode};
 
@@ -114,6 +115,9 @@ fn locale_table(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
 fn run(mode: &str) -> io::Result<()> {
     let (font, messages, count) = source()?;
     let trusted = m::Catalog { font: &font, messages: &messages, count };
+    if matches!(mode, "fat16" | "fat32") {
+        return profile::check(io::stdin().lock(), mode == "fat16", &bundle(&trusted));
+    }
     let mut bytes = Vec::new();
     if mode == "pack" {
         bytes = bundle(&trusted);
@@ -125,6 +129,12 @@ fn run(mode: &str) -> io::Result<()> {
     match mode {
         "pack" => out.write_all(&bytes)?,
         "check" => (),
+        "header" => {
+            writeln!(out, "#define MRD_DATA_BYTES {}u", bytes.len())?;
+            write!(out, "static const uint8_t expected_header[] = {{")?;
+            for byte in &bytes[..m::HEADER] { write!(out, "{byte},")?; }
+            writeln!(out, "}};")?;
+        }
         "font" => font_table(&mut out, checked.font)?,
         "locale" => locale_table(&mut out, checked.messages)?,
         _ => return Err(io::ErrorKind::InvalidInput.into()),
@@ -135,8 +145,8 @@ fn run(mode: &str) -> io::Result<()> {
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let mode = args.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
-    if args.next().is_some() || !matches!(&*mode, "pack" | "check" | "font" | "locale") {
-        eprintln!("usage: mrd-resource pack|check|font|locale (stdin/stdout)");
+    if args.next().is_some() || !matches!(&*mode, "pack" | "check" | "header" | "fat16" | "fat32" | "font" | "locale") {
+        eprintln!("usage: mrd-resource pack|check|header|fat16|fat32|font|locale (stdin/stdout)");
         return ExitCode::from(2);
     }
     if let Err(e) = run(&mode) {

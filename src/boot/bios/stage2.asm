@@ -72,6 +72,9 @@ org 0x8000
     call memory_map              ; Check both high ranges before any high writes.
     call read_kernel
     call set_video
+%ifdef MRD_DATA_BYTES
+    call mrd_live_data
+%endif
     call enable_a20
     mov si, msg_ready
     call serial_write
@@ -83,6 +86,10 @@ org 0x8000
     or eax, 1                   ; PE
     mov cr0, eax
     jmp dword CODE32:protected_entry
+
+%ifdef MRD_DATA_BYTES
+    %include "src/boot/bios/live_data.inc"
+%endif
 
 check_cpu:
     pushfd

@@ -8,7 +8,11 @@
 static unsigned current = OS_LANG_EN;
 static const char *const codes[] = {"", "en", "zh-CN", "zh-TW"};
 
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+#include "../resources/live.h"
+#else
 #include "locale_catalog.h"
+#endif
 
 static bool equal(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
@@ -30,7 +34,13 @@ const char *os_locale_name_v1(void) { return codes[current]; }
 
 const char *os_tr_language_v1(unsigned language, const char *english) {
     if (language != OS_LANG_ZH_CN && language != OS_LANG_ZH_TW) return english;
-    for (size_t i = 0; i < sizeof messages / sizeof messages[0]; ++i) {
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+    size_t count;
+    const struct message *messages = os_live_messages_v1(&count);
+#else
+    const size_t count = sizeof messages / sizeof messages[0];
+#endif
+    for (size_t i = 0; i < count; ++i) {
         const struct message *m = &messages[i];
         if (equal(english, m->english))
             return language == OS_LANG_ZH_CN ? m->simplified : m->traditional;

@@ -1,4 +1,7 @@
 #include "loader.h"
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+#include "../resources/live.h"
+#endif
 #include <os/log.h>
 #include <os/surface.h>
 #include <os/x86_power.h>
@@ -100,6 +103,11 @@ _Noreturn void os_bios_entry(const struct bios_e820_entry *map, uint32_t count,
     boot.framebuffer = *fb;
     if (!os_e820_map(&boot, map, count))
         os_panic("BIOS E820 map invalid");
+#ifdef OS_LIVE_RESOURCE_PRELOAD_V1
+    /* The stage's checked conventional-memory scratch, after its last
+     * firmware read. It is copied now, never retained by the consumer. */
+    os_live_data_preload_v1((const uint8_t *)(uintptr_t)MRD_LIVE_BOUNCE, os_live_data_size_v1());
+#endif
     bios_acpi(map, count);
     os_boot_enter(&boot);
 }

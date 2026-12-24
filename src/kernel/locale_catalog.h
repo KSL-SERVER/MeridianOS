@@ -1,7 +1,6 @@
 /* Shared by the locale module and the offline resource builder. */
-static const struct message {
-    const char *english, *simplified, *traditional;
-} messages[] = {
+#include "../resources/types.h"
+static const struct message messages[] = {
 #ifdef OS_LIVE_RESOURCE_TABLES_V1
 #include <mrd_locale_v1.inc>
 #else

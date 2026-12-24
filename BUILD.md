@@ -64,7 +64,7 @@ make LIVE_RESOURCES=1 iso usb
 
 `build/live-resources/MERIDIAN.RSC` 只有字体（含 OFL）和本次配置的三语表。启用时它既是构建 Live TTY 的输入，也原样放进 ISO 可见目录、El Torito FAT16 与 USB FAT32 的 `/MERIDIAN/`，旁附 `LICENSE.TXT`。单独构建 `live-resources` 不改变介质选项。切换配置请使用同一个 Make 命令传递相同选项，或使用不同构建目录。
 
-`check` 仅接受与同一次配置内置数据完全相同的文件；出错返回非零，不能用自制资源替换现有文本。若缓存损坏，换空白构建目录重建。启动不访问外置清单，缺少它不改变已生成的 PE；这不是固件预载或系统根文件树。参见[格式与兼容边界](docs/design.md#live-只读资源清单-v1)。
+`check` 仅接受与同一次配置内置数据完全相同的文件；出错返回非零，不能用自制资源替换现有文本。若缓存损坏，换空白构建目录重建。启用版只在引导期读取自身介质的固定资源文件，串口 `RSC v1: media copy verified` 表示已完整匹配并采用内存副本；缺失、布局不支持或数据不符则显示 `RSC v1: built-in fallback` 并保留原内嵌表。首次实际查询宽字形和翻译表时，诊断日志分别标明 `glyphs=media`、`messages=media` 或 `builtin`。不向其他盘搜索，也不修改安装介质。此项不提供完整系统树。参见[格式与兼容边界](docs/design.md#live-只读资源清单-v1)。
 
 ## 独立 SDK 字节库
 
