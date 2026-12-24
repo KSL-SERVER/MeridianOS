@@ -762,6 +762,15 @@ static void ramfs_watch_fini(void *ctx) {
     (void)ctx;
     os_vfs_ramfs_watch_stop_v1();
 }
+#if OS_RAMFS_SHELL_COMMIT
+/* Private built-in counterpart of the stop hook. Serialized TTY pump;
+ * no table pointer retained, registry lease consumed or provider reentry. */
+extern void os_vfs_ramfs_shell_committed_v1(const uint8_t *path, uint32_t len, bool created);
+void os_ramfs_shell_committed_v1(const uint8_t *path, uint32_t len, bool created) {
+    if (os_module_active_v1(OS_MOD_VFS))
+        os_vfs_ramfs_shell_committed_v1(path, len, created);
+}
+#endif
 #endif
 
 #if OS_SHELL_RAMFS

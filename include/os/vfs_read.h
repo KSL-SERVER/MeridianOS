@@ -291,7 +291,10 @@ struct os_vfs_module_v1 {
      * RAMFS_RENAME also enabled, either exact endpoint of a committed
      * rename_ramfs_noreplace or rename_ramfs_replace notifies. With
      * RAMFS_DELETE_NOTIFY enabled, remove_ramfs_if_current also notifies.
-     * Shell mv/rm, other writers, directory operations, ext4 and DATA do not notify.
+     * With RAMFS_SHELL_COMMIT, successful RAMFS Shell write and editor
+     * :wq also notify for non-reserved paths, including equal-byte saves.
+     * Shell touch/cp/mv/rm, other writers, directory operations, ext4 and
+     * DATA do not notify.
      *
      * READABLE means re-read with a new normal RAMFS snapshot, not that
      * the file necessarily still exists. Events carry no path, contents,
@@ -311,8 +314,9 @@ struct os_vfs_module_v1 {
      * file watch pool and event type, but uses distinct revision/ack
      * callbacks. The canonical RAMFS directory
      * (including /) must exist at bind; missing, non-directory and reserved
-     * paths return INVALID. Only VFS writes creating a regular direct child
-     * notify for writes. With RAMFS_RENAME also enabled, committed
+     * paths return INVALID. Only creation of a regular direct child via the
+     * above VFS writes or optional RAMFS_SHELL_COMMIT saves notifies for
+     * writes. With RAMFS_RENAME also enabled, committed
      * rename_ramfs_noreplace or rename_ramfs_replace notifies either exact direct parent, once
      * when both endpoints share it. Existing-file writes, other parents,
      * mkdir and Shell mv/rm do not notify. With RAMFS_DELETE_NOTIFY, a

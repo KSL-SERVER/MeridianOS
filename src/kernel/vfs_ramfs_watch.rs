@@ -189,6 +189,19 @@ fn request<T>(f: impl FnOnce(&mut Watches) -> Result<T, u32>) -> Result<T, u32> 
     guarded(|| try_state(|s| f(&mut s.watch)).unwrap_or(Err(BUSY))).unwrap_or(Err(CONTEXT))
 }
 
+/// # Safety
+/// Private RAMFS commit receipt, readable only for this synchronous call.
+/// A direct child may extend past the maximum watchable parent path.
+#[cfg(os_ramfs_shell_commit)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_ramfs_shell_committed_v1(path: *const u8, len: u32, created: bool) {
+    use super::vfs_read_abi as vfs;
+    if path.is_null() || len as usize > PATH_MAX + 1 + NAME_MAX { return; }
+    let file = unsafe { core::slice::from_raw_parts(path, len as usize) };
+    if vfs::ramfs_file_path(file) != vfs::OK { return; }
+    let _ = request(|pool| { pool.committed(file, created); Ok(()) });
+}
+
 fn watch_path(kind: Kind, path: &[u8]) -> bool {
     if !ramfs_fd_path(path) || path == b"/dev" || path.starts_with(b"/dev/") {
         return false;

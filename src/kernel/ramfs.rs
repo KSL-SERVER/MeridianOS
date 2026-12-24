@@ -234,6 +234,46 @@ fn word(input: &[u8]) -> (&[u8], &[u8]) {
 
 struct Place<'a> { parent: usize, name: &'a [u8], id: Option<usize> }
 
+// Per invocation, not a mailbox. Capture the published name under HELD,
+// including a maximum-length watchable parent and one direct child.
+#[cfg(os_ramfs_shell_commit)]
+struct ShellCommit {
+    path: [u8; vfs::PATH_MAX + 1 + NAME],
+    start: usize,
+    created: bool,
+}
+
+#[cfg(os_ramfs_shell_commit)]
+impl ShellCommit {
+    const EMPTY: Self = Self { path: [0; vfs::PATH_MAX + 1 + NAME], start: usize::MAX, created: false };
+
+    fn record(&mut self, fs: &Fs, mut id: usize, created: bool) {
+        let mut free = self.path.as_mut_slice();
+        while id != ROOT {
+            let Some(node) = fs.nodes.get(id) else { return; };
+            for &byte in node.name.bytes().iter().rev().chain(core::iter::once(&b'/')) {
+                // Too deep for any matching watch. Never match a suffix.
+                let Some((last, rest)) = free.split_last_mut() else { return; };
+                *last = byte;
+                free = rest;
+            }
+            id = node.parent;
+        }
+        self.start = free.len();
+        self.created = created;
+    }
+
+    fn publish(self) {
+        unsafe extern "C" {
+            fn os_ramfs_shell_committed_v1(path: *const u8, len: u32, created: bool);
+        }
+        if let Some(path) = self.path.get(self.start..) {
+            // SAFETY: the built-in adapter borrows this copy synchronously.
+            unsafe { os_ramfs_shell_committed_v1(path.as_ptr(), path.len() as u32, self.created); }
+        }
+    }
+}
+
 impl Fs {
     fn get(&self, id: usize) -> Result<&Node> { self.nodes.get(id).ok_or(Invalid) }
     fn get_mut(&mut self, id: usize) -> Result<&mut Node> { self.nodes.get_mut(id).ok_or(Invalid) }
@@ -559,7 +599,8 @@ impl Fs {
         Ok(true)
     }
 
-    fn edit(&mut self, tty: usize, line: &[u8], out: &Output) -> Result<()> {
+    fn edit(&mut self, tty: usize, line: &[u8], out: &Output,
+            #[cfg(os_ramfs_shell_commit)] receipt: &mut ShellCommit) -> Result<()> {
         let session = self.sessions.get_mut(tty).ok_or(Invalid)?;
         let draft = &mut session.draft;
         let body = &mut draft.body;
@@ -580,6 +621,8 @@ impl Fs {
                 Self::commit(self.nodes.get_mut(id).ok_or(Invalid)?,
                              self.file_stamps.get_mut(id).ok_or(Invalid)?, &mut self.last_file_id, draft)?;
                 self.end_edit(tty);
+                #[cfg(os_ramfs_shell_commit)]
+                receipt.record(self, id, found.is_none());
                 out.message(Saved);
             }
             b":p" => out.write(body.bytes()),
@@ -591,10 +634,11 @@ impl Fs {
         Ok(())
     }
 
-    fn command(&mut self, tty: usize, line: &[u8], out: &Output) -> Result<bool> {
+    fn command(&mut self, tty: usize, line: &[u8], out: &Output,
+               #[cfg(os_ramfs_shell_commit)] receipt: &mut ShellCommit) -> Result<bool> {
         let session = self.sessions.get(tty).ok_or(Invalid)?;
         if session.draft.kind == FILE {
-            self.edit(tty, line, out)?;
+            self.edit(tty, line, out, #[cfg(os_ramfs_shell_commit)] receipt)?;
             return Ok(true);
         }
         let cwd = session.cwd;
@@ -686,6 +730,8 @@ impl Fs {
                     }
                     if entry.kind == FILE {
                         self.publish_file(index, &mut entry)?;
+                        #[cfg(os_ramfs_shell_commit)]
+                        if cmd == b"write" { receipt.record(self, index, id.is_none()); }
                     } else {
                         *self.get_mut(index)? = entry;
                     }
@@ -765,10 +811,18 @@ pub unsafe extern "C" fn os_ramfs_command_v1(
     let bytes = unsafe { core::slice::from_raw_parts(line, len) };
     if !bytes.iter().all(|b| (b' '..=b'~').contains(b)) { return false; }
     let out = Output {lang, emit, ctx};
-    access(tty, |fs, i| match fs.command(i, bytes, &out) {
+    #[cfg(os_ramfs_shell_commit)]
+    let mut receipt = ShellCommit::EMPTY;
+    let handled = access(tty, |fs, i| match fs.command(i, bytes, &out,
+            #[cfg(os_ramfs_shell_commit)] &mut receipt) {
         Ok(handled) => handled,
         Err(msg) => { out.message(msg); true }
-    })
+    });
+    // The serialized TTY pump has not dispatched another command. HELD
+    // and every borrow of Fs are gone before entering the watch adapter.
+    #[cfg(os_ramfs_shell_commit)]
+    receipt.publish();
+    handled
 }
 
 /// # Safety

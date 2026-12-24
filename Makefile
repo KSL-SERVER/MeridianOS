@@ -667,6 +667,16 @@ SHELL_FLAGS += -DOS_RAMFS_WATCH_SHELL=1
 else ifneq ($(RAMFS_WATCH_SHELL),0)
 $(error RAMFS_WATCH_SHELL must be 0 or 1)
 endif
+# Also feed successful maintenance-Shell writes to the existing watches.
+RAMFS_SHELL_COMMIT ?= 0
+ifeq ($(RAMFS_SHELL_COMMIT),1)
+ifneq ($(RAMFS_WATCH_SHELL),1)
+$(error RAMFS_SHELL_COMMIT=1 requires RAMFS_WATCH_SHELL=1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_SHELL_COMMIT=1
+else ifneq ($(RAMFS_SHELL_COMMIT),0)
+$(error RAMFS_SHELL_COMMIT must be 0 or 1)
+endif
 # Trusted caller-owned versioned snapshot refresh; no shared content store.
 RAMFS_REFRESH ?= 0
 ifeq ($(RAMFS_REFRESH),1)
@@ -1087,6 +1097,9 @@ $(BUILD)/obj/src/kernel/vfs_read.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj
 endif
 ifeq ($(RAMFS_MULTI_WATCH),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_multi_watch
+endif
+ifeq ($(RAMFS_SHELL_COMMIT),1)
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_shell_commit
 endif
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
 ifeq ($(VFS_EXT4_DATA),1)
