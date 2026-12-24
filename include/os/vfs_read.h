@@ -112,8 +112,11 @@ struct os_vfs_trial_request_v1 {
  * backend I/O failure does not affect the snapshot. Read is positional,
  * clips to EOF, and accepts len <= 1024; offset > file size is RANGE.
  * With RAMFS_PAGES=1, RAMFS size may be up to 4096; use bounded reads,
- * not the size of a single transfer, to obtain a complete snapshot. A
- * large open can return FULL if no frame is available for its private copy.
+ * not the size of a single transfer, to obtain a complete snapshot.
+ * After the usual checks, simultaneous large RAMFS opens by the same
+ * owner can pin one immutable page for the same file, revision and length.
+ * Each handle remains independent. A miss can return FULL if no frame
+ * is available. The final close (or VFS stop) retires the shared page.
  * NULL dst is allowed for len=0. Unless noted, outputs change only on success. Pointers
  * must address valid nonoverlapping spans and any typed output be aligned.
  */

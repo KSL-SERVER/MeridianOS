@@ -1051,6 +1051,10 @@ $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_con
 endif
 ifeq ($(RAMFS_PAGES),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/ramfs_page.rs
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/vfs_ramfs_cache.rs
+# Keep both copies of the extended private provider bridge compact.
+# No change to default builds or to Rust, boot and driver flags.
+$(BUILD)/obj/src/kernel/module_services.c.obj $(LIVE)/module_services.obj: private CFLAGS += -Oz
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_pages
 endif
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: $(SHELL_CONFIG)

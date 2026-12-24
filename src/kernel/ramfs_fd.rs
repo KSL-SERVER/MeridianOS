@@ -1,5 +1,5 @@
 // Trusted serialized VFS callers only; no generic route, disk or loader.
-use super::{capture_regular, with_state, Slot, State, OWNER, RAMFS, STALE};
+use super::{capture_regular, with_state, Slot, HANDLES, RAMFS, STALE};
 use super::vfs_read_abi::{absolute_path, ramfs_fd_path, valid_out, INVALID, IO, OK, RANGE};
 
 const TRANSFER: usize = 64;
@@ -14,10 +14,8 @@ pub struct Read { status: i32, bytes: u32, data: [u8; TRANSFER] }
 const _: () = assert!(core::mem::size_of::<Fd>() == 8 &&
                      core::mem::size_of::<Opened>() == 16 && core::mem::size_of::<Read>() == 72);
 
-fn find(state: &mut State, owner: u64, fd: Fd) -> Result<&mut Slot, i32> {
-    if owner == 0 || fd.generation == 0 { return Err(INVALID); }
-    let slot = state.slots.iter_mut().find(|s| s.token == fd.generation && s.cursor.is_some()).ok_or(STALE)?;
-    if slot.owner != owner { return Err(OWNER); }
+fn find(slots: &mut [Slot; HANDLES], owner: u64, fd: Fd) -> Result<&mut Slot, i32> {
+    let slot = Slot::find(slots, owner, fd.generation, false)?;
     if slot.backend != RAMFS { return Err(IO); }
     Ok(slot)
 }
@@ -44,9 +42,11 @@ pub extern "C" fn os_ramfs_fd_read_v1(owner: u64, fd: Fd, len: u32) -> Read {
     let mut out = Read { status: OK, bytes: 0, data: [0; TRANSFER] };
     if !(1..=TRANSFER as u32).contains(&len) { out.status = RANGE; return out; }
     out.status = with_state(|state| {
-        let slot = match find(state, owner, fd) { Ok(slot) => slot, Err(e) => return e };
+        let slot = match find(&mut state.slots, owner, fd) { Ok(slot) => slot, Err(e) => return e };
         let Some(offset) = slot.cursor else { return STALE; };
-        let bytes = match slot.window(u64::from(offset), len) { Ok(bytes) => bytes, Err(e) => return e };
+        let bytes = match slot.window(u64::from(offset), len, #[cfg(os_ramfs_pages)] &state.pages) {
+            Ok(bytes) => bytes, Err(e) => return e,
+        };
         if bytes.is_empty() { return END; }
         let Some(dst) = out.data.get_mut(..bytes.len()) else { return IO; };
         dst.copy_from_slice(bytes);
@@ -60,8 +60,8 @@ pub extern "C" fn os_ramfs_fd_read_v1(owner: u64, fd: Fd, len: u32) -> Read {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn os_ramfs_fd_close_v1(owner: u64, fd: Fd) -> i32 {
-    with_state(|state| match find(state, owner, fd) {
-        Ok(slot) => { *slot = Slot::EMPTY; OK }
+    with_state(|state| match find(&mut state.slots, owner, fd) {
+        Ok(slot) => slot.close(#[cfg(os_ramfs_pages)] &mut state.pages),
         Err(e) => e,
     })
 }

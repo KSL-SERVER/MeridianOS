@@ -7,6 +7,8 @@ mod vfs_trial;
 mod vfs_dir;
 #[cfg(os_ramfs_pages)]
 mod ramfs_page;
+#[cfg(os_ramfs_pages)]
+mod vfs_ramfs_cache;
 #[cfg(os_ramfs_fds)]
 mod ramfs_fd;
 #[cfg(os_ramfs_notify)]
@@ -58,7 +60,7 @@ struct Slot {
     owner: u64,
     file: Snapshot,
     #[cfg(os_ramfs_pages)]
-    page: Option<(ramfs_page::Page, u32)>,
+    page: Option<vfs_ramfs_cache::Pin>,
     backend: u32,
     unix: UnixMeta,
     // None identifies the unchanged positional snapshot interface.
@@ -76,18 +78,51 @@ impl Slot {
 
     fn size(&self) -> u32 {
         #[cfg(os_ramfs_pages)]
-        if let Some((_, size)) = &self.page { return *size; }
+        if let Some(pin) = &self.page { return pin.size(); }
         self.file.len
     }
 
-    fn window(&self, offset: u64, len: u32) -> Result<&[u8], i32> {
+    #[cfg_attr(os_ramfs_pages, inline(never))]
+    fn window<'a>(&'a self, offset: u64, len: u32,
+                  #[cfg(os_ramfs_pages)] pages: &'a vfs_ramfs_cache::Pages) -> Result<&'a [u8], i32> {
         let size = u64::from(self.size());
         if offset > size { return Err(RANGE); }
         let start = offset as usize;
         let n = u64::from(len).min(size - offset) as usize;
         #[cfg(os_ramfs_pages)]
-        if let Some((page, _)) = &self.page { return page.data().get(start..start + n).ok_or(IO); }
+        if let Some(pin) = &self.page {
+            return pin.bytes(pages, self.owner)?.get(start..start + n).ok_or(IO);
+        }
         self.file.bytes.get(start..start + n).ok_or(IO)
+    }
+
+    #[cfg_attr(os_ramfs_pages, inline(never))]
+    fn close(&mut self, #[cfg(os_ramfs_pages)] pages: &mut vfs_ramfs_cache::Pages) -> i32 {
+        #[cfg(os_ramfs_pages)]
+        if let Some(pin) = &self.page {
+            if let Err(e) = pin.release(pages, self.owner) { return e; }
+        }
+        *self = Slot::EMPTY;
+        OK
+    }
+
+    // Nonzero tokens are unique across both handle kinds. Reject a wrong
+    // namespace before checking the owner, just as for an expired token.
+    #[inline(never)]
+    fn find(slots: &mut [Slot; HANDLES], owner: u64, token: u64,
+            positional: bool) -> Result<&mut Slot, i32> {
+        if token == 0 || owner == 0 { return Err(INVALID); }
+        let slot = slots.iter_mut().find(|s| s.token == token).ok_or(STALE)?;
+        if slot.positional() != positional { return Err(STALE); }
+        if slot.owner != owner { return Err(OWNER); }
+        Ok(slot)
+    }
+
+    fn positional(&self) -> bool {
+        #[cfg(os_ramfs_fds)]
+        { self.cursor.is_none() }
+        #[cfg(not(os_ramfs_fds))]
+        { true }
     }
 }
 
@@ -98,26 +133,10 @@ struct State {
     binding: Binding,
     dirs: [vfs_dir::Slot; vfs_dir::HANDLES],
     slots: [Slot; HANDLES],
+    #[cfg(os_ramfs_pages)]
+    pages: vfs_ramfs_cache::Pages,
     #[cfg(os_ramfs_notify)]
     watch: vfs_ramfs_watch::Watches,
-}
-
-impl State {
-    fn find(&mut self, owner: u64, token: u64) -> Result<&mut Slot, i32> {
-        if token == 0 || owner == 0 { return Err(INVALID); }
-        let slot = self.slots.iter_mut().find(|s| s.token == token && s.positional()).ok_or(STALE)?;
-        if slot.owner != owner { return Err(OWNER); }
-        Ok(slot)
-    }
-}
-
-impl Slot {
-    fn positional(&self) -> bool {
-        #[cfg(os_ramfs_fds)]
-        { self.cursor.is_none() }
-        #[cfg(not(os_ramfs_fds))]
-        { true }
-    }
 }
 
 struct Cell(UnsafeCell<State>);
@@ -127,6 +146,8 @@ unsafe impl Sync for Cell {}
 static STATE: Cell = Cell(UnsafeCell::new(State {
     issued: 0, data_mounted: false, trial: Trial::EMPTY, binding: Binding::EMPTY,
     slots: [const { Slot::EMPTY }; HANDLES],
+    #[cfg(os_ramfs_pages)]
+    pages: vfs_ramfs_cache::Pages::EMPTY,
     dirs: [const { vfs_dir::Slot::EMPTY }; vfs_dir::HANDLES],
     #[cfg(os_ramfs_notify)]
     watch: vfs_ramfs_watch::Watches::EMPTY,
@@ -157,9 +178,6 @@ unsafe extern "C" {
     fn os_vfs_provider_rename_replace_v1(from: *const u8, from_len: u32,
                                          to: *const u8, to_len: u32) -> i32;
     fn os_vfs_provider_snapshot_v1(backend: u32, path: *const u8, len: u32, file: *mut Snapshot) -> i32;
-    #[cfg(os_ramfs_pages)]
-    fn os_vfs_provider_ramfs_page_v1(path: *const u8, len: u32, dst: *mut u8,
-                                      capacity: u32, size: *mut u32) -> i32;
     #[cfg(not(os_ramfs_notify))]
     fn os_vfs_provider_atomic_write_v1(mode: u32, path: *const u8, len: u32,
                                        bytes: *const u8, bytes_len: u32) -> i32;
@@ -182,6 +200,8 @@ pub extern "C" fn os_vfs_reset_v1() {
         // An explicit binding is a namespace policy, not a descriptor.
         // Leave it latched but dead after stop/restart until explicit unbind.
         for slot in &mut state.slots { *slot = Slot::EMPTY; }
+        #[cfg(os_ramfs_pages)]
+        { state.pages = vfs_ramfs_cache::Pages::EMPTY; }
         for dir in &mut state.dirs { *dir = vfs_dir::Slot::EMPTY; }
         OK
     });
@@ -214,16 +234,12 @@ fn capture_regular<'a>(state: &'a mut State, owner: u64, backend: u32, path: &[u
         let rc = unsafe { os_vfs_provider_snapshot_v1(backend, path.as_ptr(), len, file) };
         #[cfg(os_ramfs_pages)]
         if rc == RANGE && backend == RAMFS {
-            // Only a large ordinary RAMFS file needs a private page. Do
-            // not retain any prefix from the fixed-size attempt.
-            let Some(mut page) = ramfs_page::Page::allocate() else { return FULL; };
-            let mut size = 0;
-            let status = unsafe { os_vfs_provider_ramfs_page_v1(path.as_ptr(), len,
-                page.data_mut().as_mut_ptr(), ramfs_page::PAGE as u32, &mut size) };
-            if status != OK { return status; }
-            if !(BYTES_MAX + 1..=ramfs_page::PAGE).contains(&(size as usize)) { return IO; }
+            // A validated RAMFS page and an empty fixed prefix leave no
+            // fallible work between obtaining the pin and publication.
             *file = Snapshot::EMPTY;
-            large = Some((page, size));
+            large = match state.pages.capture(owner, path) {
+                Ok(pin) => Some(pin), Err(e) => return e,
+            };
             return OK;
         }
         rc
@@ -515,8 +531,10 @@ pub unsafe extern "C" fn os_vfs_read_v1(
     if !valid_out(got) || (len != 0 && dst.is_null()) { return INVALID; }
     if len as usize > BYTES_MAX { return RANGE; }
     with_state(|state| {
-        let slot = match state.find(owner, token) { Ok(slot) => slot, Err(e) => return e };
-        let bytes = match slot.window(offset, len) { Ok(bytes) => bytes, Err(e) => return e };
+        let slot = match Slot::find(&mut state.slots, owner, token, true) { Ok(slot) => slot, Err(e) => return e };
+        let bytes = match slot.window(offset, len, #[cfg(os_ramfs_pages)] &state.pages) {
+            Ok(bytes) => bytes, Err(e) => return e,
+        };
         if !bytes.is_empty() {
             unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), bytes.len()); }
         }
@@ -527,8 +545,8 @@ pub unsafe extern "C" fn os_vfs_read_v1(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn os_vfs_close_v1(owner: u64, token: u64) -> i32 {
-    with_state(|state| match state.find(owner, token) {
-        Ok(slot) => { *slot = Slot::EMPTY; OK }
+    with_state(|state| match Slot::find(&mut state.slots, owner, token, true) {
+        Ok(slot) => slot.close(#[cfg(os_ramfs_pages)] &mut state.pages),
         Err(e) => e,
     })
 }
@@ -538,7 +556,7 @@ pub unsafe extern "C" fn os_vfs_stat_snapshot_v1(owner: u64, token: u64, out: *m
     if !valid_out(out) { return INVALID; }
     unsafe { out.write(Stat::EMPTY); }
     with_state(|state| {
-        let slot = match state.find(owner, token) { Ok(slot) => slot, Err(e) => return e };
+        let slot = match Slot::find(&mut state.slots, owner, token, true) { Ok(slot) => slot, Err(e) => return e };
         unsafe { out.write(Stat { size: slot.size(), backend: slot.backend, unix: slot.unix }); }
         OK
     })

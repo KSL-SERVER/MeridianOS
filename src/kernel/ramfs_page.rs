@@ -1,8 +1,32 @@
 // One exclusive identity-mapped frame, never lent to users or a device.
 // RAMFS and VFS use this only from their serialized kernel context (not IRQ).
 use core::ptr::NonNull;
+use super::vfs_read_abi::{FileStamp, BYTES_MAX};
 
 pub(super) const PAGE: usize = 4096; // OS_PAGE_SIZE
+pub(super) const MISS: i32 = 3; // private page lookup only
+pub(super) const MAX_KEYS: usize = 8;
+
+// Internal RAMFS provider ABI. A key describes the sole file page at
+// offset zero, never the physical address or authority to access a file.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub(super) stamp: FileStamp,
+    pub(super) size: u32,
+    pub(super) reserved: u32,
+}
+
+impl Key {
+    pub(super) const EMPTY: Self = Self { stamp: FileStamp::EMPTY, size: 0, reserved: 0 };
+
+    pub(super) fn large(&self) -> bool {
+        (BYTES_MAX + 1..=PAGE).contains(&(self.size as usize)) && self.reserved == 0
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<Key>() == 24 &&
+                      core::mem::offset_of!(Key, size) == 16);
 
 unsafe extern "C" {
     fn os_page_alloc() -> u64;

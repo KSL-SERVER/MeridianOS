@@ -866,24 +866,58 @@ pub unsafe extern "C" fn os_ramfs_snapshot_page_v1(
     if !vfs::valid_out(size) || dst.is_null() || capacity as usize != ramfs_page::PAGE {
         return vfs::INVALID;
     }
-    unsafe { size.write(0); }
+    let mut key = ramfs_page::Key::EMPTY;
+    let status = unsafe {
+        os_ramfs_cache_page_v1(path, len, dst, capacity, core::ptr::null(), 0, &mut key)
+    };
+    unsafe { size.write(key.size); }
+    status
+}
+
+/// Compare keys without transferring data, or fill a fresh private page.
+/// These are separate operations: a miss conveys no file identity that a
+/// subsequent fill can trust. Both re-resolve the path under the RAMFS lock.
+/// # Safety
+/// The private provider receives disjoint, valid spans, with either a
+/// bounded immutable key list or one exclusive complete destination page.
+#[cfg(os_ramfs_pages)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_cache_page_v1(
+    path: *const u8, len: u32, dst: *mut u8, capacity: u32,
+    known: *const ramfs_page::Key, count: u32, out: *mut ramfs_page::Key,
+) -> i32 {
+    use ramfs_page::{Key, MAX_KEYS, MISS, PAGE};
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    unsafe { out.write(Key::EMPTY); }
+    let keys = if dst.is_null() {
+        if capacity != 0 || known.is_null() || !known.is_aligned() ||
+            !(1..=MAX_KEYS).contains(&(count as usize)) { return vfs::INVALID; }
+        unsafe { core::slice::from_raw_parts(known, count as usize) }
+    } else {
+        if capacity as usize != PAGE || !known.is_null() || count != 0 { return vfs::INVALID; }
+        &[]
+    };
     let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
     let mut rc = vfs::BUSY;
     access(0, |fs, _| {
         rc = match current_object(fs, path) {
-            Ok(file) if (BLOCK + 1..=ramfs_page::PAGE).contains(&file.bytes.len()) => {
-                let bytes = file.bytes;
-                // This one critical section supplies the entire snapshot;
-                // never splice in bytes from a previous path lookup.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
-                    size.write(bytes.len() as u32);
+            Ok(file) => {
+                let key = Key { stamp: file.stamp, size: file.bytes.len() as u32, reserved: 0 };
+                if !key.large() { vfs::RANGE }
+                else if !keys.is_empty() && !keys.contains(&key) { MISS }
+                else {
+                    // A hit counts as a normal snapshot open. A failed
+                    // comparison does not read the body or touch atime.
+                    if keys.is_empty() {
+                        unsafe { core::ptr::copy_nonoverlapping(
+                            file.bytes.as_ptr(), dst, file.bytes.len()); }
+                    }
+                    unsafe { out.write(key); }
+                    #[cfg(os_ramfs_times)]
+                    file.times.read();
+                    vfs::OK
                 }
-                #[cfg(os_ramfs_times)]
-                file.times.read();
-                vfs::OK
             }
-            Ok(_) => vfs::RANGE,
             Err(e) => object_error(e),
         };
         true

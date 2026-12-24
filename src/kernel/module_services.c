@@ -571,6 +571,18 @@ static void locale_fini(void *ctx) {
 typedef int32_t ramfs_page_read_v1(const uint8_t *path, uint32_t len, uint8_t *dst,
                                    uint32_t capacity, uint32_t *size);
 extern ramfs_page_read_v1 os_ramfs_snapshot_page_v1;
+/* Private v1 cache extension. Keys belong only to pinned VFS snapshots;
+ * neither caller nor provider transfers a reference to file storage. */
+struct ramfs_page_key_v1 {
+    struct os_ramfs_file_stamp_v1 stamp;
+    uint32_t size, reserved;
+};
+_Static_assert(sizeof(struct ramfs_page_key_v1) == 24 &&
+               offsetof(struct ramfs_page_key_v1, size) == 16, "RAMFS page key");
+typedef int32_t ramfs_page_cache_v1(const uint8_t *, uint32_t, uint8_t *, uint32_t,
+                                    const struct ramfs_page_key_v1 *, uint32_t,
+                                    struct ramfs_page_key_v1 *);
+extern ramfs_page_cache_v1 os_ramfs_cache_page_v1;
 #endif
 
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
@@ -601,6 +613,9 @@ struct snapshot_files_v1 {
 #endif
 #if OS_RAMFS_TIMES
     os_file_times_v1 *times;
+#endif
+#if OS_RAMFS_PAGES
+    ramfs_page_cache_v1 *cache_page;
 #endif
 };
 #endif
@@ -661,6 +676,9 @@ static const struct snapshot_files_v1 ram = {
 #if OS_RAMFS_TIMES
     os_ramfs_query_times_v1,
 #endif
+#if OS_RAMFS_PAGES
+    os_ramfs_cache_page_v1,
+#endif
 };
 #endif
 
@@ -683,6 +701,9 @@ static const struct snapshot_files_v1 fat = {
     NULL,
 #endif
 #if OS_RAMFS_TIMES
+    NULL,
+#endif
+#if OS_RAMFS_PAGES
     NULL,
 #endif
 };
@@ -1283,10 +1304,16 @@ int32_t os_vfs_provider_snapshot_v1(uint32_t backend, const uint8_t *path, uint3
 }
 
 #if OS_RAMFS_PAGES
-/* RAMFS only. The VFS owns dst and never publishes a page on failure. */
-int32_t os_vfs_provider_ramfs_page_v1(const uint8_t *path, uint32_t len, uint8_t *dst,
-                                      uint32_t capacity, uint32_t *size) {
-    if (capacity != OS_PAGE_SIZE) return OS_VFS_INVALID;
+/* RAMFS only. Never satisfy an open from cached data alone. A provider
+ * with just the old page tail can still fill an unshareable copy. */
+int32_t os_vfs_provider_ramfs_cache_v1(
+    const uint8_t *path, uint32_t len, uint8_t *dst, uint32_t capacity,
+    const struct ramfs_page_key_v1 *known, uint32_t count, struct ramfs_page_key_v1 *out) {
+    enum { PAGE_MISS = 3 };
+    if (!out || (uintptr_t)out % _Alignof(struct ramfs_page_key_v1)) return OS_VFS_INVALID;
+    *out = (struct ramfs_page_key_v1){0};
+    if (dst ? capacity != OS_PAGE_SIZE || known || count :
+              capacity || !known || !count || count > 8) return OS_VFS_INVALID;
     struct os_module_ref_v1 ref;
     int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
                                   offsetof(struct snapshot_files_v1, snapshot_page) +
@@ -1294,7 +1321,17 @@ int32_t os_vfs_provider_ramfs_page_v1(const uint8_t *path, uint32_t len, uint8_t
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
-    int32_t status = files->snapshot_page ? files->snapshot_page(path, len, dst, capacity, size) : OS_VFS_UNAVAILABLE;
+    int32_t status = OS_VFS_UNAVAILABLE;
+    if (files->snapshot_page) {
+        if (ref.iface->size >= offsetof(struct snapshot_files_v1, cache_page) +
+                               sizeof(ramfs_page_cache_v1 *) && files->cache_page) {
+            status = files->cache_page(path, len, dst, capacity, known, count, out);
+            if (status == OS_VFS_OK && (!out->stamp.identity || !out->stamp.revision))
+                status = OS_VFS_IO;
+        } else {
+            status = dst ? files->snapshot_page(path, len, dst, capacity, &out->size) : PAGE_MISS;
+        }
+    }
     return os_module_release_v1(ref.token) == OS_MODULE_OK ? status : OS_VFS_IO;
 }
 #endif
