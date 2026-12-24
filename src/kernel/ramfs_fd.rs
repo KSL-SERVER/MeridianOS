@@ -1,5 +1,5 @@
 // Trusted serialized VFS callers only; no generic route, disk or loader.
-use super::{capture_snapshot, os_vfs_provider_snapshot_v1, with_state, Slot, State, OWNER, RAMFS, STALE};
+use super::{capture_regular, with_state, Slot, State, OWNER, RAMFS, STALE};
 use super::vfs_read_abi::{absolute_path, ramfs_fd_path, valid_out, INVALID, IO, OK, RANGE};
 
 const TRANSFER: usize = 64;
@@ -30,12 +30,11 @@ pub unsafe extern "C" fn os_ramfs_fd_open_v1(owner: u64, path: *const u8, len: u
     let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
     if !ramfs_fd_path(path) { return INVALID; }
     with_state(|state| {
-        let slot = match capture_snapshot(&mut state.slots, &mut state.issued, owner, RAMFS,
-            |file, _| unsafe { os_vfs_provider_snapshot_v1(RAMFS, path.as_ptr(), len, file) }) {
+        let slot = match capture_regular(state, owner, RAMFS, path) {
             Ok(slot) => slot, Err(e) => return e,
         };
         slot.cursor = Some(0);
-        unsafe { out.write(Opened { fd: Fd { generation: slot.token }, size: slot.file.len, reserved: 0 }); }
+        unsafe { out.write(Opened { fd: Fd { generation: slot.token }, size: slot.size(), reserved: 0 }); }
         OK
     })
 }

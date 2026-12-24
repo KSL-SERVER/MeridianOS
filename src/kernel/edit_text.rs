@@ -9,9 +9,15 @@ const INVALID: (&str, &str, &str) = (
     "Invalid line number or arguments. Draft unchanged.\n",
     "行号或参数无效，原文保留。\n", "行號或參數無效，原文保留。\n",
 );
+#[cfg(not(os_ramfs_pages))]
 const TOO_LARGE: (&str, &str, &str) = (
     "File exceeds 1024 bytes. Line rejected.\n",
     "文件超过 1024 字节，本行未写入。\n", "檔案超過 1024 位元組，本行未寫入。\n",
+);
+#[cfg(os_ramfs_pages)]
+const TOO_LARGE: (&str, &str, &str) = (
+    "File exceeds 4096 bytes. Line rejected.\n",
+    "文件超过 4096 字节，本行未写入。\n", "檔案超過 4096 位元組，本行未寫入。\n",
 );
 const EMPTY: (&str, &str, &str) = ("(empty)\n", "（空）\n", "（空）\n");
 

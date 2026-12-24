@@ -5,6 +5,8 @@ use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 mod vfs_read_abi;
 mod vfs_trial;
 mod vfs_dir;
+#[cfg(os_ramfs_pages)]
+mod ramfs_page;
 #[cfg(os_ramfs_fds)]
 mod ramfs_fd;
 #[cfg(os_ramfs_notify)]
@@ -55,6 +57,8 @@ struct Slot {
     token: u64,
     owner: u64,
     file: Snapshot,
+    #[cfg(os_ramfs_pages)]
+    page: Option<(ramfs_page::Page, u32)>,
     backend: u32,
     unix: UnixMeta,
     // None identifies the unchanged positional snapshot interface.
@@ -64,15 +68,25 @@ struct Slot {
 
 impl Slot {
     const EMPTY: Self = Self { token: 0, owner: 0, file: Snapshot::EMPTY,
+                              #[cfg(os_ramfs_pages)]
+                              page: None,
                               backend: 0, unix: UnixMeta::EMPTY,
                               #[cfg(os_ramfs_fds)]
                               cursor: None };
 
+    fn size(&self) -> u32 {
+        #[cfg(os_ramfs_pages)]
+        if let Some((_, size)) = &self.page { return *size; }
+        self.file.len
+    }
+
     fn window(&self, offset: u64, len: u32) -> Result<&[u8], i32> {
-        let size = self.file.len as u64;
+        let size = u64::from(self.size());
         if offset > size { return Err(RANGE); }
         let start = offset as usize;
         let n = u64::from(len).min(size - offset) as usize;
+        #[cfg(os_ramfs_pages)]
+        if let Some((page, _)) = &self.page { return page.data().get(start..start + n).ok_or(IO); }
         self.file.bytes.get(start..start + n).ok_or(IO)
     }
 }
@@ -143,6 +157,9 @@ unsafe extern "C" {
     fn os_vfs_provider_rename_replace_v1(from: *const u8, from_len: u32,
                                          to: *const u8, to_len: u32) -> i32;
     fn os_vfs_provider_snapshot_v1(backend: u32, path: *const u8, len: u32, file: *mut Snapshot) -> i32;
+    #[cfg(os_ramfs_pages)]
+    fn os_vfs_provider_ramfs_page_v1(path: *const u8, len: u32, dst: *mut u8,
+                                      capacity: u32, size: *mut u32) -> i32;
     #[cfg(not(os_ramfs_notify))]
     fn os_vfs_provider_atomic_write_v1(mode: u32, path: *const u8, len: u32,
                                        bytes: *const u8, bytes_len: u32) -> i32;
@@ -182,9 +199,38 @@ pub unsafe extern "C" fn os_vfs_open_v1(
 }
 
 fn snapshot_open(state: &mut State, owner: u64, backend: u32, path: &[u8], out: *mut Opened) -> i32 {
-    publish_snapshot(&mut state.slots, &mut state.issued, owner, backend, out, |file, _| unsafe {
-        os_vfs_provider_snapshot_v1(backend, path.as_ptr(), path.len() as u32, file)
-    })
+    let slot = match capture_regular(state, owner, backend, path) {
+        Ok(slot) => slot, Err(e) => return e,
+    };
+    unsafe { out.write(Opened { token: slot.token, size: slot.size(), reserved: 0 }); }
+    OK
+}
+
+fn capture_regular<'a>(state: &'a mut State, owner: u64, backend: u32, path: &[u8]) -> Result<&'a mut Slot, i32> {
+    #[cfg(os_ramfs_pages)]
+    let mut large = None;
+    let slot = capture_snapshot(&mut state.slots, &mut state.issued, owner, backend, |file, _| {
+        let len = path.len() as u32;
+        let rc = unsafe { os_vfs_provider_snapshot_v1(backend, path.as_ptr(), len, file) };
+        #[cfg(os_ramfs_pages)]
+        if rc == RANGE && backend == RAMFS {
+            // Only a large ordinary RAMFS file needs a private page. Do
+            // not retain any prefix from the fixed-size attempt.
+            let Some(mut page) = ramfs_page::Page::allocate() else { return FULL; };
+            let mut size = 0;
+            let status = unsafe { os_vfs_provider_ramfs_page_v1(path.as_ptr(), len,
+                page.data_mut().as_mut_ptr(), ramfs_page::PAGE as u32, &mut size) };
+            if status != OK { return status; }
+            if !(BYTES_MAX + 1..=ramfs_page::PAGE).contains(&(size as usize)) { return IO; }
+            *file = Snapshot::EMPTY;
+            large = Some((page, size));
+            return OK;
+        }
+        rc
+    })?;
+    #[cfg(os_ramfs_pages)]
+    { slot.page = large; }
+    Ok(slot)
 }
 
 fn publish_snapshot(slots: &mut [Slot; HANDLES], issued: &mut u64, owner: u64, backend: u32,
@@ -192,7 +238,7 @@ fn publish_snapshot(slots: &mut [Slot; HANDLES], issued: &mut u64, owner: u64, b
     let slot = match capture_snapshot(slots, issued, owner, backend, fill) {
         Ok(slot) => slot, Err(e) => return e,
     };
-    unsafe { out.write(Opened { token: slot.token, size: slot.file.len, reserved: 0 }); }
+    unsafe { out.write(Opened { token: slot.token, size: slot.size(), reserved: 0 }); }
     OK
 }
 
@@ -493,7 +539,7 @@ pub unsafe extern "C" fn os_vfs_stat_snapshot_v1(owner: u64, token: u64, out: *m
     unsafe { out.write(Stat::EMPTY); }
     with_state(|state| {
         let slot = match state.find(owner, token) { Ok(slot) => slot, Err(e) => return e };
-        unsafe { out.write(Stat { size: slot.file.len, backend: slot.backend, unix: slot.unix }); }
+        unsafe { out.write(Stat { size: slot.size(), backend: slot.backend, unix: slot.unix }); }
         OK
     })
 }

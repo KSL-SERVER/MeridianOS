@@ -84,7 +84,11 @@ static const struct message messages[] = {
     {"Output target is in use.\n", "目标正在使用。\n", "目標正在使用。\n"},
     {"Invalid output target.\n", "输出目标无效。\n", "輸出目標無效。\n"},
     {"Output file exceeds 1024 bytes.\n", "文件超过 1024 字节。\n", "檔案超過 1024 位元組。\n"},
+#if OS_RAMFS_PAGES
+    {"RAMFS has no free slot or page.\n", "RAMFS 无可用条目或内存页。\n", "RAMFS 無可用項目或記憶體頁。\n"},
+#else
     {"RAMFS has no free file slot.\n", "内存盘已满。\n", "記憶體磁碟已滿。\n"},
+#endif
     {"RAMFS output failed.\n", "RAMFS 输出失败。\n", "RAMFS 輸出失敗。\n"},
 #endif
     {"Echo expansion unavailable.\n", "不能展开设置项。\n", "不能展開變量。\n"},

@@ -95,6 +95,9 @@ struct os_vfs_trial_request_v1 {
  * Open captures an immutable snapshot. Later write/unlink, backend stop or
  * backend I/O failure does not affect the snapshot. Read is positional,
  * clips to EOF, and accepts len <= 1024; offset > file size is RANGE.
+ * With RAMFS_PAGES=1, RAMFS size may be up to 4096; use bounded reads,
+ * not the size of a single transfer, to obtain a complete snapshot. A
+ * large open can return FULL if no frame is available for its private copy.
  * NULL dst is allowed for len=0. Unless noted, outputs change only on success. Pointers
  * must address valid nonoverlapping spans and any typed output be aligned.
  */
@@ -208,7 +211,10 @@ struct os_vfs_module_v1 {
      * the same transaction, without adding delimiters. An active editor
      * reservation returns BUSY. A full provider rejects new leaves, but
      * updating an existing file needs no additional slot. The resulting
-     * file may contain up to 1024 bytes. NULL is allowed only for len=0.
+     * file may contain up to 1024 bytes. With RAMFS_PAGES=1, otherwise
+     * valid updates to a larger file return RANGE, not a truncation. A staged
+     * replacement may still need a free frame (FULL). NULL is allowed
+     * only for len=0.
      * Validation and reservation precede publication. Earlier snapshots
      * retain their original bytes and metadata. owner is a nonzero caller
      * label, not a credential. No write is dispatched for a bound ext4
@@ -343,6 +349,8 @@ struct os_vfs_module_v1 {
      * or return STALE (also if it is gone or no longer a regular file).
      * Comparisons do not pin or lock a file after return. All valid output
      * storage is zero on failure; bytes after len and reserved are zero.
+     * Capture and refresh report RANGE, never a truncated copy, for
+     * current RAMFS_PAGES files exceeding the fixed v1 output capacity.
      * The input path, expected and out spans must be valid and disjoint.
      * Does not retroactively associate a stamp with any older snapshot. */
     int32_t (*capture_ramfs_versioned)(uint64_t owner, const char *path, uint32_t len,

@@ -1,18 +1,20 @@
 #![no_std]
 
 // Stage 2 shell workspace, not the stage 3 persistent VFS. A node owns a
-// single fixed block. Directories store only a parent ID and a name. No
+// single bounded body (inline or one optional page). Directories store only a parent ID and a name. No
 // links: every non-root node has exactly one parent.
 use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 
 mod edit_text;
+#[cfg(os_ramfs_pages)]
+mod ramfs_page;
 mod remove_args;
 #[allow(dead_code)]
 mod vfs_read_abi;
 use vfs_read_abi as vfs;
 
 const SLOTS: usize = 32;
-const BLOCK: usize = 1024;
+const BLOCK: usize = vfs::BYTES_MAX; // fixed-size v1 writes, including the result of APPEND
 const TTYS: usize = 2;
 const NAME: usize = 31;
 const FILE: u8 = 1;
@@ -42,16 +44,71 @@ impl<const N: usize> Text<N> {
     }
 }
 
-#[derive(Copy, Clone)]
+#[cfg(not(os_ramfs_pages))]
+type Body = Text<BLOCK>;
+
+#[cfg(os_ramfs_pages)]
+struct Body {
+    page: Option<ramfs_page::Page>,
+    used: usize,
+}
+
+impl Body {
+    #[cfg(os_ramfs_pages)]
+    const EMPTY: Self = Self { page: None, used: 0 };
+
+    #[cfg(os_ramfs_pages)]
+    fn bytes(&self) -> &[u8] {
+        self.page.as_ref().and_then(|p| p.data().get(..self.used)).unwrap_or_default()
+    }
+
+    fn buffer(&mut self) -> Result<(&mut [u8], &mut usize)> {
+        #[cfg(os_ramfs_pages)]
+        {
+            if self.page.is_none() { self.page = ramfs_page::Page::allocate(); }
+            Ok((self.page.as_mut().ok_or(NoPage)?.data_mut(), &mut self.used))
+        }
+        #[cfg(not(os_ramfs_pages))]
+        { Ok((&mut self.data, &mut self.used)) }
+    }
+
+    fn push(&mut self, src: &[u8]) -> Result<()> {
+        if src.is_empty() { return Ok(()); }
+        let (data, used) = self.buffer()?;
+        let dst = data.get_mut(*used..*used + src.len()).ok_or(TooLarge)?;
+        dst.copy_from_slice(src);
+        *used += src.len();
+        Ok(())
+    }
+}
+
 struct Node {
     kind: u8,
     parent: usize,
     name: Text<NAME>,
-    body: Text<BLOCK>,
+    body: Body,
 }
 
 impl Node {
-    const EMPTY: Self = Self { kind: 0, parent: 0, name: Text::EMPTY, body: Text::EMPTY };
+    const EMPTY: Self = Self { kind: 0, parent: 0, name: Text::EMPTY, body: Body::EMPTY };
+
+    // Write into caller-owned staging instead of returning another
+    // potentially kilobyte-sized Result<Node> on the kernel stack.
+    fn copy_to(&self, dst: &mut Self) -> Result<()> {
+        #[cfg(os_ramfs_pages)]
+        {
+            let mut body = Body::EMPTY;
+            body.push(self.body.bytes())?;
+            dst.body = body;
+        }
+        #[cfg(not(os_ramfs_pages))]
+        { dst.body = self.body; }
+        dst.kind = self.kind;
+        dst.parent = self.parent;
+        dst.name = self.name;
+        Ok(())
+    }
+
     fn rename(&mut self, parent: usize, name: &[u8]) {
         self.parent = parent;
         self.name.used = 0;
@@ -62,7 +119,6 @@ impl Node {
     }
 }
 
-#[derive(Copy, Clone)]
 struct Session {
     cwd: usize,
     draft: Node, // kind == FILE only while editing; saved explicitly
@@ -84,6 +140,8 @@ struct Fs {
 enum Message {
     Syntax, Missing, Stale, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
     Full, VersionFull, TooLong, TooLarge, Cycle, Saved, Cancelled, Empty, Capacity,
+    #[cfg(os_ramfs_pages)]
+    NoPage,
 }
 
 use Message::*;
@@ -101,6 +159,8 @@ impl Message {
             Exists => ("Destination exists.\n", "目标已存在。\n", "目標已存在。\n"),
             Busy => ("In use.\n", "正在使用。\n", "正在使用。\n"),
             NotEmpty => ("Directory not empty.\n", "目录非空。\n", "目錄非空。\n"),
+            #[cfg(os_ramfs_pages)]
+            NoPage => ("No free RAMFS page.\n", "RAMFS 无可用内存页。\n", "RAMFS 無可用記憶體頁。\n"),
             Full => ("RAMFS full.\n", "内存盘已满。\n", "記憶體磁碟已滿。\n"),
             VersionFull => ("RAMFS file version exhausted.\n", "RAMFS 文件版本已用尽。\n", "RAMFS 檔案版本已用盡。\n"),
             TooLong => ("Name exceeds 31 bytes.\n", "名称超过 31 字节。\n", "名稱超過 31 位元組。\n"),
@@ -109,7 +169,10 @@ impl Message {
             Saved => ("Saved in RAM.\n", "已保存到内存。\n", "已儲存到記憶體。\n"),
             Cancelled => ("Edit cancelled.\n", "已取消编辑。\n", "已取消編輯。\n"),
             Empty => ("(empty)\n", "（空）\n", "（空）\n"),
+            #[cfg(not(os_ramfs_pages))]
             Capacity => (" slots used; 1024 bytes/file; volatile\n", " 项已用；每文件 1024 字节，重启清空\n", " 項已用；每檔案 1024 位元組，重啟清空\n"),
+            #[cfg(os_ramfs_pages)]
+            Capacity => (" slots used; 4096 bytes/file; volatile\n", " 项已用；每文件 4096 字节，重启清空\n", " 項已用；每檔案 4096 位元組，重啟清空\n"),
         };
         match lang { 2 => cn, 3 => tw, _ => en }
     }
@@ -216,23 +279,32 @@ impl Fs {
         self.nodes.iter().skip(1).filter(move |n| n.kind != 0 && n.parent == id)
     }
 
-    fn publish_file(&mut self, id: usize, node: Node) -> Result<()> {
-        let dst = self.nodes.get_mut(id).ok_or(Invalid)?;
-        let stamp = self.file_stamps.get_mut(id).ok_or(Invalid)?;
+    fn publish_file(&mut self, id: usize, node: &mut Node) -> Result<()> {
+        Self::commit(self.nodes.get_mut(id).ok_or(Invalid)?,
+                     self.file_stamps.get_mut(id).ok_or(Invalid)?, &mut self.last_file_id, node)
+    }
+
+    // Transfer a staged node (or a TTY draft) only after every fallible
+    // check. A failed save keeps both the old file and the editable draft.
+    #[inline(never)]
+    fn commit(dst: &mut Node, stamp: &mut vfs::FileStamp, last_id: &mut u64,
+              node: &mut Node) -> Result<()> {
         if node.kind != FILE || !matches!(dst.kind, 0 | FILE) ||
             (if dst.kind == FILE { !stamp.valid() } else { *stamp != vfs::FileStamp::EMPTY }) {
             return Err(Invalid);
         }
         if dst.kind == 0 {
-            let next = self.last_file_id.checked_add(1).ok_or(Full)?;
-            self.last_file_id = next;
+            let next = last_id.checked_add(1).ok_or(Full)?;
+            *last_id = next;
             *stamp = vfs::FileStamp { identity: next, revision: 1 };
         } else if !same(dst.body.bytes(), node.body.bytes()) {
             // Only different published bytes (including their length)
             // advance the revision. No wrap, and no failure after this.
             stamp.revision = stamp.revision.checked_add(1).ok_or(VersionFull)?;
         }
-        *dst = node;
+        #[cfg(os_ramfs_pages)]
+        if node.body.used == 0 { node.body.page = None; }
+        *dst = core::mem::replace(node, Node::EMPTY);
         Ok(())
     }
 
@@ -260,17 +332,22 @@ impl Fs {
             (vfs::WRITE_OVERWRITE | vfs::WRITE_APPEND, None) => self.free()?,
             _ => return Err(Invalid),
         };
-        // Assemble the entire fixed-size node before changing the tree.
-        // Replacement reuses its slot; no second file or allocation.
+        // Even with paged storage, v1 whole-file writers cannot truncate a
+        // larger file or produce a result beyond their fixed transfer limit.
+        let old = match place.id {
+            Some(i) => self.get(i)?.body.bytes(),
+            None => &[],
+        };
+        if old.len() > BLOCK { return Err(TooLarge); }
+        let prefix = if mode == vfs::WRITE_APPEND { old } else { &[] };
+        if bytes.len() > BLOCK - prefix.len() { return Err(TooLarge); }
+        // Stage the entire result before changing bytes or version.
         let mut staged = Node::EMPTY;
         staged.kind = FILE;
         staged.rename(place.parent, place.name);
-        if mode == vfs::WRITE_APPEND {
-            if let Some(old) = place.id { staged.body = self.get(old)?.body; }
-        }
-        if bytes.len() > BLOCK - staged.body.used { return Err(TooLarge); }
-        staged.body.append(bytes);
-        self.publish_file(id, staged)?;
+        staged.body.push(prefix)?;
+        staged.body.push(bytes)?;
+        self.publish_file(id, &mut staged)?;
         Ok(place.id.is_none())
     }
 
@@ -346,9 +423,10 @@ impl Fs {
             Ok(())
         } else {
             let free = self.free()?;
-            let mut copy = *self.get(id)?;
+            let mut copy = Node::EMPTY;
+            self.get(id)?.copy_to(&mut copy)?;
             copy.rename(parent, name);
-            self.publish_file(free, copy)
+            self.publish_file(free, &mut copy)
         }
     }
     #[cfg(os_ramfs_delete_notify)]
@@ -432,14 +510,15 @@ impl Fs {
                     Some(existing) => existing,
                     None => self.nodes.iter().position(|n| n.kind == 0).ok_or(Full)?,
                 };
-                let staged = *draft;
-                self.publish_file(id, staged)?;
-                // This is the same already validated TTY index.
-                if let Some(session) = self.sessions.get_mut(tty) { session.draft = Node::EMPTY; }
+                Self::commit(self.nodes.get_mut(id).ok_or(Invalid)?,
+                             self.file_stamps.get_mut(id).ok_or(Invalid)?, &mut self.last_file_id, draft)?;
                 out.message(Saved);
             }
             b":p" => out.write(body.bytes()),
-            _ => edit_text::command(&mut body.data, &mut body.used, line, out.lang, |bytes| out.write(bytes)),
+            _ => {
+                let (data, used) = body.buffer()?;
+                edit_text::command(data, used, line, out.lang, |bytes| out.write(bytes));
+            }
         }
         Ok(())
     }
@@ -504,42 +583,35 @@ impl Fs {
                     if self.get(i)?.kind == DIR { return Err(IsDir); }
                 }
                 if cmd == b"edit" {
+                    let source = match id {
+                        Some(i) => Some(self.nodes.get(i).ok_or(Invalid)?),
+                        None => None,
+                    };
                     let draft = &mut self.sessions.get_mut(tty).ok_or(Invalid)?.draft;
-                    if let Some(i) = id {
-                        *draft = *self.nodes.get(i).ok_or(Invalid)?;
+                    // An idle TTY owns Node::EMPTY. Prepare the body before
+                    // reserving the name, even for a new or empty file.
+                    if let Some(file) = source.filter(|n| n.body.used != 0) {
+                        file.copy_to(draft)?;
                     } else {
-                        *draft = Node::EMPTY;
+                        draft.body.buffer()?;
                         draft.kind = FILE;
                         draft.rename(parent, name);
                     }
                     out.write(draft.body.bytes());
                     out.write(edit_text::help(out.lang));
-                } else {
-                    let write_body = |entry: &mut Node| {
-                        if cmd == b"write" {
-                            // TTY line limit is strictly smaller than BLOCK.
-                            entry.body.used = 0;
-                            entry.body.append(tail);
-                            entry.body.append(b"\n");
-                        }
-                    };
-                    if let Some(index) = id {
-                        if cmd == b"write" {
-                            let mut entry = *self.get(index)?;
-                            write_body(&mut entry);
-                            self.publish_file(index, entry)?;
-                        }
+                } else if id.is_none() || cmd == b"write" {
+                    let index = match id { Some(i) => i, None => self.free()? };
+                    let mut entry = Node::EMPTY;
+                    entry.kind = if cmd == b"mkdir" { DIR } else { FILE };
+                    entry.rename(parent, name);
+                    if cmd == b"write" {
+                        entry.body.push(tail)?;
+                        entry.body.push(b"\n")?;
+                    }
+                    if entry.kind == FILE {
+                        self.publish_file(index, &mut entry)?;
                     } else {
-                        let index = self.free()?;
-                        let mut entry = Node::EMPTY;
-                        entry.kind = if cmd == b"mkdir" { DIR } else { FILE };
-                        entry.rename(parent, name);
-                        write_body(&mut entry);
-                        if entry.kind == FILE {
-                            self.publish_file(index, entry)?;
-                        } else {
-                            *self.get_mut(index)? = entry;
-                        }
+                        *self.get_mut(index)? = entry;
                     }
                 }
             }
@@ -548,15 +620,15 @@ impl Fs {
     }
 }
 
-// No allocation, panic glue or spin-waits. The TTY pump is single-threaded;
+// No panic glue or spin-waits. The TTY pump is single-threaded;
 // reject reentry (including from an output callback) without aliasing Fs.
 struct Storage(UnsafeCell<Fs>);
 // SAFETY: only access through access(), guarded by HELD.
 unsafe impl Sync for Storage {}
 static HELD: AtomicBool = AtomicBool::new(false);
 static FS: Storage = Storage(UnsafeCell::new(Fs {
-    nodes: [Node::EMPTY; SLOTS + 1],
-    sessions: [EMPTY_SESSION; TTYS],
+    nodes: [const { Node::EMPTY }; SLOTS + 1],
+    sessions: [const { EMPTY_SESSION }; TTYS],
     file_stamps: [vfs::FileStamp::EMPTY; SLOTS + 1],
     last_file_id: 0,
 }));
@@ -689,11 +761,45 @@ pub unsafe extern "C" fn os_ramfs_snapshot_v1(
         let result = fs.locate(ROOT, path, false)
             .and_then(|place| fs.get(place.id.ok_or(Missing)?));
         rc = match result {
+            Ok(node) if node.kind == FILE && node.body.used > BLOCK => vfs::RANGE,
             Ok(node) if node.kind == FILE => unsafe { &mut *out }.set(node.body.bytes()),
             Ok(_) => vfs::IS_DIR,
             Err(Missing) => vfs::NOT_FOUND,
             Err(NotDir) => vfs::NOT_DIR,
             Err(_) => vfs::INVALID,
+        };
+        true
+    });
+    rc
+}
+
+/// Private, pinned RAMFS provider tail for a complete large snapshot.
+/// # Safety
+/// The path, exclusive page and length output are valid and disjoint.
+#[cfg(os_ramfs_pages)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_snapshot_page_v1(
+    path: *const u8, len: u32, dst: *mut u8, capacity: u32, size: *mut u32,
+) -> i32 {
+    if !vfs::valid_out(size) || dst.is_null() || capacity as usize != ramfs_page::PAGE {
+        return vfs::INVALID;
+    }
+    unsafe { size.write(0); }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let mut rc = vfs::BUSY;
+    access(0, |fs, _| {
+        rc = match current_object(fs, path) {
+            Ok((_, bytes)) if (BLOCK + 1..=ramfs_page::PAGE).contains(&bytes.len()) => {
+                // This one critical section supplies the entire snapshot;
+                // never splice in bytes from a previous path lookup.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+                    size.write(bytes.len() as u32);
+                }
+                vfs::OK
+            }
+            Ok(_) => vfs::RANGE,
+            Err(e) => object_error(e),
         };
         true
     });
@@ -709,7 +815,8 @@ fn current_object<'f>(fs: &'f Fs, path: &[u8]) -> Result<(vfs::FileStamp, &'f [u
     let node = fs.get(id)?;
     if node.kind != FILE { return Err(IsDir); }
     let stamp = fs.file_stamps.get(id).copied().filter(|&id| id.valid()).ok_or(Invalid)?;
-    let bytes = node.body.data.get(..node.body.used).ok_or(Invalid)?;
+    let bytes = node.body.bytes();
+    if bytes.len() != node.body.used { return Err(Invalid); }
     Ok((stamp, bytes))
 }
 
@@ -758,14 +865,15 @@ pub unsafe extern "C" fn os_ramfs_capture_versioned_v1(
     let mut rc = vfs::BUSY;
     access(0, |fs, _| {
         rc = match current_object(fs,path) {
-            Ok((stamp, bytes)) if want.is_none_or(|w| w == stamp) => {
+            Ok((stamp, _)) if want.is_some_and(|w| w != stamp) => vfs::STALE,
+            Ok((_, bytes)) if bytes.len() > BLOCK => vfs::RANGE,
+            Ok((stamp, bytes)) => {
                 let out = unsafe { &mut *out };
                 for (dst, &byte) in out.bytes.iter_mut().zip(bytes) { *dst = byte; }
                 out.len = bytes.len() as u32;
                 out.stamp = stamp;
                 vfs::OK
             }
-            Ok(_) => vfs::STALE,
             Err(Missing | NotDir | IsDir) if want.is_some() => vfs::STALE,
             Err(e) => object_error(e),
         };
@@ -797,6 +905,7 @@ pub unsafe extern "C" fn os_ramfs_refresh_versioned_v1(
         let mut rc = vfs::BUSY;
         access(0, |fs, _| {
             rc = match current_object(fs, path) {
+                Ok((_, bytes)) if bytes.len() > BLOCK => vfs::RANGE,
                 Ok((stamp, bytes)) if stamp == previous && bytes.len() == size as usize => UNCHANGED,
                 Ok((stamp, bytes)) => {
                     if let Some((payload, tail)) = out.bytes.split_at_mut_checked(bytes.len()) {
@@ -995,6 +1104,8 @@ unsafe fn atomic_write(mode: u32, path: *const u8, len: u32,
             Err(IsDir) => vfs::IS_DIR,
             Err(Busy) => vfs::BUSY,
             Err(Full | VersionFull) => vfs::FULL,
+            #[cfg(os_ramfs_pages)]
+            Err(NoPage) => vfs::FULL,
             Err(Stale) => vfs::STALE,
             Err(Exists) => vfs::EXISTS,
             Err(TooLarge) => vfs::RANGE,

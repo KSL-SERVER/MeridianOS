@@ -638,6 +638,16 @@ else ifneq ($(RAMFS_DIR_FDS),0)
 $(error RAMFS_DIR_FDS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_DIR_FDS=$(RAMFS_DIR_FDS)
+# Optional volatile one-page RAMFS bodies and immutable large reads.
+RAMFS_PAGES ?= 0
+ifeq ($(RAMFS_PAGES),1)
+ifneq ($(SHELL_RAMFS),1)
+$(error RAMFS_PAGES=1 requires SHELL_RAMFS=1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_PAGES=1
+else ifneq ($(RAMFS_PAGES),0)
+$(error RAMFS_PAGES must be 0 or 1)
+endif
 ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
 ifeq ($(REPRODUCIBLE),1)
 # CodeView records both the compilation directory and S_OBJNAME. Pass the
@@ -959,6 +969,10 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_refres
 endif
 ifeq ($(SHELL_RAMFS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_conditional
+endif
+ifeq ($(RAMFS_PAGES),1)
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/ramfs_page.rs
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_pages
 endif
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: $(SHELL_CONFIG)
 $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs

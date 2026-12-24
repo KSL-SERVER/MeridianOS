@@ -13,6 +13,9 @@
 #include <os/shell_tools.h>
 #include <os/locale.h>
 #include <os/ramfs.h>
+#if OS_RAMFS_PAGES
+#include <os/memory.h>
+#endif
 #include <os/scheduler.h>
 #include <os/fat32.h>
 #include <os/fat32_diag.h>
@@ -564,6 +567,12 @@ static void locale_fini(void *ctx) {
 }
 #endif
 
+#if OS_RAMFS_PAGES
+typedef int32_t ramfs_page_read_v1(const uint8_t *path, uint32_t len, uint8_t *dst,
+                                   uint32_t capacity, uint32_t *size);
+extern ramfs_page_read_v1 os_ramfs_snapshot_page_v1;
+#endif
+
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
 /* Extend the provider privately; old Shell consumers keep their exact v1
  * table type and minimum prefix sizes. */
@@ -586,6 +595,9 @@ struct snapshot_files_v1 {
 #endif
 #if OS_RAMFS_REFRESH
     os_file_refresh_v1 *refresh;
+#endif
+#if OS_RAMFS_PAGES
+    ramfs_page_read_v1 *snapshot_page;
 #endif
 };
 #endif
@@ -640,6 +652,9 @@ static const struct snapshot_files_v1 ram = {
 #if OS_RAMFS_REFRESH
     os_ramfs_refresh_versioned_v1,
 #endif
+#if OS_RAMFS_PAGES
+    os_ramfs_snapshot_page_v1,
+#endif
 };
 #endif
 
@@ -656,6 +671,9 @@ static const struct snapshot_files_v1 fat = {
     NULL,
 #endif
 #if OS_RAMFS_REFRESH
+    NULL,
+#endif
+#if OS_RAMFS_PAGES
     NULL,
 #endif
 };
@@ -1052,7 +1070,8 @@ static int32_t refresh_ramfs_versioned(uint64_t owner, const char *path, uint32_
     if (owner && os_scheduler_service_context_v1()) {
         struct os_module_ref_v1 ref;
         const int acquired = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
-                                                   sizeof(struct snapshot_files_v1), &ref);
+                                                   offsetof(struct snapshot_files_v1, refresh) +
+                                                       sizeof(os_file_refresh_v1 *), &ref);
         if (acquired != OS_MODULE_OK) {
             status = acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
         } else {
@@ -1194,9 +1213,28 @@ int32_t os_vfs_provider_snapshot_v1(uint32_t backend, const uint8_t *path, uint3
     }
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
     int32_t status = files->snapshot ? files->snapshot(path, len, out) : OS_VFS_UNAVAILABLE;
+#if OS_RAMFS_PAGES
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK && backend == OS_VFS_RAMFS_V1) return OS_VFS_IO;
+#else
     (void)os_module_release_v1(ref.token);
+#endif
     return status;
 }
+
+#if OS_RAMFS_PAGES
+/* RAMFS only. The VFS owns dst and never publishes a page on failure. */
+int32_t os_vfs_provider_ramfs_page_v1(const uint8_t *path, uint32_t len, uint8_t *dst,
+                                      uint32_t capacity, uint32_t *size) {
+    if (capacity != OS_PAGE_SIZE) return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    int32_t status = files->snapshot_page ? files->snapshot_page(path, len, dst, capacity, size) : OS_VFS_UNAVAILABLE;
+    return os_module_release_v1(ref.token) == OS_MODULE_OK ? status : OS_VFS_IO;
+}
+#endif
 int32_t os_vfs_provider_directory_v1(uint32_t backend, const uint8_t *path, uint32_t len,
                                      struct os_dir_capture_v1 *out) {
     uint32_t module;

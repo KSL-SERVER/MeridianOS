@@ -177,7 +177,11 @@ static void echo_redirect(struct os_shell *s, const char *text) {
     case OS_VFS_OK: msg(s, "Saved to RAMFS.\n"); break;
     case OS_VFS_BUSY: msg(s, "Output target is in use.\n"); break;
     case OS_VFS_RANGE: msg(s, "Output file exceeds 1024 bytes.\n"); break;
+#if OS_RAMFS_PAGES
+    case OS_VFS_FULL: msg(s, "RAMFS has no free slot or page.\n"); break;
+#else
     case OS_VFS_FULL: msg(s, "RAMFS has no free file slot.\n"); break;
+#endif
     case OS_VFS_READ_ONLY: case OS_VFS_UNAVAILABLE: msg(s, "RAMFS output unavailable.\n"); break;
     case OS_VFS_INVALID: case OS_VFS_IS_DIR: case OS_VFS_NOT_DIR: case OS_VFS_NOT_FOUND:
         msg(s, "Invalid output target.\n"); break;
