@@ -1,0 +1,5 @@
+Name: Meridian OS arena
+Description: Static x86-64 SysV caller-backed byte allocation (requires --sysroot)
+Version: 1
+Cflags: -isystem=/usr/include
+Libs: -L=/usr/lib -lmeridian_arena_v1

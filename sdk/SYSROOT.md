@@ -35,3 +35,26 @@ nm -u normalize.o
 - 结果应是 x86-64 ELF64 的 `REL` 对象，入口值和程序头数量均为 0。`-r` 单独不能保证引用已解析；必须确认 `nm -u` 成功且无输出。若缺头、库或绑定，先核对复制目录，不能用宿主版本填补。
 
 这只是静态组件的交叉编译目录。它不提供可执行程序布局、启动对象、系统调用、完整 libc、C++ 标准库、Rust 工具链或 Meridian OS 用户态运行环境。
+
+## 可选的版本查询
+
+`usr/lib/pkgconfig/` 提供三个独立的库描述。每个包的 `Version` 是对应头文件声明的预览 C ABI 主版本，不是系统版本或软件发布号。`meridian-bytes` 还提供扩展版本 `text_abi`。这只是构建时查询，不核对二进制内容，也不探测运行中的系统。
+
+已安装 pkgconf 的宿主可在上例编译之前执行以下命令（使用 1.8.1 验证）。沿用上面的绝对路径 `SYSROOT`，在同一工作目录中操作：
+
+```sh
+(
+    set -e
+    export PKG_CONFIG_PATH="$SYSROOT/usr/lib/pkgconfig"
+    set -- 'meridian-scope = 1' 'meridian-arena = 1' 'meridian-bytes = 1'
+    pkgconf --env-only --print-errors --exists "$@"
+    pkgconf --env-only --modversion "$@"
+    pkgconf --env-only --variable=text_abi meridian-bytes
+    pkgconf --env-only --static --cflags "$@" > sdk-includes.rsp
+    pkgconf --env-only --static --libs "$@" > sdk-libs.rsp
+)
+```
+
+`--env-only` 把模块查找限定到上面指定的目录。三个主版本和文本扩展版本当前均为 1；若要求 `meridian-bytes >= 2`，查询应失败。失败时停止，不能沿用旧的响应文件。
+
+查询成功后，C 和 C++ 命令把 `-isystem=/usr/include` 换成 `@sdk-includes.rsp`。链接时移除 `-L=/usr/lib`，把对象之后的三个 `-l` 参数一起换成 `@sdk-libs.rsp`。两处都要保留 `--sysroot="$SYSROOT"`，目标路径由 Clang 和 ld.lld 解析，不在宿主直接查找 `/usr`。Rust 的编译方式和最后的 `nm -u` 检查不变。

@@ -762,12 +762,14 @@ sdk-lines: sdk sdk-scope sdk-arena
 # ship neither host tools nor startup objects nor a Rust toolchain sysroot.
 SDK_ROOT_USR := $(BUILD)/sdk-sysroot/usr
 SDK_ROOT_SHARE := $(SDK_ROOT_USR)/share/meridian
+SDK_ROOT_PC := meridian-bytes.pc meridian-arena.pc meridian-scope.pc
 .PHONY: sdk-sysroot
 sdk-sysroot: sdk sdk-scope sdk-arena
-	@mkdir -p "$(SDK_ROOT_USR)/include/meridian" "$(SDK_ROOT_USR)/lib" \
+	@mkdir -p "$(SDK_ROOT_USR)/include/meridian" "$(SDK_ROOT_USR)/lib/pkgconfig" \
 	    "$(SDK_ROOT_SHARE)/rust" "$(SDK_ROOT_SHARE)/examples/lines" "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)"
 	cp -p "$(SDK_ABI_HEADER)" "$(SDK_BYTES_HEADER)" "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_ROOT_USR)/include/meridian/"
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_ROOT_USR)/lib/"
+	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_ROOT_PC)) "$(SDK_ROOT_USR)/lib/pkgconfig/"
 	cp -p sdk/rust/bytes_v1.rs "$(SDK_SCOPE_RUST_FFI)" $(SDK_ARENA_RUST) "$(SDK_ROOT_SHARE)/rust/"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES)) "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)/"
 	cp -p $(addprefix sdk/examples/lines/,$(SDK_LINES_INPUTS)) "$(SDK_ROOT_SHARE)/examples/lines/"
