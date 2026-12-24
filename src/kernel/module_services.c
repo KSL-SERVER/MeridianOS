@@ -1015,6 +1015,46 @@ static int32_t open_ext4(uint64_t owner, uint32_t flags, const char *key, uint32
                          const char *path, uint32_t path_len, struct os_vfs_opened_v1 *out) {
     return os_vfs_open_ext4_impl_v1(owner, flags, key, key_len, path, path_len, out, ext4_snapshot);
 }
+
+#if OS_VFS_EXT4_DATA
+extern int32_t os_vfs_open_ext4_data_v1(uint64_t, uint32_t, const char *, uint32_t,
+    const uint8_t *, const char *, uint32_t, struct os_vfs_opened_v1 *);
+
+/* The VFS lends an unpublished, exclusive buffer until the provider and
+ * module release have both succeeded. No disk or directory is retained. */
+int32_t os_vfs_provider_ext4_data_v1(const char *key, const uint8_t *uuid,
+    const uint8_t *path, uint32_t length, uint8_t *bytes, uint32_t capacity,
+    uint32_t *size, struct os_vfs_unix_meta_v1 *meta) {
+    if (capacity != OS_EXT4_BULK_MAX) return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    const struct os_ext4_module_v1 *ext4;
+    const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+        offsetof(struct os_ext4_module_v1, read_public_extent_data) + sizeof(ext4->read_public_extent_data), &ref);
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    ext4 = (const void *)ref.iface;
+    struct os_ext4_file_info_v1 info = {0};
+    int32_t result = OS_VFS_UNAVAILABLE;
+    if (ext4->read_public_extent_data) {
+        const struct os_ext4_path_v1 request = {path, length, 0};
+        enum os_ext4_status_v1 fs = OS_EXT4_IO;
+        const enum os_partuuid_status_v1 partition =
+            ext4->read_public_extent_data(key, 36, &request, uuid, &fs, &info, bytes, capacity);
+        result = ext4_vfs_status(partition, fs);
+    }
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
+    if (result != OS_VFS_OK) return result;
+    for (unsigned i = 0; i < sizeof(info.uuid); ++i)
+        if (info.uuid[i] != uuid[i]) return OS_VFS_UNVERIFIED;
+    if (info.inode < 11 || info.inode > 32768 || info.mode > 0777 || !(info.mode & 0004))
+        return OS_VFS_IO;
+    if (info.mode & 0111) return OS_VFS_UNSUPPORTED;
+    *meta = (struct os_vfs_unix_meta_v1){OS_VFS_STAT_UNIX_V1, info.uid, info.gid, info.mode};
+    *size = info.size;
+    return OS_VFS_OK;
+}
+#endif
+
 typedef int32_t os_vfs_trial_fill_v1(const struct os_vfs_trial_request_v1 *,
                                       struct os_file_snapshot_v1 [2], uint8_t uuid[16], struct os_vfs_unix_meta_v1 [2]);
 extern int32_t os_vfs_select_trial_impl_v1(const struct os_vfs_trial_request_v1 *, uint64_t *,
@@ -1405,11 +1445,16 @@ static const struct os_vfs_module_v1 vfs = {
 #endif
 #if OS_RAMFS_REFRESH
     refresh_ramfs_versioned,
-#elif OS_RAMFS_TIMES
+#elif OS_RAMFS_TIMES || OS_VFS_EXT4_DATA
     NULL, /* preserve the existing refresh slot */
 #endif
 #if OS_RAMFS_TIMES
     query_ramfs_times,
+#elif OS_VFS_EXT4_DATA
+    NULL, /* preserve the existing times slot */
+#endif
+#if OS_VFS_EXT4_DATA
+    os_vfs_open_ext4_data_v1,
 #endif
 };
 

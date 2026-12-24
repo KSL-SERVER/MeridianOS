@@ -28,6 +28,8 @@ pub struct Opened {
 
 const EXT4: u32 = 3;
 const UNIX_FIELDS: u32 = 7;
+#[cfg(os_vfs_ext4_data)]
+const EXT4_DATA_MAX: usize = 8192;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -59,6 +61,10 @@ struct Slot {
     token: u64,
     owner: u64,
     file: Snapshot,
+    // Only one live slot can own the private ext4 buffer. Its fixed
+    // Snapshot remains empty; never put an oversized length in that ABI.
+    #[cfg(os_vfs_ext4_data)]
+    data_len: u32,
     #[cfg(os_ramfs_pages)]
     page: Option<vfs_ramfs_cache::Pin>,
     backend: u32,
@@ -70,6 +76,8 @@ struct Slot {
 
 impl Slot {
     const EMPTY: Self = Self { token: 0, owner: 0, file: Snapshot::EMPTY,
+                              #[cfg(os_vfs_ext4_data)]
+                              data_len: 0,
                               #[cfg(os_ramfs_pages)]
                               page: None,
                               backend: 0, unix: UnixMeta::EMPTY,
@@ -77,6 +85,8 @@ impl Slot {
                               cursor: None };
 
     fn size(&self) -> u32 {
+        #[cfg(os_vfs_ext4_data)]
+        if self.data_len != 0 { return self.data_len; }
         #[cfg(os_ramfs_pages)]
         if let Some(pin) = &self.page { return pin.size(); }
         self.file.len
@@ -84,11 +94,14 @@ impl Slot {
 
     #[cfg_attr(os_ramfs_pages, inline(never))]
     fn window<'a>(&'a self, offset: u64, len: u32,
+                  #[cfg(os_vfs_ext4_data)] data: &'a [u8],
                   #[cfg(os_ramfs_pages)] pages: &'a vfs_ramfs_cache::Pages) -> Result<&'a [u8], i32> {
         let size = u64::from(self.size());
         if offset > size { return Err(RANGE); }
         let start = offset as usize;
         let n = u64::from(len).min(size - offset) as usize;
+        #[cfg(os_vfs_ext4_data)]
+        if self.data_len != 0 { return data.get(start..start + n).ok_or(IO); }
         #[cfg(os_ramfs_pages)]
         if let Some(pin) = &self.page {
             return pin.bytes(pages, self.owner)?.get(start..start + n).ok_or(IO);
@@ -133,6 +146,8 @@ struct State {
     binding: Binding,
     dirs: [vfs_dir::Slot; vfs_dir::HANDLES],
     slots: [Slot; HANDLES],
+    #[cfg(os_vfs_ext4_data)]
+    data: [u8; EXT4_DATA_MAX],
     #[cfg(os_ramfs_pages)]
     pages: vfs_ramfs_cache::Pages,
     #[cfg(os_ramfs_notify)]
@@ -146,6 +161,8 @@ unsafe impl Sync for Cell {}
 static STATE: Cell = Cell(UnsafeCell::new(State {
     issued: 0, data_mounted: false, trial: Trial::EMPTY, binding: Binding::EMPTY,
     slots: [const { Slot::EMPTY }; HANDLES],
+    #[cfg(os_vfs_ext4_data)]
+    data: [0; EXT4_DATA_MAX],
     #[cfg(os_ramfs_pages)]
     pages: vfs_ramfs_cache::Pages::EMPTY,
     dirs: [const { vfs_dir::Slot::EMPTY }; vfs_dir::HANDLES],
@@ -165,8 +182,13 @@ fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 { try_state(f).unwrap_or
 
 unsafe extern "C" {
     fn os_vfs_root_ready_v1() -> bool;
-    #[cfg(any(os_ramfs_rename, os_ramfs_conditional))]
+    #[cfg(any(os_ramfs_rename, os_ramfs_conditional, os_vfs_ext4_data))]
     fn os_scheduler_service_context_v1() -> bool;
+    #[cfg(os_vfs_ext4_data)]
+    fn os_vfs_provider_ext4_data_v1(
+        key: *const u8, uuid: *const u8, path: *const u8, len: u32, data: *mut u8,
+        capacity: u32, size: *mut u32, meta: *mut UnixMeta,
+    ) -> i32;
     #[cfg(os_ramfs_conditional)]
     fn os_vfs_provider_replace_current_v1(path: *const u8, len: u32,
                                           expected: *const FileStamp,
@@ -200,6 +222,8 @@ pub extern "C" fn os_vfs_reset_v1() {
         // An explicit binding is a namespace policy, not a descriptor.
         // Leave it latched but dead after stop/restart until explicit unbind.
         for slot in &mut state.slots { *slot = Slot::EMPTY; }
+        #[cfg(os_vfs_ext4_data)]
+        state.data.fill(0);
         #[cfg(os_ramfs_pages)]
         { state.pages = vfs_ramfs_cache::Pages::EMPTY; }
         for dir in &mut state.dirs { *dir = vfs_dir::Slot::EMPTY; }
@@ -298,6 +322,43 @@ pub unsafe extern "C" fn os_vfs_open_ext4_impl_v1(
     with_state(|state| publish_snapshot(&mut state.slots, &mut state.issued, owner, EXT4, out, |file, meta| unsafe {
         fill(key, key_len, path, path_len, file, meta)
     }))
+}
+
+/// # Safety
+/// As for the explicit ext4 open, with a separate readable 16-byte FS UUID.
+/// A single service call owns all spans until publication. Never cache by
+/// UUID: a perfectly valid volume can have different bytes on the next open.
+#[cfg(os_vfs_ext4_data)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_open_ext4_data_v1(
+    owner: u64, flags: u32, key: *const u8, key_len: u32, uuid: *const [u8; 16],
+    path: *const u8, path_len: u32, out: *mut Opened,
+) -> i32 {
+    if !valid_out(out) { return INVALID; }
+    unsafe { out.write(Opened { token: 0, size: 0, reserved: 0 }); }
+    if owner == 0 || !unsafe { os_scheduler_service_context_v1() } { return INVALID; }
+    if matches!(flags, 2 | 3) { return READ_ONLY; }
+    if flags != 1 || key.is_null() || key_len != 36 || uuid.is_null() ||
+        path.is_null() || !(2..=256).contains(&path_len) { return INVALID; }
+    let expected = unsafe { &*uuid };
+    if *expected == [0; 16] || *expected == [255; 16] { return INVALID; }
+    with_state(|state| {
+        if state.slots.iter().any(|s| s.data_len != 0) { return FULL; }
+        let mut size = 0;
+        let slot = match capture_snapshot(&mut state.slots, &mut state.issued, owner, EXT4, |_, meta| {
+            let rc = unsafe { os_vfs_provider_ext4_data_v1(
+                key, expected.as_ptr(), path, path_len, state.data.as_mut_ptr(),
+                EXT4_DATA_MAX as u32, &mut size, meta) };
+            if rc == OK && !(1..=EXT4_DATA_MAX as u32).contains(&size) { return IO; }
+            rc
+        }) {
+            Ok(slot) => slot,
+            Err(e) => { state.data.fill(0); return e; }
+        };
+        slot.data_len = size;
+        unsafe { out.write(Opened { token: slot.token, size, reserved: 0 }); }
+        OK
+    })
 }
 
 const RAMFS: u32 = 1;
@@ -532,7 +593,8 @@ pub unsafe extern "C" fn os_vfs_read_v1(
     if len as usize > BYTES_MAX { return RANGE; }
     with_state(|state| {
         let slot = match Slot::find(&mut state.slots, owner, token, true) { Ok(slot) => slot, Err(e) => return e };
-        let bytes = match slot.window(offset, len, #[cfg(os_ramfs_pages)] &state.pages) {
+        let bytes = match slot.window(offset, len, #[cfg(os_vfs_ext4_data)] &state.data,
+                                     #[cfg(os_ramfs_pages)] &state.pages) {
             Ok(bytes) => bytes, Err(e) => return e,
         };
         if !bytes.is_empty() {
@@ -546,7 +608,11 @@ pub unsafe extern "C" fn os_vfs_read_v1(
 #[unsafe(no_mangle)]
 pub extern "C" fn os_vfs_close_v1(owner: u64, token: u64) -> i32 {
     with_state(|state| match Slot::find(&mut state.slots, owner, token, true) {
-        Ok(slot) => slot.close(#[cfg(os_ramfs_pages)] &mut state.pages),
+        Ok(slot) => {
+            #[cfg(os_vfs_ext4_data)]
+            if slot.data_len != 0 { state.data.fill(0); }
+            slot.close(#[cfg(os_ramfs_pages)] &mut state.pages)
+        }
         Err(e) => e,
     })
 }

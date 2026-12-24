@@ -112,6 +112,10 @@ build/live-resources/mrd-resource check < "$stage/root/usr/share/meridian/MERIDI
 
 仅可信内核客户可在串行上下文中按完整表长借用 [ext4 模块](include/os/ext4_probe.h)，向 `check_live_rsc` 提供 36 字节 GPT PARTUUID 与 16 字节规范序 FS UUID。它只核对上表的 `tty` 项，须本次 Live 已验证自身介质的资源副本。两个状态均为 OK 才表示本次读到的内容相同；没有 Shell 命令，不会自动检查、挂载或修复。见[限制](docs/design.md#目标根卷布局)。
 
+### 可选的 ext4 普通资料快照
+
+`make VFS_EXT4_DATA=1 all check iso usb` 增加 [VFS 模块](include/os/vfs_read.h)的 `open_ext4_data` 尾接口。默认关闭，需要 `EXT4_PROBE=1` 且 `SHELL_RAMFS` 或 `SHELL_FAT32` 至少一项开启。只有可信内核服务可按完整表长借用并显式调用；构建和启动不会自动读文件。此选项不增加 Shell 命令，不选择系统根卷，不挂载或执行文件。见[只读边界](docs/design.md#只读-ext4-检查边界)。
+
 ## 独立 SDK 字节库
 
 当前 `make sdk` 和 `make sdk-dist` 只提供字节库及其配套文件。阶段 3 规划的 [C++ 与 Rust 图形 SDK](docs/design.md#显示与应用) 尚未发布，以下命令不会生成窗口客户端、控件库或用户态运行时。

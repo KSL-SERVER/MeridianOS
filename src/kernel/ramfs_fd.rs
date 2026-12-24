@@ -44,7 +44,8 @@ pub extern "C" fn os_ramfs_fd_read_v1(owner: u64, fd: Fd, len: u32) -> Read {
     out.status = with_state(|state| {
         let slot = match find(&mut state.slots, owner, fd) { Ok(slot) => slot, Err(e) => return e };
         let Some(offset) = slot.cursor else { return STALE; };
-        let bytes = match slot.window(u64::from(offset), len, #[cfg(os_ramfs_pages)] &state.pages) {
+        let bytes = match slot.window(u64::from(offset), len, #[cfg(os_vfs_ext4_data)] &[],
+                                     #[cfg(os_ramfs_pages)] &state.pages) {
             Ok(bytes) => bytes, Err(e) => return e,
         };
         if bytes.is_empty() { return END; }

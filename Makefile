@@ -159,6 +159,19 @@ else ifneq ($(MODULE_STOP_DIAG),0)
 $(error MODULE_STOP_DIAG must be 0 or 1)
 endif
 SHELL_CONFIG := $(BUILD)/shell-modules.cfg
+# An explicit trusted VFS data snapshot, independent of trial and root paths.
+VFS_EXT4_DATA ?= 0
+ifeq ($(VFS_EXT4_DATA),1)
+ifneq ($(EXT4_PROBE),1)
+$(error VFS_EXT4_DATA=1 requires EXT4_PROBE=1)
+endif
+ifeq ($(SHELL_RAMFS)$(SHELL_FAT32),00)
+$(error VFS_EXT4_DATA=1 requires SHELL_RAMFS=1 or SHELL_FAT32=1)
+endif
+SHELL_FLAGS += -DOS_VFS_EXT4_DATA=1
+else ifneq ($(VFS_EXT4_DATA),0)
+$(error VFS_EXT4_DATA must be 0 or 1)
+endif
 LIVE_STORAGE_DIAG_FLAGS := -DOS_FAT32_DIR_DIAG=$(FAT32_DIR_DIAG) -DOS_MBR_CHAIN_DIAG=$(MBR_CHAIN_DIAG) -DOS_GPT_COPY_DIAG=$(GPT_COPY_DIAG)
 ifeq ($(EXT4_DIR_DIAG),1)
 LIVE_STORAGE_DIAG_FLAGS += -DOS_EXT4_DIR_DIAG=1
@@ -1076,6 +1089,9 @@ ifeq ($(RAMFS_MULTI_WATCH),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_multi_watch
 endif
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
+ifeq ($(VFS_EXT4_DATA),1)
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_vfs_ext4_data
+endif
 ifeq ($(RAMFS_RENAME),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_rename
 endif

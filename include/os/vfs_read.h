@@ -69,6 +69,8 @@ struct os_ramfs_file_times_v1 {
     uint64_t resolution_ns; /* zero iff no samples are available */
     uint64_t created_ns, accessed_ns, modified_ns, changed_ns;
 };
+#elif defined(OS_VFS_EXT4_DATA) && OS_VFS_EXT4_DATA
+struct os_ramfs_file_times_v1; /* preserve the query slot below */
 #endif
 
 struct os_ramfs_dir_fd_v1 { uint64_t generation; };
@@ -406,9 +408,10 @@ struct os_vfs_module_v1 {
     int32_t (*remove_ramfs_if_current)(uint64_t owner, const char *path, uint32_t len,
                                        const struct os_ramfs_file_stamp_v1 *expected);
 
-#if (defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH) || (defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES)
+#if (defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH) || (defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES) || \
+    (defined(OS_VFS_EXT4_DATA) && OS_VFS_EXT4_DATA)
     /* Optional v1 tail; verify size and callback. Trusted kernel only.
-     * Slot retained as NULL when only RAMFS_TIMES is enabled.
+     * Slot retained as NULL when a later tail alone is enabled.
      * inout is a valid aligned, initialized, exclusive private buffer,
      * disjoint from path. First pass zero; thereafter use only the buffer
      * returned by this same API, unmodified and not shared or lent.
@@ -422,7 +425,7 @@ struct os_vfs_module_v1 {
     int32_t (*refresh_ramfs_versioned)(uint64_t owner, const char *path, uint32_t len,
                                        struct os_ramfs_versioned_file_v1 *inout);
 #endif
-#if defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES
+#if (defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES) || (defined(OS_VFS_EXT4_DATA) && OS_VFS_EXT4_DATA)
     /* Optional v1 tail. Check abi.size and callback. Same explicit,
      * canonical regular RAMFS path and caller rules as ramfs_file_identity.
      * Capture current stamp, length and times in one lock, without reading
@@ -434,6 +437,20 @@ struct os_vfs_module_v1 {
      * No authorization, new handle, persistent medium or user interface. */
     int32_t (*query_ramfs_times)(uint64_t owner, const char *path, uint32_t len,
                                  struct os_ramfs_file_times_v1 *out);
+#endif
+#if defined(OS_VFS_EXT4_DATA) && OS_VFS_EXT4_DATA
+    /* Optional v1 tail. Check abi.size and callback. Explicit public data
+     * only: a canonical GPT PARTUUID (36 bytes), expected FS UUID (16
+     * canonical bytes) and absolute path under the ext4 probe limits.
+     * A trusted, serialized service supplies disjoint kernel spans.
+     * Every open rechecks both IDs and captures 1..8192 bytes; files with
+     * any execute bit are unsupported. One such handle system-wide, from
+     * the normal pool (FULL if occupied). Use read (<=1024 per transfer),
+     * stat_snapshot and close. A valid out is cleared on failure.
+     * No cross-open reuse, live media view, mount or authorization. */
+    int32_t (*open_ext4_data)(uint64_t owner, uint32_t flags, const char *key, uint32_t key_len,
+                              const uint8_t expected_uuid[16], const char *path, uint32_t path_len,
+                              struct os_vfs_opened_v1 *out);
 #endif
 };
 
