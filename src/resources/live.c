@@ -43,38 +43,45 @@ static const char *take(size_t *offset, const char *trusted) {
     return snapshot.strings + first;
 }
 
-static bool matches_build(void) {
+static const char *mismatch(void) {
     /* The offline verifier pins every byte of this build's v1 header
      * (including lengths, version, counts and cksums), font and messages.
      * Neither unchecked bytes nor a checksum alone are ever sufficient. */
-    if (!match(snapshot.header, expected_header, PREFIX) ||
-        !match((const uint8_t *)&snapshot + PREFIX, (const uint8_t *)&shell_font, FONT))
-        return false;
+    if (!match(snapshot.header, expected_header, PREFIX)) return "header mismatch";
+    if (!match((const uint8_t *)&snapshot + PREFIX, (const uint8_t *)&shell_font, FONT))
+        return "font mismatch";
     size_t next = 0;
     for (size_t i = 0; i < COUNT(messages); ++i) {
         const struct message *m = &messages[i];
         struct message *t = &translated[i];
         if (!(t->english = take(&next, m->english)) ||
             !(t->simplified = take(&next, m->simplified)) ||
-            !(t->traditional = take(&next, m->traditional))) return false;
+            !(t->traditional = take(&next, m->traditional))) return "language mismatch";
     }
-    return next == sizeof snapshot.strings;
+    return next == sizeof snapshot.strings ? NULL : "language mismatch";
 }
 
 bool os_live_data_preload_v1(const uint8_t *source, size_t bytes) {
     if (source_kind != UNSEEN) return false;
     source_kind = BUILTIN;
+    const char *why = source ? "size mismatch" : "unavailable";
     if (source && bytes == MRD_DATA_BYTES) {
         __builtin_memcpy(&snapshot, source, bytes);
-        if (matches_build()) {
+        why = mismatch();
+        if (!why) {
             source_kind = PRELOADED;
             os_log("RSC v1: media copy verified; font+locale bytes=");
             os_log_uint(bytes);
             os_log("\n");
             return true;
         }
+        /* Legacy clears byte zero when it cannot hand off a usable copy.
+         * A zero initial byte does not identify a particular read failure. */
+        if (!snapshot.header[0]) why = "unavailable";
     }
-    os_log("RSC v1: built-in fallback; no verified copy\n");
+    os_log("RSC v1: built-in fallback; no verified copy: ");
+    os_log(why);
+    os_log("\n");
     return false;
 }
 
