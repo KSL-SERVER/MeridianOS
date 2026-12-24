@@ -167,8 +167,8 @@ bool os_kvmem_map_page_v1(uintptr_t address) {
     if (table) {
         if (table[index]) return false;
     } else {
-        // KVMEM takes low RAM first. High frames remain usable as data,
-        // never as page tables. Do not publish an empty table on failure.
+        // Leaf tables still take low RAM only. Do not publish an empty
+        // table on failure or treat a high data frame as a table.
         const uint64_t frame = os_kvmem_frame_alloc_v1();
         if (!frame) return false;
         if (frame > UINT32_MAX) {
@@ -177,7 +177,8 @@ bool os_kvmem_map_page_v1(uintptr_t address) {
         }
         table = (uint64_t *)(uintptr_t)frame;
     }
-    const uint64_t physical = os_kvmem_frame_alloc_v1();
+    const uint64_t physical = slot < STACK_TABLES ? os_kvmem_frame_alloc_v1()
+                                                  : os_kvmem_block_frame_alloc_v1();
     if (!physical) {
         if (!vm_tables[slot]) return_frame((uintptr_t)table);
         return false;

@@ -167,6 +167,21 @@ static bool scrub_frame(uint64_t physical, enum frame_use use) {
 uint64_t os_kvmem_frame_alloc_v1(void) { return zeroed_frame(KVMEM); }
 bool os_kvmem_frame_free_v1(uint64_t physical) { return scrub_frame(physical, KVMEM); }
 
+/* Prefer high data frames: crossing a 2 MiB boundary may need another low
+ * table frame. Keep this infrequent path cold to avoid duplicating the
+ * frame scan in both halves of the Live image. */
+__attribute__((cold))
+uint64_t os_kvmem_block_frame_alloc_v1(void) {
+    if (high_memory_online && high_total && available) {
+        const uint64_t frame = take_from(KVMEM, &high_cursor, limit);
+        if (frame) {
+            __builtin_memset((void *)(uintptr_t)frame, 0, OS_PAGE_SIZE);
+            return frame;
+        }
+    }
+    return os_kvmem_frame_alloc_v1();
+}
+
 #if OS_EARLY_ELF
 uint64_t os_user_frame_alloc_v1(bool table) {
     return zeroed_frame(table ? USER_TABLE : USER_PAGE);
