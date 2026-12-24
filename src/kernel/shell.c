@@ -72,10 +72,56 @@ static void write_span(void *context, const char *bytes, size_t len) {
     (void)os_chardev_write(&s->device, bytes, len);
 }
 
+/* Keep streaming long paths to the console, but never save a prefix as
+ * a complete path. The provider calls this under its own lock. */
+static void capture_cwd(void *context, const char *bytes, size_t len) {
+    struct os_shell_cwd *p = context;
+    if (p->len > sizeof p->path || len > sizeof p->path - p->len) {
+        p->len = sizeof p->path + 1;
+        return;
+    }
+    for (size_t i = 0; i < len; ++i) p->path[p->len++] = bytes[i];
+}
+
+static void print_cwd(void *context, const char *bytes, size_t len) {
+    struct os_shell *s = context;
+    capture_cwd(&s->shown, bytes, len);
+    write_span(s, bytes, len);
+}
+
+static size_t resume_prompt(void *client, char *prefix, size_t len, size_t cap) {
+    struct os_shell *s = client;
+    static const char head[] = "TTY1 OS:";
+    const size_t start = sizeof head - 1;
+    if (!s || s->index >= 9 || !s->shown.len || s->shown.len > sizeof s->shown.path ||
+        len != start + s->shown.len + 2 || len > cap || s->raw || s->install_mode ||
+        s->remove.phase || prefix[len - 2] != '>' || prefix[len - 1] != ' ') return 0;
+    for (size_t i = 0; i < start + s->shown.len; ++i) {
+        const char expected = i == 3 ? (char)('1' + s->index) :
+            i < start ? head[i] : s->shown.path[i - start];
+        if (prefix[i] != expected) return 0;
+    }
+
+    struct os_shell_cwd now = {0};
+    if (!os_shell_files_write_cwd_v1(s->index, capture_cwd, &now) || !now.len ||
+        now.len > sizeof now.path || now.len > cap - start - 2 || now.path[0] != '/') return 0;
+    bool changed = now.len != s->shown.len;
+    for (size_t i = 0; i < now.len; ++i) {
+        if (now.path[i] < '!' || now.path[i] > '~') return 0;
+        if (!changed && prefix[start + i] != now.path[i]) changed = true;
+        prefix[start + i] = now.path[i];
+    }
+    if (!changed) return 0;
+    s->shown = now;
+    prefix[start + now.len] = '>';
+    prefix[start + now.len + 1] = ' ';
+    return start + now.len + 2;
+}
 #endif
 
 static void prompt(struct os_shell *s) {
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    s->shown.len = 0;
     const bool editing = os_shell_files_editing_v1(s->index);
 #if OS_SHELL_FAT32
     s->fat_edit_prompt = editing && os_shell_files_persistent_v1();
@@ -84,7 +130,10 @@ static void prompt(struct os_shell *s) {
 #endif
     tty_name(s); put(s, " OS:");
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
-    if (!os_shell_files_write_cwd_v1(s->index, write_span, s)) put(s, "?");
+    if (!os_shell_files_write_cwd_v1(s->index, print_cwd, s)) {
+        s->shown.len = 0;
+        put(s, "?");
+    }
 #else
     put(s, "?");
 #endif
@@ -1189,6 +1238,7 @@ bool os_shell_init(struct os_shell *s, struct os_tty *tty, unsigned index) {
 #endif
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     s->remove.phase = 0;
+    tty->resume_prompt = resume_prompt;
     os_shell_files_open_v1(index);
 #endif
     os_tty_frame_v1(&s->device, true);
@@ -1223,6 +1273,7 @@ static bool consume_event(struct os_shell *s) {
     if (!n || n == OS_CHARDEV_INVALID) return false;
     os_tty_frame_v1(&s->device, true);
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    s->shown.len = 0; /* Re-armed only after printing an ordinary prompt. */
     if (s->remove.phase) {
         os_shell_remove_event_v1(s, n, language_id(), write_span, s);
         if (!s->remove.phase) prompt(s);

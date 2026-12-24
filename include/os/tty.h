@@ -83,6 +83,10 @@ struct os_tty {
     bool overflow, bad_key, menu, confirm_y, confirm_cr;
     int16_t ready[OS_TTY_QUEUE_MAX]; /* octets or ordered negative events */
     unsigned head, count;
+    /* Optional display-only client hook, used while the plane is hidden.
+     * Replace an exact prompt prefix in scratch, or return zero unchanged.
+     * Never receives pending input. No TTY output or device I/O here. */
+    size_t (*resume_prompt)(void *client, char *prefix, size_t length, size_t capacity);
 };
 
 /* A pending command must never cross a shared filesystem root change. */

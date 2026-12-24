@@ -62,12 +62,58 @@ static void mark_vt(unsigned index) {
     while (*mark) os_serial_putchar(*mark++);
 }
 
+/* Only a complete, unwrapped, visible-ASCII edit record can be reflowed
+ * here. We still own the old scanout; edit the hidden plane only, then
+ * let normal presentation and serial replay consume the same final line. */
+static void refresh_prompt(struct vt *plane) {
+    const struct os_tty *t = &plane->tty;
+    struct os_text *text = &plane->screen;
+    const struct os_tty_line_v1 *line = &t->line;
+    const unsigned flags = OS_TTY_ICANON | OS_TTY_ECHO;
+    if (!t->resume_prompt || plane->composing || text->visible || text->remaining ||
+        t->menu || t->confirm_y || t->count || t->escape || t->overflow || t->bad_key ||
+        (t->attrs.flags & flags) != flags || text->rows > OS_TEXT_ROWS ||
+        text->row >= text->rows || text->origin >= text->rows ||
+        text->cols > OS_TEXT_COLS || text->col > text->cols ||
+        line->length >= OS_TTY_LINE_MAX || line->bytes[line->length] || line->cursor > line->length ||
+        text->col <= line->cursor) return;
+    const unsigned row = (text->origin + text->row) % text->rows;
+    const unsigned old = text->col - line->cursor;
+    if (text->lines[row].continued || line->length > text->cols - old ||
+        (text->row + 1 < text->rows && text->lines[(row + 1) % text->rows].continued)) return;
+    const uint16_t *cells = text->lines[row].cells;
+    char prefix[OS_TEXT_COLS];
+    for (unsigned i = 0; i < text->cols; ++i) {
+        prefix[i] = 0;
+        if (i >= old + line->length) {
+            if (cells[i] && cells[i] != ' ') return;
+        } else if (cells[i] < ' ' || cells[i] > '~') return;
+        else if (i < old) prefix[i] = (char)cells[i];
+        else if (cells[i] != (uint8_t)line->bytes[i - old]) return;
+    }
+    const size_t cap = text->cols - line->length;
+    const size_t n = t->resume_prompt(t->client, prefix, old, cap);
+    if (!n || n > cap) return;
+    for (size_t i = 0; i < n; ++i) if (prefix[i] < ' ' || prefix[i] > '~') return;
+    /* The hidden, unwrapped ASCII row has no width or decoder state to
+     * rebuild. Its cursor will be drawn only at presentation. */
+    text->col = 0;
+    const size_t end = (old > n ? old : n) + line->length;
+    for (size_t i = 0; i < end; ++i)
+        os_text_put(text, i < n ? prefix[i] :
+                    i < n + line->length ? line->bytes[i - n] : ' ');
+    text->col = n + line->cursor;
+}
+
+/* Keep this occasional switch path out of the hot per-byte poll loop. */
+__attribute__((cold))
 static void select_vt(unsigned index) {
     /* CRLF belongs to the UART even if a keyboard switch intervenes. */
     serial_prefix = false;
     if (vt[active].tty.menu) os_tty_menu_focus_v1(&vt[active].tty, false);
     else os_tty_cancel_escape_v1(&vt[active].tty);
     os_text_begin_frame(&scanout, &vt[active].screen);
+    refresh_prompt(&vt[index]);
     active = index;
     /* A menu's resume event disarms its last dangerous choice. Commit
      * that result directly, never an intermediate stale selection. */

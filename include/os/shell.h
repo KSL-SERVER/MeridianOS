@@ -58,6 +58,10 @@ struct os_shell {
     struct os_upgrade_plan_v1 upgrades[OS_INSTALL_DISK_LIMIT];
     enum os_install_result_v1 upgrade_status[OS_INSTALL_DISK_LIMIT];
 #endif
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+    /* Only the working directory actually printed, not the input line. */
+    struct os_shell_cwd { size_t len; char path[OS_TTY_LINE_MAX]; } shown;
+#endif
 };
 
 void os_shell_modules_init_v1(void);
