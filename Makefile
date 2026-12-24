@@ -9,6 +9,33 @@ NASM ?= nasm
 XORRISO ?= xorriso
 PYTHON ?= python3
 BUILD ?= build
+REPRODUCIBLE ?= 0
+override REPRODUCIBLE := $(value REPRODUCIBLE)
+override REPRO_ISO_DATE :=
+ifeq ($(REPRODUCIBLE),1)
+# Keep the paths in the compiler and linker command records relative and
+# stable. Treat the epoch as data, including on make versions which do not
+# export command-line assignments to $(shell ...).
+ifneq ($(value BUILD),build)
+$(error REPRODUCIBLE=1 requires BUILD=build)
+endif
+override export TZ := UTC
+override export LC_ALL := C
+override export SOURCE_DATE_EPOCH := $(value SOURCE_DATE_EPOCH)
+# Make can drop embedded newlines when preparing a shell command.
+ifeq ($(SOURCE_DATE_EPOCH),$(strip $(SOURCE_DATE_EPOCH)))
+override REPRO_ISO_DATE := $(shell export LC_ALL=C TZ=UTC; \
+    epoch='$(subst ','"'"',$(SOURCE_DATE_EPOCH))'; \
+    printf '%s' "$$epoch" | grep -zEq '^[1-9][0-9]{8,9}$$' && \
+    test "$$epoch" -ge 315532800 && test "$$epoch" -le 2147483647 && \
+    date -u -d "@$$epoch" +%Y%m%d%H%M%S00)
+endif
+ifeq ($(REPRO_ISO_DATE),)
+$(error REPRODUCIBLE=1 requires decimal SOURCE_DATE_EPOCH in 315532800..2147483647)
+endif
+else ifneq ($(REPRODUCIBLE),0)
+$(error REPRODUCIBLE must be 0 or 1)
+endif
 SHELL_TOOLS ?= 1
 EXT4_PROBE ?= $(SHELL_TOOLS)
 ifneq ($(EXT4_PROBE),0)
@@ -571,6 +598,14 @@ $(error RAMFS_DIR_FDS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_DIR_FDS=$(RAMFS_DIR_FDS)
 ARCH_FLAGS := --target=$(TARGET) -Iinclude -I$(BUILD)/generated $(SHELL_FLAGS)
+ifeq ($(REPRODUCIBLE),1)
+# CodeView records both the compilation directory and S_OBJNAME. Pass the
+# latter to cc1 explicitly: the driver alone can leave the record empty.
+override REPRO_BASE_FLAGS := $(ARCH_FLAGS)
+override ARCH_FLAGS = -ffile-compilation-dir=/MeridianOS \
+    $(if $(filter %.S.obj,$@),,-Xclang -object-file-name=/MeridianOS/$@) $(REPRO_BASE_FLAGS)
+override LLD_LINK := $(LLD_LINK) /pdbsourcepath:/MeridianOS
+endif
 OBJECTS += $(BUILD)/obj/src/kernel/slab.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/dma.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/pci_io.rs.obj
@@ -777,7 +812,7 @@ $(BUILD)/obj/src/kernel/main.c.obj $(BUILD)/obj/src/kernel/shell_tools.c.obj: $(
 .PHONY: shell-config-force
 $(SHELL_CONFIG): shell-config-force
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(SHELL_FLAGS) $(LIVE_STORAGE_DIAG_FLAGS)' > $@.tmp; \
+	@printf '%s\n' '$(SHELL_FLAGS) $(LIVE_STORAGE_DIAG_FLAGS)$(if $(REPRO_ISO_DATE), repro=$(SOURCE_DATE_EPOCH))' > $@.tmp; \
 	   if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 uefi: $(EFI)
 bios: $(BIOS)
@@ -1031,7 +1066,8 @@ $(ISO): $(MEDIA_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
 	  mkfs.vfat -F 16 -s 1 "$$dir/root/esp.img"; \
 	  mmd -i "$$dir/root/esp.img" ::/EFI ::/EFI/BOOT; \
 	  mcopy -i "$$dir/root/esp.img" '$(MEDIA_EFI)' ::/EFI/BOOT/; \
-	  $(XORRISO) -as mkisofs -iso-level 3 -full-iso9660-filenames -volid MERIDIANOS \
+	  $(XORRISO) -as mkisofs -iso-level 3 $(if $(REPRO_ISO_DATE),--set_all_file_dates $(REPRO_ISO_DATE)) \
+	    -full-iso9660-filenames -volid MERIDIANOS \
 	    -b bios-cd.img -no-emul-boot -boot-load-size 4 -boot-info-table \
 	    -eltorito-alt-boot -e esp.img -no-emul-boot -boot-load-size 32768 \
 	    -o "$$dir/meridian.iso" "$$dir/root"; \

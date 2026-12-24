@@ -36,6 +36,22 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 
 主仓目录：`src/boot/` 为 UEFI 与 Legacy BIOS 引导，`src/arch/x86_64/` 为平台实现，`src/kernel/` 为通用内核模块与当前控制台，`include/os/` 为内部接口。
 
+## 可选的可复现构建
+
+默认关闭。要比较两份不同路径的干净检出，在两处都选同一个提交、版本和模块配置，使用同一个工具环境，分别执行：
+
+```sh
+epoch=$(git show -s --format=%ct HEAD)
+make REPRODUCIBLE=1 SOURCE_DATE_EPOCH="$epoch" VERSION=dev all check iso usb
+sha256sum build/esp/EFI/BOOT/BOOTX64.EFI build/kernel.pdb \
+  build/live/BOOTX64.EFI build/live/kernel.pdb build/meridian-bios.img \
+  build/MeridianOS-x86_64.iso build/MeridianOS-x86_64-usb.img
+```
+
+- 仅支持相对目录 `BUILD=build`。必须显式传入 `SOURCE_DATE_EPOCH`，即 UTC Unix 秒数的规范十进制表示（无空白、符号或前导零），限定在 `315532800` 至 `2147483647`，兼顾 FAT 日期和有符号 32 位时间范围。无 Git 元数据时，使用随源码记录的同一时间值，不取构建时钟。示例固定 `VERSION=dev`，避免标签差异。
+- 目标是以上七个成品逐字节一致，不含中间目标文件、宿主测试程序、启动日志或截图。复核环境为 Debian 13 x86-64、GNU Make 4.4、GNU coreutils、Clang/LLD 19.1.7、Rust 1.85.1、NASM 2.16.03、dosfstools 4.2、mtools 4.0.48 和 xorriso 1.5.6。保持工具安装路径、调用名称、宿主用户和 umask 一致；不保证跨工具版本、安装路径或宿主复现。
+- 该模式固定 `TZ=UTC`、`LC_ALL=C`，由同一秒数生成文件系统和 ISO 日期。保留 CodeView、两个 PDB 和源行信息，将检出根记录为 `/MeridianOS`。调试时把这个前缀映射到实际检出根，例如在支持 PDB 的 LLDB 会话中使用 `settings set target.source-map /MeridianOS /实际/源码目录`。调试记录仍可包含工具安装路径。本模式不改启动布局、模块默认值或 BIOS 容量限制。
+
 ## 独立 SDK 字节库
 
 当前 `make sdk` 和 `make sdk-dist` 只提供字节库及其配套文件。阶段 3 规划的 [C++ 与 Rust 图形 SDK](docs/design.md#显示与应用) 尚未发布，以下命令不会生成窗口客户端、控件库或用户态运行时。
