@@ -9,6 +9,9 @@
 #if OS_CIVIL_TIME
 #include <os/civil_time.h>
 #endif
+#if OS_TIME_ZONES
+#include <os/time_zones.h>
+#endif
 #include <os/config.h>
 #include <os/edu_msi.h>
 #include <os/rp_msix.h>
@@ -533,6 +536,80 @@ static void show_local_clock(struct os_shell *s, const char *tail) {
 usage:
     msg(s, "Usage: date local +/-HH:MM 12h|24h\n");
 }
+
+#if OS_TIME_ZONES
+static void show_zone_clock(struct os_shell *s, const char *tail) {
+    struct os_time_zone_name_v1 name = {0};
+    const char *id, *cycle, *order = NULL;
+    size_t n;
+    if (*tail) {
+        // Explicit arguments form one complete request, independent of any
+        // incomplete or invalid preferences on this terminal.
+        id = tail + 1;
+        for (n = 0; id[n] && id[n] != ' '; ++n) {}
+        if (id[n] != ' ') goto usage;
+        cycle = id + n + 1;
+    } else {
+        struct shell_hostname host = {0};
+        id = env_lookup(s, "TZ", 2, &host);
+        cycle = env_lookup(s, "HOUR_CYCLE", 10, &host);
+        order = env_lookup(s, "DATE_ORDER", 10, &host);
+        if (!id) id = "Etc/UTC";
+        if (!cycle) cycle = "24h";
+        n = env_length(id);
+    }
+    const unsigned mode = equal(cycle, "12h") ? OS_CIVIL_12H :
+                          equal(cycle, "24h") ? OS_CIVIL_24H : 0;
+    const bool dmy = order && equal(order, "dmy"), mdy = order && equal(order, "mdy");
+    if (!mode || !n || n > sizeof name.bytes || (order && !dmy && !mdy && !equal(order, "ymd")))
+        goto usage;
+    name.len = (uint32_t)n;
+    for (size_t i = 0; i < n; ++i) name.bytes[i] = (uint8_t)id[i];
+
+    // One sample for both lookups, including during a daylight transition.
+    const uint64_t utc = os_clock_realtime_ns_v1();
+    const struct os_time_zone_offset_v1 zone = os_time_zone_v1(utc, name);
+    if (zone.status == OS_CIVIL_INVALID) {
+        msg(s, "Unknown time zone. See help date.\n");
+        return;
+    }
+    if (zone.status == OS_CIVIL_RANGE) {
+        msg(s, "Time zone data: UTC 2000-2099 only.\n");
+        return;
+    }
+    if (zone.status != OS_CIVIL_OK) goto unavailable;
+    const struct os_civil_time_v1 local = os_time_civil_v1(utc, zone.offset_minutes, mode);
+    if (local.status != OS_CIVIL_OK) goto unavailable;
+    const char *period = local.meridiem == OS_CIVIL_AM ? " AM" :
+                         local.meridiem == OS_CIVIL_PM ? " PM" : NULL;
+    if (dmy || mdy) {
+        const char *sep = dmy ? "." : "/";
+        number(s, dmy ? local.day : local.month, 10, 2); put(s, sep);
+        number(s, dmy ? local.month : local.day, 10, 2); put(s, sep);
+        number(s, local.year, 10, 4); put(s, " ");
+        number(s, local.display_hour, 10, 2); put(s, ":");
+        number(s, local.minute, 10, 2); put(s, ":"); number(s, local.second, 10, 2);
+        if (period) msg(s, period);
+    } else {
+        const struct os_calendar dt = {local.year, local.month, local.day, local.display_hour,
+                                       local.minute, local.second};
+        show_calendar(s, dt, period);
+    }
+    const int offset = zone.offset_minutes;
+    const unsigned absolute = (unsigned)(offset < 0 ? -offset : offset);
+    put(s, offset < 0 ? " UTC-" : " UTC+");
+    number(s, absolute / 60, 10, 2); put(s, ":"); number(s, absolute % 60, 10, 2);
+    put(s, zone.is_dst ? " DST " : " STD ");
+    (void)os_chardev_write(&s->device, id, n);
+    put(s, "\n");
+    return;
+usage:
+    msg(s, "Usage: date zone [NAME 12h|24h]\n");
+    return;
+unavailable:
+    msg(s, "System clock unavailable.\n");
+}
+#endif
 #endif
 
 #ifndef OS_SHELL_HOST_TEST
@@ -938,6 +1015,11 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     } else if (env_equal(line, sizeof "date local" - 1, "date local") &&
                (!line[10] || line[10] == ' ')) {
         show_local_clock(s, line + 10);
+#if OS_TIME_ZONES
+    } else if (env_equal(line, sizeof "date zone" - 1, "date zone") &&
+               (!line[9] || line[9] == ' ')) {
+        show_zone_clock(s, line + 9);
+#endif
 #endif
     } else if (equal(line, "uname")) {
         put(s, "Meridian OS x86_64\n");

@@ -363,6 +363,17 @@ else ifneq ($(CIVIL_TIME),0)
 $(error CIVIL_TIME must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_CIVIL_TIME=$(CIVIL_TIME)
+# Optional, bounded IANA time-zone data for the maintenance TTY.
+TIME_ZONES ?= 0
+ifeq ($(TIME_ZONES),1)
+ifneq ($(CIVIL_TIME)$(SHELL_TOOLS),11)
+$(error TIME_ZONES=1 requires CIVIL_TIME=1 and SHELL_TOOLS=1)
+endif
+OBJECTS += $(BUILD)/obj/src/kernel/time_zones.rs.obj
+SHELL_FLAGS += -DOS_TIME_ZONES=1
+else ifneq ($(TIME_ZONES),0)
+$(error TIME_ZONES must be 0 or 1)
+endif
 CONFIG_SNAPSHOT ?= 1
 ifeq ($(CONFIG_SNAPSHOT),1)
 OBJECTS += $(BUILD)/obj/src/kernel/config.rs.obj
@@ -943,6 +954,8 @@ $(BUILD)/obj/%.rs.obj: %.rs rust-toolchain.toml Makefile
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $(RUST_MODULE_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
 
 $(BUILD)/obj/src/kernel/clock.rs.obj $(BUILD)/obj/src/kernel/civil_time.rs.obj: src/kernel/calendar_math.rs
+$(BUILD)/obj/src/kernel/time_zones.rs.obj: src/kernel/calendar_math.rs
+$(BUILD)/obj/src/kernel/time_zones.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=z
 
 $(HOST_CLOCK): src/kernel/clock.rs include/os/clock.h rust-toolchain.toml Makefile src/kernel/calendar_math.rs
 	@mkdir -p $(@D)

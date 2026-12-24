@@ -49,7 +49,21 @@ static const struct help_topic topics[] = {
      TR("Read a monotonic sample via a kernel worker's IPC reply.",
         "经内核工作线程的 IPC 回复读取单调时间。", "經核心工作執行緒的 IPC 回覆讀取單調時間。")},
 #endif
-#if OS_CIVIL_TIME
+#if OS_TIME_ZONES
+#define DATE_SYNTAX "[rtc | local +/-HH:MM 12h|24h | zone [NAME 12h|24h]]"
+#define DATE_NAMES "\nNAME: Etc/UTC Asia/Shanghai Asia/Taipei Asia/Tokyo Asia/Kolkata Asia/Kathmandu\n" \
+                   "Europe/London Europe/Berlin Europe/Paris America/New_York America/Los_Angeles\n" \
+                   "Australia/Sydney Australia/Lord_Howe"
+    {"date", H_SYSTEM, TR(DATE_SYNTAX DATE_NAMES, DATE_SYNTAX DATE_NAMES, DATE_SYNTAX DATE_NAMES),
+     TR("rtc: hardware clock. local: -14:00 to +14:00. zone: UTC 2000-2099.",
+        "rtc: 硬件时钟。local: -14:00 到 +14:00。zone: UTC 2000-2099。",
+        "rtc: 硬體時鐘。local: -14:00 到 +14:00。zone: UTC 2000-2099。"),
+     TR("date zone: this VT's TZ, HOUR_CYCLE (12h|24h), DATE_ORDER (ymd|mdy|dmy).",
+        "date zone: 使用本终端的 TZ、HOUR_CYCLE (12h|24h)、DATE_ORDER (ymd|mdy|dmy)。",
+        "date zone: 使用本終端的 TZ、HOUR_CYCLE (12h|24h)、DATE_ORDER (ymd|mdy|dmy)。")},
+#undef DATE_NAMES
+#undef DATE_SYNTAX
+#elif OS_CIVIL_TIME
     {"date", H_SYSTEM, TR("[rtc | local +/-HH:MM 12h|24h]", "[rtc | local +/-HH:MM 12h|24h]",
                           "[rtc | local +/-HH:MM 12h|24h]"),
      TR("rtc: read the hardware clock. local: set a display offset from -14:00 to +14:00.",

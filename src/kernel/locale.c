@@ -59,6 +59,14 @@ static const struct message {
 #if OS_SHELL_TOOLS && OS_CIVIL_TIME
     {"Usage: date local +/-HH:MM 12h|24h\n",
      "用法: date local +/-HH:MM 12h|24h\n", "用法: date local +/-HH:MM 12h|24h\n"},
+#if OS_TIME_ZONES
+    {"Usage: date zone [NAME 12h|24h]\n", "用法: date zone [NAME 12h|24h]\n",
+     "用法: date zone [NAME 12h|24h]\n"},
+    {"Unknown time zone. See help date.\n", "未知时区。请查看 help date。\n",
+     "未知時區。請查看 help date。\n"},
+    {"Time zone data: UTC 2000-2099 only.\n", "时区数据仅支持 UTC 2000-2099。\n",
+     "時區資料僅支援 UTC 2000-2099。\n"},
+#endif
     {" AM", " 上午", " 上午"},
     {" PM", " 下午", " 下午"},
 #endif
