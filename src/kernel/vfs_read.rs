@@ -85,7 +85,7 @@ struct State {
     dirs: [vfs_dir::Slot; vfs_dir::HANDLES],
     slots: [Slot; HANDLES],
     #[cfg(os_ramfs_notify)]
-    watch: vfs_ramfs_watch::Watch,
+    watch: vfs_ramfs_watch::Watches,
 }
 
 impl State {
@@ -115,7 +115,7 @@ static STATE: Cell = Cell(UnsafeCell::new(State {
     slots: [const { Slot::EMPTY }; HANDLES],
     dirs: [const { vfs_dir::Slot::EMPTY }; vfs_dir::HANDLES],
     #[cfg(os_ramfs_notify)]
-    watch: vfs_ramfs_watch::Watch::EMPTY,
+    watch: vfs_ramfs_watch::Watches::EMPTY,
 }));
 static LOCK: AtomicBool = AtomicBool::new(false);
 
@@ -450,7 +450,7 @@ unsafe fn rename_ramfs(replace: bool, owner: u64, from: *const u8, from_len: u32
         let status = unsafe { provider(from.as_ptr(), from_len, to.as_ptr(), to_len) };
         // Only the successful locked RAMFS transaction warrants this hint.
         // A withdrawn source or publication failure cannot undo the commit
-        // or turn it into a failed rename. The watch retains its new revision.
+        // or turn it into a failed rename. Each watch has its own revision.
         #[cfg(os_ramfs_notify)]
         if status == OK { state.watch.renamed(from, to); }
         status

@@ -249,8 +249,13 @@ struct os_vfs_module_v1 {
     int32_t (*ramfs_dir_fd_close)(uint64_t owner, struct os_ramfs_dir_fd_v1 fd);
 
     /* Optional V1 tail: verify size and all three callbacks. One explicit
-     * RAMFS file-path watch, started empty. No change to VFS read/write
-     * rights. Real owner of the supplied event set, serialized trusted
+     * RAMFS file path per watch, started empty. File and directory watches
+     * share one global slot by default or four with RAMFS_MULTI_WATCH=1.
+     * Repeating a live (set, kind, path) or binding to a full pool gives
+     * BUSY. Different sets may watch the same path. Each watch uses its
+     * own event source (LIMIT if its set is full), revision and ack.
+     * No change to VFS read/write rights. Real owner of the supplied
+     * event set, serialized trusted
      * console service for callbacks; worker may wait without a VFS lease.
      * Takes one exact canonical absolute RAMFS file path (may be missing
      * at bind). Reserved DATA and /dev paths are excluded. Committed
@@ -275,8 +280,8 @@ struct os_vfs_module_v1 {
     uint32_t (*ack_ramfs_file)(uint64_t owner, uint64_t set, uint64_t source, uint64_t seen);
 
     /* Optional V1 tail: verify size and all three callbacks. Shares the
-     * single watch slot and typed event with the file watcher, but uses
-     * these distinct revision/ack callbacks. The canonical RAMFS directory
+     * file watch pool and event type, but uses distinct revision/ack
+     * callbacks. The canonical RAMFS directory
      * (including /) must exist at bind; missing, non-directory and reserved
      * paths return INVALID. Only VFS writes creating a regular direct child
      * notify for writes. With RAMFS_RENAME also enabled, committed

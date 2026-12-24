@@ -1,4 +1,4 @@
-// Private typed adapter: one exact path shared by the two watch modes.
+// Private typed adapter: each slot tracks one exact file or directory path.
 use core::ffi::c_char;
 use super::{try_state, os_vfs_root_ready_v1};
 use super::vfs_read_abi::{absolute_path, ramfs_fd_path, NAME_MAX, PATH_MAX};
@@ -31,7 +31,7 @@ unsafe extern "C" {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { File, Directory }
 
-pub(super) struct Watch {
+struct Watch {
     kind: Kind,
     owner: u64,
     set: u64,
@@ -42,8 +42,58 @@ pub(super) struct Watch {
     path: [u8; PATH_MAX],
 }
 
+const CAPACITY: usize = if cfg!(os_ramfs_multi_watch) { 4 } else { 1 };
+
+pub(super) struct Watches([Watch; CAPACITY]);
+
+impl Watches {
+    pub(super) const EMPTY: Self = Self([const { Watch::EMPTY }; CAPACITY]);
+
+    fn vacant(&mut self, kind: Kind, owner: u64, set: u64, path: &[u8]) -> Result<&mut Watch, u32> {
+        // A retired source is reclaimed lazily. Check the whole pool for
+        // duplicates even if an earlier slot was already free.
+        for w in &mut self.0 {
+            match w.refresh() {
+                Ok(()) if CAPACITY == 1 ||
+                    (w.owner == owner && w.set == set && w.kind == kind && w.matches(path)) =>
+                    return Err(BUSY),
+                Ok(()) | Err(STALE) => (),
+                Err(other) => return Err(other),
+            }
+        }
+        self.0.iter_mut().find(|w| w.source == 0).ok_or(BUSY)
+    }
+
+    fn select(&mut self, kind: Kind, owner: u64, set: u64, source: u64) -> Result<&mut Watch, u32> {
+        if owner == 0 || set == 0 || source == 0 { return Err(INVALID); }
+        let w = self.0.iter_mut().find(|w| w.set == set && w.source == source).ok_or(STALE)?;
+        if w.owner != owner { return Err(DENIED); }
+        if w.kind != kind { return Err(STALE); }
+        w.refresh()?;
+        Ok(w)
+    }
+
+    pub(super) fn committed(&mut self, file: &[u8], created: bool) {
+        for w in &mut self.0 { w.committed(file, created); }
+    }
+
+    #[cfg(os_ramfs_rename)]
+    pub(super) fn renamed(&mut self, from: &[u8], to: &[u8]) {
+        for w in &mut self.0 { w.renamed(from, to); }
+    }
+
+    #[cfg(os_ramfs_delete_notify)]
+    pub(super) fn removed(&mut self, file: &[u8]) {
+        for w in &mut self.0 { w.removed(file); }
+    }
+
+    fn stop(&mut self) {
+        for w in &mut self.0 { w.stop(); }
+    }
+}
+
 impl Watch {
-    pub(super) const EMPTY: Self = Self {
+    const EMPTY: Self = Self {
         kind: Kind::File, owner: 0, set: 0, source: 0, revision: 0, level: 0, len: 0, path: [0; PATH_MAX],
     };
 
@@ -58,15 +108,6 @@ impl Watch {
         Ok(())
     }
 
-    fn select(&mut self, kind: Kind, owner: u64, set: u64, source: u64) -> Result<(), u32> {
-        if owner == 0 || set == 0 || source == 0 { return Err(INVALID); }
-        if self.set != set || self.source != source { return Err(STALE); }
-        if self.owner != owner { return Err(DENIED); }
-        if self.kind != kind { return Err(STALE); }
-        // Also detects removal/close without holding a reference to the set.
-        self.refresh()
-    }
-
     fn matches(&self, path: &[u8]) -> bool {
         // The length excludes padded tail. Do not require a hosted memcmp.
         self.source != 0 && self.len == path.len() &&
@@ -78,7 +119,7 @@ impl Watch {
             .is_some_and(|parent| self.matches(parent))
     }
 
-    pub(super) fn committed(&mut self, file: &[u8], created: bool) {
+    fn committed(&mut self, file: &[u8], created: bool) {
         let matched = match self.kind {
             Kind::File => self.matches(file),
             Kind::Directory => created && self.parent_matches(file),
@@ -87,7 +128,7 @@ impl Watch {
     }
 
     #[cfg(os_ramfs_rename)]
-    pub(super) fn renamed(&mut self, from: &[u8], to: &[u8]) {
+    fn renamed(&mut self, from: &[u8], to: &[u8]) {
         let matched = match self.kind {
             Kind::File => self.matches(from) || self.matches(to),
             Kind::Directory => self.parent_matches(from) || self.parent_matches(to),
@@ -98,7 +139,7 @@ impl Watch {
     }
 
     #[cfg(os_ramfs_delete_notify)]
-    pub(super) fn removed(&mut self, file: &[u8]) {
+    fn removed(&mut self, file: &[u8]) {
         let matched = match self.kind {
             Kind::File => self.matches(file),
             Kind::Directory => self.parent_matches(file),
@@ -106,6 +147,8 @@ impl Watch {
         if matched { self.advance(); }
     }
 
+    // Keep the publication and retirement code shared across mutations.
+    #[inline(never)]
     fn advance(&mut self) {
         // Do not wrap or silently acknowledge a newer commit. No error
         // from a notification is returned to a writer after its commit.
@@ -141,7 +184,7 @@ pub(super) fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     }
 }
 
-fn request<T>(f: impl FnOnce(&mut Watch) -> Result<T, u32>) -> Result<T, u32> {
+fn request<T>(f: impl FnOnce(&mut Watches) -> Result<T, u32>) -> Result<T, u32> {
     if !unsafe { os_scheduler_service_context_v1() } { return Err(CONTEXT); }
     guarded(|| try_state(|s| f(&mut s.watch)).unwrap_or(Err(BUSY))).unwrap_or(Err(CONTEXT))
 }
@@ -155,7 +198,7 @@ fn watch_path(kind: Kind, path: &[u8]) -> bool {
 }
 
 unsafe fn bind(kind: Kind, owner: u64, set: u64, path: *const u8, len: u32) -> Token {
-    let result = request(|w| {
+    let result = request(|pool| {
         if owner == 0 || set == 0 { return Err(INVALID); }
         let Some(path) = (unsafe { absolute_path(path, len) }) else { return Err(INVALID); };
         if !watch_path(kind, path) { return Err(INVALID); }
@@ -163,11 +206,7 @@ unsafe fn bind(kind: Kind, owner: u64, set: u64, path: *const u8, len: u32) -> T
         // Prepare a complete path copy before occupying any event slot.
         let mut fresh = Watch { kind, owner, set, revision: 1, len: path.len(), ..Watch::EMPTY };
         fresh.path.get_mut(..path.len()).ok_or(INVALID)?.copy_from_slice(path);
-        match w.refresh() {
-            Ok(()) => return Err(BUSY),
-            Err(STALE) => (),
-            Err(other) => return Err(other),
-        }
+        let w = pool.vacant(kind, owner, set, path)?;
         // A directory must exist when bound; later matching is by logical
         // canonical path. No enumeration or retained provider reference.
         if kind == Kind::Directory {
@@ -189,15 +228,15 @@ unsafe fn bind(kind: Kind, owner: u64, set: u64, path: *const u8, len: u32) -> T
 }
 
 fn revision(kind: Kind, owner: u64, set: u64, source: u64) -> Revision {
-    request(|w| {
-        w.select(kind, owner, set, source)?;
+    request(|pool| {
+        let w = pool.select(kind, owner, set, source)?;
         Ok(Revision { revision: w.revision, status: OK, pending: u32::from(w.level == READABLE) })
     }).unwrap_or_else(|status| Revision { revision: 0, status, pending: 0 })
 }
 
 fn ack(kind: Kind, owner: u64, set: u64, source: u64, seen: u64) -> u32 {
-    request(|w| {
-        w.select(kind, owner, set, source)?;
+    request(|pool| {
+        let w = pool.select(kind, owner, set, source)?;
         if w.revision != seen { return Err(STALE); }
         // Preserve the prior readiness if an unexpected provider failure
         // prevents confirming the clear. A stale update detaches the watch.
