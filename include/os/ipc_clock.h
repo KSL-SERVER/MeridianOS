@@ -9,7 +9,7 @@
  * No samples are returned by begin/cancel, and errors never carry a sample.
  * With SERVICE_RETRY_POLICY=1 a failed, fully retired query also gates
  * explicit retries on that VT. BUSY can mean cooldown or full restart
- * budget even when status is IDLE. A denial schedules nothing. */
+ * budget even when take reports IDLE. A denial schedules nothing. */
 enum {
     OS_IPC_CLOCK_IDLE, OS_IPC_CLOCK_PENDING, OS_IPC_CLOCK_SAMPLE,
     OS_IPC_CLOCK_CANCELLED, OS_IPC_CLOCK_TIMEOUT, OS_IPC_CLOCK_UNAVAILABLE,
@@ -20,5 +20,13 @@ uint32_t os_ipc_clock_begin_v1(uint32_t vt);
 void os_ipc_clock_poll_v1(uint32_t vt);
 uint32_t os_ipc_clock_cancel_v1(uint32_t vt);
 struct os_ipc_clock_result_v1 os_ipc_clock_take_v1(uint32_t vt);
+
+#if OS_IPC_CLOCK_QUERY && OS_SERVICE_RETRY_POLICY
+#include <os/service_retry.h>
+/* Idle-only advice for the already-selected maintenance VT. Returns an
+ * OS_RETRY_* decision; remaining PIT ticks are zero unless gated. Never
+ * advances the ledger, consumes advice or changes the current receipt. */
+uint32_t os_ipc_clock_retry_view_v1(uint32_t vt, uint64_t *remaining);
+#endif
 
 #endif

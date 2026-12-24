@@ -66,6 +66,27 @@ static uint32_t retry_event(uint32_t vt,uint64_t now,uint32_t event,uint32_t fai
         (r.decision==OS_RETRY_ADVISE_V1 && r.advice==s->generation)) return 0;
     return OS_IPC_CLOCK_BUSY;
 }
+
+uint32_t os_ipc_clock_retry_view_v1(uint32_t vt, uint64_t *remaining) {
+    if (!remaining) return OS_RETRY_POLICY_UNAVAILABLE_V1;
+    *remaining=0;
+    if (!console(vt)) return OS_RETRY_POLICY_UNAVAILABLE_V1;
+    if (job.phase!=FREE) return OS_RETRY_NONE_V1;
+    const struct os_service_retry_state_v1 *s=&retry[vt].state;
+    if (retry[vt].stopped) return OS_RETRY_POLICY_UNAVAILABLE_V1;
+    if (!s->generation) return OS_RETRY_NONE_V1;
+    /* A POLL on the copy may suggest a retry, but only begin can charge it. */
+    const struct os_service_retry_result_v1 r=os_service_retry_step_v1(*s,
+        (struct os_service_retry_event_v1){.tick=os_ticks(),.generation=s->generation,
+                                          .kind=OS_RETRY_POLL_V1});
+    if (r.status!=OS_RETRY_OK_V1) return OS_RETRY_POLICY_UNAVAILABLE_V1;
+    if (r.decision>=OS_RETRY_COOLDOWN_V1 && r.decision<=OS_RETRY_BOTH_V1) {
+        *remaining=r.remaining;
+        return r.decision;
+    }
+    return r.decision==OS_RETRY_NONE_V1 || r.decision==OS_RETRY_ADVISE_V1
+        ? OS_RETRY_NONE_V1 : OS_RETRY_POLICY_UNAVAILABLE_V1;
+}
 #endif
 
 /* Save space in the combined Live profile. On little-endian targets

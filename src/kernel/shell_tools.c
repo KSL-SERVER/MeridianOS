@@ -1104,7 +1104,24 @@ static bool ipc_clock_command(struct os_shell *s,const char *line) {
     if (!env_equal(line,9,"ipc-clock") || (line[9] && line[9]!=' ')) return false;
     if (equal(line,"ipc-clock begin")) r.status=os_ipc_clock_begin_v1(s->index);
     else if (equal(line,"ipc-clock cancel")) r.status=os_ipc_clock_cancel_v1(s->index);
-    else if (equal(line,"ipc-clock status")) r=os_ipc_clock_take_v1(s->index);
+    else if (equal(line,"ipc-clock status")) {
+        r=os_ipc_clock_take_v1(s->index);
+#if OS_SERVICE_RETRY_POLICY
+        if (r.status==OS_IPC_CLOCK_IDLE) {
+            uint64_t ticks;
+            const uint32_t why=os_ipc_clock_retry_view_v1(s->index,&ticks);
+            if (why==OS_RETRY_POLICY_UNAVAILABLE_V1) {
+                put(s,"IPC clock: retry status unavailable.\n");return true;
+            }
+            if (why!=OS_RETRY_NONE_V1) {
+                put(s,"IPC clock: retry ");
+                put(s,why==OS_RETRY_COOLDOWN_V1?"cooldown":
+                      why==OS_RETRY_RATE_LIMIT_V1?"rate limit":"cooldown and rate limit");
+                put(s," (");decimal(s,ticks);put(s," ticks).\n");return true;
+            }
+        }
+#endif
+    }
     else { put(s,"Usage: ipc-clock begin|status|cancel\n");return true; }
     switch (r.status) {
     case OS_IPC_CLOCK_IDLE: put(s,"IPC clock: idle.\n");break;
