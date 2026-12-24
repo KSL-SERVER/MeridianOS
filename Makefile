@@ -208,7 +208,7 @@ SDK_ARENA := $(BUILD)/sdk-arena
 SDK_ARENA_HEADER := $(SDK_ARENA)/include/meridian/arena.h
 SDK_ARENA_ARCHIVE := $(SDK_ARENA)/lib/libmeridian_arena_v1.a
 SDK_ARENA_OBJECT := $(BUILD)/sdk-objects/arena.o
-SDK_ARENA_RUST_FFI := $(SDK_ARENA)/share/meridian/rust/arena_v1.rs
+SDK_ARENA_RUST := $(addprefix $(SDK_ARENA)/share/meridian/rust/,arena_v1.rs arena.rs)
 FREESTANDING := -O2 -g -gcodeview -ffreestanding -fno-builtin \
           -fno-stack-protector -mno-stack-arg-probe -mno-red-zone \
           -mno-sse -mno-sse2 -mno-mmx -Wall -Wextra -Werror
@@ -787,7 +787,7 @@ $(SDK_SCOPE_ARCHIVE): $(SDK_SCOPE_OBJECT)
 	mv -f "$@.tmp" "$@"
 
 # Optional caller-buffer arena; not part of the bytes dist or guest.
-sdk-arena: $(SDK_ARENA_HEADER) $(SDK_ARENA_ARCHIVE) $(SDK_ARENA_RUST_FFI) \
+sdk-arena: $(SDK_ARENA_HEADER) $(SDK_ARENA_ARCHIVE) $(SDK_ARENA_RUST) \
            $(SDK_ARENA)/share/meridian/ARENA.md
 
 $(SDK_ARENA_HEADER): sdk/include/meridian/arena.h
@@ -798,7 +798,7 @@ $(SDK_ARENA)/share/meridian/ARENA.md: sdk/ARENA.md
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(SDK_ARENA_RUST_FFI): sdk/rust/arena_v1.rs
+$(SDK_ARENA_RUST): $(SDK_ARENA)/share/meridian/rust/%.rs: sdk/rust/%.rs
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 

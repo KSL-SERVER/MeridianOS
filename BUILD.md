@@ -97,7 +97,7 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 ## 可选 SDK 调用方缓冲区分配
 
-`make sdk-arena` 单独生成可复制的 `build/sdk-arena/`。它提供 C/C++ 与 Rust `no_std` 可共用的有界单线程字节 arena，缓冲区由调用方持有，按对齐向前分配并整体重置。不提供单块释放、擦除、堆或系统调用，不随默认 SDK 或系统镜像构建。接口与裸链接示例见 [arena 说明](sdk/ARENA.md)。
+`make sdk-arena` 单独生成可复制的 `build/sdk-arena/`。它提供 C/C++ 与 Rust `no_std` 可共用的有界单线程字节 arena，缓冲区由调用方持有，按对齐向前分配并整体重置。Rust 调用方可选用随包的[借用接口](sdk/ARENA.md#rust-借用接口)，多个分配可同时使用，借用结束后才能重置。不提供单块释放、擦除、堆或系统调用，不随默认 SDK 或系统镜像构建。接口与裸链接示例见 [arena 说明](sdk/ARENA.md)。
 
 ## 可复制的三语言 SDK 工程模板
 
