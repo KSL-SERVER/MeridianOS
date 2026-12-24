@@ -9,6 +9,24 @@
 #endif
 #if OS_RP_MSIX
 #include "rp_profile.h"
+
+bool os_x86_rp_profile_v1(const struct os_pci_function *f, uint32_t page) {
+    return !f->bus && f->device == 6 && !f->function && f->vendor_id == 0x1b36 &&
+           f->device_id == 0x000c && f->class_code == 6 && f->subclass == 4 && !f->prog_if &&
+           page >= 0x80000000 && page <= PC_IOAPIC_BASE - OS_PAGE_SIZE &&
+           !(page & (OS_PAGE_SIZE - 1)) && tcg_guest() && os_apic_active_v1() &&
+           os_x86_q35_msi_allowed_v1(page, OS_PAGE_SIZE) &&
+           os_pci_read32(f, 0) == 0x000c1b36 && os_pci_read32(f, 8) == 0x06040000 &&
+           os_pci_read32(f, 0x0c) == 0x00010000 && os_pci_read32(f, 0x10) == page &&
+           !os_pci_read32(f, 0x14) && os_pci_read32(f, 0x18) == 0x00010100 &&
+           os_pci_read32(f, 0x34) == 0x54 && os_pci_read32(f, 0x40) == 0x0d &&
+           os_pci_read32(f, 0x44) == 0x1b36 && (os_pci_read32(f, 0x48) & 0x3fffffff) == 0x4011 &&
+           !os_pci_read32(f, 0x4c) && os_pci_read32(f, 0x50) == RP_PBA &&
+           os_pci_read32(f, 0x54) == 0x01424810 && os_pci_read32(f, 0x60) == 0x56300604 &&
+           os_pci_read32(f, 0x64) == 0x02040000 && os_pci_read32(f, 0x68) == 0x02ea0079 &&
+           (os_pci_read32(f, RP_SLOT) & ~(RP_NOTIFY | (RP_CC << 16))) == RP_IDLE &&
+           !os_pci_read32(f, 0x70);
+}
 #endif
 
 _Static_assert(sizeof(struct os_pci_function) == 10 &&
@@ -38,7 +56,7 @@ struct os_pci_window_v1 os_arch_pci_window_v1(const struct os_pci_function *f,
         os_pci_read32(f, 0) != ((uint32_t)f->device_id << 16 | f->vendor_id)) return NONE;
 #if OS_RP_MSIX
     // The sole type-1 window: QEMU's one-page, dedicated MSI-X BAR.
-    if (!bar && !extent && rp_profile(f, raw)) return mmio(0, raw, OS_PAGE_SIZE);
+    if (!bar && !extent && os_x86_rp_profile_v1(f, raw)) return mmio(0, raw, OS_PAGE_SIZE);
 #endif
     if ((os_pci_read32(f, 0x0c) & 0x007f0000u) ||
         os_pci_read32(f, 0x10 + 4 * bar) != raw) return NONE;

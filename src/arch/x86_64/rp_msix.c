@@ -40,7 +40,7 @@ static bool same_port(void) {
     const uint32_t status = config(4);
     const uint32_t paused = 0x100000u | ((port.command | INTX_DISABLE) & ~MASTER);
     return (status == (0x100000u | port.command) || status == paused || status == (paused | MASTER)) &&
-           rp_profile(&target.value, port.page) &&
+           os_x86_rp_profile_v1(&target.value, port.page) &&
            os_pcie_read32_v1(&target.value, 0x100, &aer) == OS_PCI_CAPS_OK && aer == 0x14820001 &&
            os_pcie_read32_v1(&target.value, 0x12c, &aer) == OS_PCI_CAPS_OK && !aer &&
            os_pcie_read32_v1(&target.value, 0x130, &aer) == OS_PCI_CAPS_OK && !aer;
