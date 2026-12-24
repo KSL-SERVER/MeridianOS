@@ -994,8 +994,9 @@ $(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
 $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: $(SHELL_CONFIG)
 ifeq ($(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY),11)
-# In the combined profile the S3-INIT units appear twice in Live.
+# Live contains an installed PE as well as its own copy of these query dependencies.
 $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+$(BUILD)/obj/src/kernel/ipc.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/pipe.rs.obj: src/kernel/byte_ring.rs
 
