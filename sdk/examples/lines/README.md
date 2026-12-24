@@ -33,7 +33,27 @@ struct example_lines_result_v1 convert(unsigned char out[4])
 - 临时区容量为 1 到 65,536，至少覆盖输入字节数。空输入可用空源及零容量的空目标，仍需有效临时区。目标只需容纳转换后的实际长度。每次调用独立管理自己的临时区，不留全局状态。
 - C17 的 `lines.c` 先检查参数，再调 C++17 的 `lifetime.cpp`。后者通过 scope 先建立 arena，再预留暂存区。Rust `no_std` 的 `fold.rs` 在暂存区转换，全部输入和实际输出长度通过检查后才调用字节库一次性复制。清理时先将已预留的暂存区填零，再重置 arena；不会擦写余下的临时区。这不是敏感数据清除保证。
 - 本例只用显式调用、普通栈对象、core、原始指针和版本化 C ABI。C++ 不用标准库、异常、RTTI、静态构造或退出钩子。Rust 不使用 std、分配器、展开或跨语言 panic。所有回调必须正常返回。
-- `example_lines_v1` 是本模板的调用入口。其他 `example_lines_*_v1` 符号和内部结构只在模板内使用，不是 Meridian OS 的系统 ABI。字节、arena 和 scope 各自保持现有 v1 约定；`abi.h` 仍只登记原字节库的能力。
+- 本模板对外提供 `example_lines_v1` 和下述 `example_lines_input_v1`。其他 `example_lines_*_v1` 符号和内部结构只在模板内使用，不是 Meridian OS 的系统 ABI。字节、arena 和 scope 各自保持现有 v1 约定；`abi.h` 仍只登记原字节库的能力。
+
+## 用一个参数或具名默认值作为正文
+
+`example_lines_input_v1` 把前两个参数换成 `meridian/start_data.h` 的只读数据块和总字节数。目标和临时区仍须与整块互不重叠。给一个参数就转换该参数（包括空参数）；不给参数时只取同一块中的 `LINES_TEXT`，绝不查宿主环境。以下两块分别提供相同的 `a\r\nb`，二者均输出三个字节 `a\nb`。
+
+```c
+#include "lines.h"
+
+struct example_lines_result_v1 from_input(int use_default, unsigned char out[3])
+{
+    const unsigned char arg[] = {1,0, 14,0, 1,0, 0,0, 4,0, 'a','\r','\n','b'};
+    const unsigned char env[] = {1,0, 25,0, 0,0, 1,0, 15,0,
+        'L','I','N','E','S','_','T','E','X','T','=','a','\r','\n','b'};
+    unsigned char scratch[4];
+    return example_lines_input_v1(use_default ? env : arg, use_default ? sizeof env : sizeof arg,
+                                  out, 3, scratch, sizeof scratch);
+}
+```
+
+块损坏、版本不合、多于一个参数或无正文来源均返回 `INVALID`，不进 scope，不写目标和临时区。通过后走原有转换与清理路径。需要区分格式错误与缺项时，直接用头文件中的两个查询函数。
 
 ## 错误与清理
 

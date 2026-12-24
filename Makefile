@@ -209,8 +209,11 @@ SDK_DIST := $(BUILD)/sdk-dist
 SDK_TARGET := x86_64-unknown-none-elf
 SDK_ABI_HEADER := $(SDK)/include/meridian/abi.h
 SDK_BYTES_HEADER := $(SDK)/include/meridian/bytes.h
+SDK_START_DATA_HEADER := $(SDK)/include/meridian/start_data.h
+SDK_BYTES_HEADERS := $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_START_DATA_HEADER)
+SDK_BYTES_RUST := sdk/rust/bytes_v1.rs sdk/rust/start_data_v1.rs
 SDK_BYTES_ARCHIVE := $(SDK)/lib/libmeridian_bytes_v1.a
-SDK_BYTES_OBJECTS := $(SDK)/obj/bytes.o $(SDK)/obj/byte_text.o
+SDK_BYTES_OBJECTS := $(SDK)/obj/bytes.o $(SDK)/obj/byte_text.o $(SDK)/obj/start_data.o
 SDK_SCOPE := $(BUILD)/sdk-scope
 SDK_SCOPE_HEADER := $(SDK_SCOPE)/include/meridian/scope.h
 SDK_SCOPE_RUST_FFI := $(SDK_SCOPE)/share/meridian/rust/scope_v1.rs
@@ -731,22 +734,22 @@ DEPS := $(OBJECTS:.obj=.d)
 .PHONY: all sdk sdk-dist sdk-scope sdk-arena iso live-usb usb tools tools-dir uefi bios clean run run-bios debug debug-bios check smoke smoke-uefi smoke-bios
 all: uefi bios $(VIRTIO_TEST)
 
-sdk: $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
+sdk: $(SDK_BYTES_HEADERS) $(SDK_BYTES_ARCHIVE)
 
 # Host-side relocatable component settings shared by the SDK handoffs.
 # No startup files, target core, host toolchain or build caches.
 SDK_COMPONENT_FILES := clang.rsp cxx.rsp rustc.rsp component.ld
 SDK_COMPONENT_DIR := share/meridian/targets/x86_64
-sdk-dist: $(SDK_DIST)/include/meridian/abi.h $(SDK_DIST)/include/meridian/bytes.h \
+sdk-dist: $(addprefix $(SDK_DIST)/include/meridian/,$(notdir $(SDK_BYTES_HEADERS))) \
           $(SDK_DIST)/lib/libmeridian_bytes_v1.a $(SDK_DIST)/share/meridian/BUILDING.md \
-          $(SDK_DIST)/share/meridian/rust/bytes_v1.rs \
+          $(addprefix $(SDK_DIST)/share/meridian/rust/,$(notdir $(SDK_BYTES_RUST))) \
           $(addprefix $(SDK_DIST)/$(SDK_COMPONENT_DIR)/,$(SDK_COMPONENT_FILES))
 
 $(SDK_DIST)/$(SDK_COMPONENT_DIR)/%: sdk/targets/x86_64/%
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(SDK_ABI_HEADER) $(SDK_BYTES_HEADER): $(SDK)/include/meridian/%.h: sdk/include/meridian/%.h
+$(SDK_BYTES_HEADERS): $(SDK)/include/meridian/%.h: sdk/include/meridian/%.h
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
@@ -762,10 +765,11 @@ $(SDK_DIST)/share/meridian/BUILDING.md: sdk/BUILDING.md
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(SDK_DIST)/share/meridian/rust/bytes_v1.rs: sdk/rust/bytes_v1.rs
+$(SDK_DIST)/share/meridian/rust/%.rs: sdk/rust/%.rs
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
+$(SDK)/obj/start_data.o: $(SDK_START_DATA_HEADER)
 $(SDK_BYTES_OBJECTS): $(SDK)/obj/%.o: sdk/src/%.c $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) --target=$(SDK_TARGET) -std=c17 -O2 -ffreestanding -fno-builtin \
@@ -781,15 +785,15 @@ $(SDK_BYTES_ARCHIVE): $(SDK_BYTES_OBJECTS)
 # Standalone three-language project. Staging needs no Rust installation;
 # the copied project's own Makefile produces one relocatable ELF object.
 SDK_LINES := $(BUILD)/sdk-lines
-SDK_LINES_INPUTS := README.md lines.h lines.c lifetime.cpp fold.rs
+SDK_LINES_INPUTS := README.md lines.h lines.c input.c lifetime.cpp fold.rs
 .PHONY: sdk-lines
 sdk-lines: sdk sdk-scope sdk-arena
 	@mkdir -p "$(SDK_LINES)/include/meridian" "$(SDK_LINES)/lib" "$(SDK_LINES)/rust" "$(SDK_LINES)/$(SDK_COMPONENT_DIR)"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES)) "$(SDK_LINES)/$(SDK_COMPONENT_DIR)/"
 	cp -p $(addprefix sdk/examples/lines/,Makefile $(SDK_LINES_INPUTS)) "$(SDK_LINES)/"
-	cp -p "$(SDK_ABI_HEADER)" "$(SDK_BYTES_HEADER)" "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_LINES)/include/meridian/"
+	cp -p $(SDK_BYTES_HEADERS) "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_LINES)/include/meridian/"
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_LINES)/lib/"
-	cp -p sdk/rust/bytes_v1.rs "$(SDK_LINES)/rust/"
+	cp -p $(SDK_BYTES_RUST) "$(SDK_LINES)/rust/"
 
 # Optional sysroot for static components. Reuse the three existing archives;
 # ship neither host tools nor startup objects nor a Rust toolchain sysroot.
@@ -800,10 +804,10 @@ SDK_ROOT_PC := meridian-bytes.pc meridian-arena.pc meridian-scope.pc
 sdk-sysroot: sdk sdk-scope sdk-arena
 	@mkdir -p "$(SDK_ROOT_USR)/include/meridian" "$(SDK_ROOT_USR)/lib/pkgconfig" \
 	    "$(SDK_ROOT_SHARE)/rust" "$(SDK_ROOT_SHARE)/examples/lines" "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)"
-	cp -p "$(SDK_ABI_HEADER)" "$(SDK_BYTES_HEADER)" "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_ROOT_USR)/include/meridian/"
+	cp -p $(SDK_BYTES_HEADERS) "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_ROOT_USR)/include/meridian/"
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_ROOT_USR)/lib/"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_ROOT_PC)) "$(SDK_ROOT_USR)/lib/pkgconfig/"
-	cp -p sdk/rust/bytes_v1.rs "$(SDK_SCOPE_RUST_FFI)" $(SDK_ARENA_RUST) "$(SDK_ROOT_SHARE)/rust/"
+	cp -p $(SDK_BYTES_RUST) "$(SDK_SCOPE_RUST_FFI)" $(SDK_ARENA_RUST) "$(SDK_ROOT_SHARE)/rust/"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES)) "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)/"
 	cp -p $(addprefix sdk/examples/lines/,$(SDK_LINES_INPUTS)) "$(SDK_ROOT_SHARE)/examples/lines/"
 	cp -p sdk/SYSROOT.md sdk/BUILDING.md sdk/SCOPE.md sdk/ARENA.md "$(SDK_ROOT_SHARE)/"

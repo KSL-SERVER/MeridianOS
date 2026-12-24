@@ -21,6 +21,12 @@ struct example_lines_result_v1 example_lines_v1(
     const uint8_t *src, size_t length, uint8_t *dst, size_t capacity,
     uint8_t *scratch, size_t scratch_size);
 
+/* Same disjoint spans, but data is an explicit start_data.h block.
+ * Accept one text argument, or LINES_TEXT in that block if no arguments. */
+struct example_lines_result_v1 example_lines_input_v1(
+    const uint8_t *data, size_t size, uint8_t *dst, size_t capacity,
+    uint8_t *scratch, size_t scratch_size);
+
 /* Internal handoff. A single synchronous call owns all these fields. */
 struct example_lines_work_v1 {
     const uint8_t *src;

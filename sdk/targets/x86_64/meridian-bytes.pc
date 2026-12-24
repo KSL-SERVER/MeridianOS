@@ -1,7 +1,8 @@
 text_abi=1
+start_data_abi=1
 
 Name: Meridian OS bytes
-Description: Static x86-64 SysV byte operations and bounded text (requires --sysroot)
+Description: Static x86-64 SysV bytes, bounded text and start data (requires --sysroot)
 Version: 1
 Cflags: -isystem=/usr/include
 Libs: -L=/usr/lib -lmeridian_bytes_v1

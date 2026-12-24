@@ -4,6 +4,7 @@
 
 - include/meridian/abi.h：编译期布局版本、目标和已提供的库能力；只有字节库 V1。
 - include/meridian/bytes.h：六个带版本后缀的 C ABI 函数和有效缓冲区约定，兼容 C++ 的 C linkage。
+- include/meridian/start_data.h 与 share/meridian/rust/start_data_v1.rs：参数和具名值的只读查询，使用同一字节库。
 - lib/libmeridian_bytes_v1.a：x86-64 ELF64、SysV AMD64 调用约定的静态归档，无运行时依赖。
 - share/meridian/rust/bytes_v1.rs：同一 C ABI 的 Rust 声明，不需要 Cargo 依赖，不自行决定链接器或宿主 sysroot。
 - share/meridian/targets/x86_64/：Clang、Clang++ 和 Rust 的编译参数文件及可重定位组件的 LLD 配置。
@@ -85,3 +86,27 @@ pub unsafe extern "C" fn compact_v1(buf: *mut u8, used: usize, prefix: usize) ->
     left
 }
 ```
+
+## 参数与环境的只读数据块
+
+在已有的代码中，可以向 `meridian_start_arg_v1(data, size, index)` 或 `meridian_start_env_v1(data, size, name, name_length)` 传一块明确给定的字节。前者按从 0 开始的序号取参数，不隐含程序名；后者按区分大小写的名称取值，查询时不带 `=` 和末尾 NUL。两者都不访问宿主环境。它们是字节库的独立成员 `start_data.o`，版本见 `MERIDIAN_START_DATA_ABI_V1`（1）。不改变 `abi.h`，不规定未来进程的栈、寄存器、参数传递或环境继承。
+
+数据块不含指针，不要求对齐。所有数均为小端无符号 16 位整数，所有长度均以字节计。
+
+| 偏移 | 字段 | v1 约束 |
+| --- | --- | --- |
+| 0 | 版本 | 1 |
+| 2 | 总长 | 含前缀，8 至 4096，与传入的 size 完全相同 |
+| 4 | 参数数 | 0 至 64 |
+| 6 | 环境项数 | 0 至 64 |
+| 8 起 | 先参数、后环境项 | 每项为长度和恰好这么多字节；不含 NUL，无填充、无尾随数据 |
+
+参数允许空值。环境项为 `NAME=value`，按第一个等号拆分；值可为空或再含等号。名称是 1 至 64 字节的 ASCII 标识符 `[A-Za-z_][A-Za-z0-9_]*`，按名称的无符号字节序严格递增，公共前缀相同时短名在先。逆序或重复都拒绝。这样只需记住前一项，即可线性验证整块，不需分配。正文不检查字符编码，也不做变量展开。
+
+调用方应提供可读且内容不变的字节区，使用结果期间保留原块。返回的 `meridian_start_result_v1` 只在整块通过且查找成功时给出 `argc`、`envc` 和原块内的 `offset`、`length`。空值可位于块末尾；零长度时不要解引用。其余状态的四个字段均为 0。按以下顺序判定（省略 `MERIDIAN_START_` 与 `_V1`）：
+
+1. 空数据指针、无效查询名返回 `INVALID`；外部总长越界返回 `MALFORMED`。
+2. 版本不合返回 `VERSION`；长度、计数、内容或排序错误返回 `MALFORMED`，即使此前已命中。
+3. 有效块中无此项返回 `MISSING`；命中返回 `OK`。空参数或空值是命中。
+
+Rust `no_std` 可用 `pub mod start_data { include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/start_data_v1.rs")); }` 引入绑定。除裸声明外，模块还提供 `argument(data, index)` 与 `environment(data, name)`。二者接受字节切片，返回 `Result<&[u8], u32>`，切片只借用原块；错误值同上。
