@@ -103,6 +103,54 @@ const NOT_READY: Ready = Ready { source: 0, flags: 0, reserved: 0 };
 struct Completion { source: u64, request: u64, code: u32, reserved: u32 }
 const NO_COMPLETION: Completion = Completion { source: 0, request: 0, code: 0, reserved: 0 };
 
+// Occupied slots form one logical interval [head, head + len), wrapped
+// modulo COMPLETIONS. Only removal of a source needs to walk that interval.
+#[derive(Clone, Copy)]
+struct CompletionQueue {
+    slots: [Completion; COMPLETIONS],
+    head: usize,
+    len: usize,
+}
+const NO_QUEUE: CompletionQueue =
+    CompletionQueue { slots: [NO_COMPLETION; COMPLETIONS], head: 0, len: 0 };
+
+impl CompletionQueue {
+    fn push(&mut self, item: Completion) -> Result<(), u32> {
+        if self.len == COMPLETIONS { return Err(FULL); }
+        self.slots[(self.head + self.len) % COMPLETIONS] = item;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Completion {
+        if self.len == 0 { return NO_COMPLETION; }
+        let item = core::mem::replace(&mut self.slots[self.head % COMPLETIONS], NO_COMPLETION);
+        self.head = (self.head + 1) % COMPLETIONS;
+        self.len -= 1;
+        item
+    }
+
+    fn purge(&mut self, retired: u64) {
+        // Compact toward the logical head. A moved entry only overwrites
+        // an earlier slot already examined, even across physical wrap.
+        let mut kept = 0;
+        for offset in 0..self.len {
+            let from = (self.head + offset) % COMPLETIONS;
+            let item = self.slots[from];
+            if item.source == retired {
+                self.slots[from] = NO_COMPLETION;
+            } else {
+                if kept != offset {
+                    self.slots[(self.head + kept) % COMPLETIONS] = item;
+                    self.slots[from] = NO_COMPLETION;
+                }
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+}
+
 #[repr(C)]
 pub struct Poll {
     status: u32,
@@ -141,10 +189,10 @@ struct Set {
     owner: u64,
     waiter: u64,
     sources: [Source; SOURCES],
-    completions: [Completion; COMPLETIONS],
+    completions: CompletionQueue,
 }
 const NO_SET: Set =
-    Set { token: 0, owner: 0, waiter: 0, sources: [NO_SOURCE; SOURCES], completions: [NO_COMPLETION; COMPLETIONS] };
+    Set { token: 0, owner: 0, waiter: 0, sources: [NO_SOURCE; SOURCES], completions: NO_QUEUE };
 
 impl Set {
     fn own(&mut self, owner: u64) -> Result<&mut Self, u32> {
@@ -172,16 +220,6 @@ impl Set {
         self.waiter != 0 && unsafe { os_thread_wake_v1(self.waiter, self.wait_key(), cancel) }
     }
 
-    fn purge(&mut self, retired: u64) {
-        let mut compact = [NO_COMPLETION; COMPLETIONS];
-        for (out, entry) in compact.iter_mut().zip(self.completions.iter().filter(
-            |e| e.source != 0 && e.source != retired,
-        )) {
-            *out = *entry;
-        }
-        self.completions = compact;
-    }
-
     fn poll(&mut self, deadline: u64) -> Poll {
         let mut result = Poll::empty(OK);
         for (out, src) in result.sources.iter_mut().zip(self.sources.iter().filter(
@@ -190,14 +228,8 @@ impl Set {
             *out = src.ready;
             result.ready += 1;
         }
-        let [first, rest @ ..] = &self.completions;
-        result.completion = *first;
-        if first.source != 0 {
-            // Packed FIFO; no slot can be partially committed or skipped.
-            let mut compact = [NO_COMPLETION; COMPLETIONS];
-            for (out, entry) in compact.iter_mut().zip(rest.iter()) { *out = *entry; }
-            self.completions = compact;
-        } else if result.ready == 0 {
+        result.completion = self.completions.pop();
+        if result.completion.source == 0 && result.ready == 0 {
             result.status = if deadline != u64::MAX && unsafe { os_ticks() } >= deadline {
                 TIMEOUT
             } else {
@@ -362,7 +394,7 @@ pub extern "C" fn os_event_remove_v1(owner: u64, token: u64, source: u64) -> u32
     status(guarded(owner, |state| {
         let set = state.set(token)?.own(owner)?;
         set.source(source)?.release();
-        set.purge(source);
+        set.completions.purge(source);
         #[cfg(os_worker_events)]
         state.detach_worker(token, Some(source));
         #[cfg(os_mem_pressure_events)]
@@ -389,8 +421,7 @@ pub extern "C" fn os_event_complete_v1(producer: u64, set: u64, source: u64,
         if request == 0 { return Err(INVALID); }
         let set = state.set(set)?;
         set.produced_by(producer, source)?;
-        let slot = set.completions.iter_mut().find(|e| e.source == 0).ok_or(FULL)?;
-        *slot = Completion { source, request, code, reserved: 0 };
+        set.completions.push(Completion { source, request, code, reserved: 0 })?;
         set.wake(false);
         Ok(())
     }))

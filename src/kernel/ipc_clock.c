@@ -17,7 +17,7 @@ enum { REQUEST = 0, REPLY = 1, REQUEST_BYTES = 8, REPLY_BYTES = 16 };
 enum { REQUEST_TICKS = 30, RECEIPT_TICKS = 30*OS_TICKS_PER_SECOND };
 struct job {
     uint64_t party[2], fifo[2], set[2], source[2], send[2], recv[2];
-    uint64_t deadline, generation, receipt_deadline, ns;
+    uint64_t deadline, generation, receipt_deadline, ns, delivery;
     os_thread_id worker;
     uint32_t phase, owner, outcome;
     _Atomic bool armed, done;
@@ -43,8 +43,13 @@ static struct os_event_poll_v1 events(unsigned lane, bool wait) {
 }
 
 static bool readable(struct os_event_poll_v1 r, unsigned lane) {
-    return r.status==OS_EVENT_OK && r.ready==1 && !r.completion.source &&
-           r.sources[0].source==job.source[lane] && r.sources[0].flags==OS_EVENT_READABLE_V1;
+    if (r.status!=OS_EVENT_OK || r.ready!=1 || r.sources[0].source!=job.source[lane] ||
+        r.sources[0].flags!=OS_EVENT_READABLE_V1) return false;
+    if (lane==REQUEST) return !r.completion.source;
+    /* Readiness alone is not completion of this request. The completion
+     * reports the send result, never the sample or a receive grant. */
+    return r.completion.source==job.delivery && r.completion.request==job.generation &&
+           r.completion.code==OS_IPC_OK && !r.completion.reserved;
 }
 
 static void clock_worker(void *unused) {
@@ -52,6 +57,7 @@ static void clock_worker(void *unused) {
     /* Cooperative workers cannot dispatch until they explicitly block/yield.
      * Console publishes ACTIVE only after binding all directions. */
     if (job.phase==ACTIVE && os_ticks()<job.deadline) {
+        uint32_t delivery=OS_IPC_INVALID;
         /* Once this is visible to the console the worker has reached its
          * actual wait, or took the bounded exit below. */
         struct os_ipc_token_v1 watch=os_ipc_watch_readable_v1(job.party[1],
@@ -66,10 +72,16 @@ static void clock_worker(void *unused) {
                     struct os_ipc_message_v1 reply={.bytes=REPLY_BYTES};
                     encode(reply.data,job.generation);
                     encode(reply.data+8,os_clock_monotonic_ns_v1());
-                    (void)os_ipc_send_v1(job.party[1],job.fifo[REPLY],job.send[REPLY],reply);
+                    delivery=os_ipc_send_v1(job.party[1],job.fifo[REPLY],job.send[REPLY],reply);
                 }
             }
         }
+        /* One producer, one request and a new private set: at most one
+         * completion can be outstanding. Missing publication fails closed
+         * at the console. A cancelled park has already lost its set. */
+        if (job.phase==ACTIVE)
+            (void)os_event_complete_v1(job.party[1],job.set[REPLY],job.delivery,
+                                       job.generation,delivery);
     }
     /* The release store is the final operation. This is an os_thread_create
      * (priority 0) worker, not CPU-preemptible. No call/yield follows this
@@ -154,7 +166,8 @@ uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
             !ipc_token(&job.send[i],os_ipc_grant_v1(job.party[0],job.fifo[i],job.party[i],OS_IPC_SEND_V1)))
             goto failed;
     }
-    if (!ipc_token(&job.recv[REPLY],os_ipc_grant_v1(job.party[0],job.fifo[REPLY],job.party[0],OS_IPC_RECV_V1)) ||
+    if (!event_token(&job.delivery,os_event_add_v1(job.party[0],job.set[REPLY],job.party[1])) ||
+        !ipc_token(&job.recv[REPLY],os_ipc_grant_v1(job.party[0],job.fifo[REPLY],job.party[0],OS_IPC_RECV_V1)) ||
         !ipc_token(&job.source[REPLY],os_ipc_watch_readable_v1(job.party[0],job.fifo[REPLY],job.recv[REPLY],job.party[0],job.set[REPLY])))
         goto failed;
     job.worker=os_thread_create("ipc-clock",clock_worker,0);
