@@ -198,6 +198,7 @@ SDK_TARGET := x86_64-unknown-none-elf
 SDK_ABI_HEADER := $(SDK)/include/meridian/abi.h
 SDK_BYTES_HEADER := $(SDK)/include/meridian/bytes.h
 SDK_BYTES_ARCHIVE := $(SDK)/lib/libmeridian_bytes_v1.a
+SDK_BYTES_OBJECTS := $(SDK)/obj/bytes.o $(SDK)/obj/byte_text.o
 SDK_SCOPE := $(BUILD)/sdk-scope
 SDK_SCOPE_HEADER := $(SDK_SCOPE)/include/meridian/scope.h
 SDK_SCOPE_RUST_FFI := $(SDK_SCOPE)/share/meridian/rust/scope_v1.rs
@@ -725,16 +726,16 @@ $(SDK_DIST)/share/meridian/rust/bytes_v1.rs: sdk/rust/bytes_v1.rs
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(SDK)/obj/bytes.o: sdk/src/bytes.c $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) Makefile
+$(SDK_BYTES_OBJECTS): $(SDK)/obj/%.o: sdk/src/%.c $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) --target=$(SDK_TARGET) -std=c17 -O2 -ffreestanding -fno-builtin \
 	    -fno-stack-protector -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables \
 	    -Wall -Wextra -Werror -I"$(SDK)/include" -c "$<" -o "$@"
 
-$(SDK_BYTES_ARCHIVE): $(SDK)/obj/bytes.o
+$(SDK_BYTES_ARCHIVE): $(SDK_BYTES_OBJECTS)
 	@mkdir -p "$(@D)"
 	rm -f "$@.tmp"
-	$(SDK_AR) rcsD "$@.tmp" "$<"
+	$(SDK_AR) rcsD "$@.tmp" $^
 	mv -f "$@.tmp" "$@"
 
 # Standalone three-language project. Staging needs no Rust installation;
