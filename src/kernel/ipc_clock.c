@@ -206,9 +206,18 @@ static void settle(void) {
     job.phase=READY;
 }
 
+/* READY has no live worker, FIFO or event set. Expiry does not depend on
+ * which VT the console polls first, and must not advance an active job. */
+static void expire_receipt(void) {
+    if (job.phase==READY && os_ticks()>=job.receipt_deadline) {
+        job.ns=0;
+        job.phase=FREE;
+    }
+}
+
 uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
     if (!console(vt)) return OS_IPC_CLOCK_UNAVAILABLE;
-    if (job.phase==READY) os_ipc_clock_poll_v1(vt);
+    expire_receipt();
     if (job.phase!=FREE)
         return job.owner==vt?OS_IPC_CLOCK_BUSY:OS_IPC_CLOCK_OTHER_VT;
     const uint64_t now=os_ticks();
@@ -252,11 +261,9 @@ failed:
 }
 
 void os_ipc_clock_poll_v1(uint32_t vt) {
-    if (!console(vt) || job.owner!=vt || job.phase==FREE) return;
-    if (job.phase==READY) {
-        if (os_ticks()>=job.receipt_deadline) {job.ns=0;job.phase=FREE;}
-        return;
-    }
+    if (!console(vt)) return;
+    expire_receipt();
+    if (job.owner!=vt || job.phase==FREE || job.phase==READY) return;
     if (job.phase!=ACTIVE) { settle(); return; }
     /* EventSet pending-readiness precedes timeout; this transaction does not.
      * Never take a ready reply at/after its deadline or let it reach a new VT. */
@@ -286,6 +293,7 @@ void os_ipc_clock_poll_v1(uint32_t vt) {
 
 uint32_t os_ipc_clock_cancel_v1(uint32_t vt) {
     if (!console(vt)) return OS_IPC_CLOCK_UNAVAILABLE;
+    expire_receipt();
     if (job.phase==FREE) return OS_IPC_CLOCK_IDLE;
     if (job.owner!=vt) return OS_IPC_CLOCK_OTHER_VT;
     if (job.phase==QUARANTINE) return OS_IPC_CLOCK_FAILED;
