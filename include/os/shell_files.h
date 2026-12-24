@@ -29,6 +29,13 @@ unsigned os_shell_files_remove_path_v1(unsigned tty, const char *path, size_t le
  * Absolute, canonical path and raw byte spans, VFS status on return. */
 int32_t os_shell_files_redirect_v1(unsigned tty, bool append, const char *path, uint32_t path_len,
                                   const uint8_t *bytes, uint32_t bytes_len);
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+/* Serialized Shell-private callbacks. NULL path + zero length cancels.
+ * Delivery is restricted to complete command boundaries, never line edits. */
+struct os_shell;
+void os_shell_files_watch_v1(struct os_shell *, const char *path, uint32_t len);
+void os_shell_files_notice_v1(struct os_shell *);
+#endif
 os_read_dir_v1 os_shell_files_read_dir_v1;
 os_write_cwd_v1 os_shell_files_write_cwd_v1;
 #endif

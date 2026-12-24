@@ -68,6 +68,15 @@ static const struct message {
     {"Unknown command. Type help.\n", "未知命令。请输入 help。\n", "未知指令。請輸入 help。\n"},
     {"RAMFS output unavailable.\n", "RAMFS 输出不可用。\n", "RAMFS 輸出無法使用。\n"},
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+    {"Usage: watchfile /file | off\n", "用法: watchfile /文件 | off\n", "用法: watchfile /檔案 | off\n"},
+    {"RAMFS watch on.\n", "已启用 RAMFS 文件通知。\n", "已啟用 RAMFS 檔案通知。\n"},
+    {"RAMFS watch off.\n", "已关闭 RAMFS 文件通知。\n", "已關閉 RAMFS 檔案通知。\n"},
+    {"RAMFS watch busy.\n", "RAMFS 文件通知已在使用。\n", "RAMFS 檔案通知已在使用。\n"},
+    {"RAMFS watch unavailable.\n", "RAMFS 文件通知不可用。\n", "RAMFS 檔案通知無法使用。\n"},
+    {"RAMFS watch ended.\n", "RAMFS 文件通知已停止。\n", "RAMFS 檔案通知已停止。\n"},
+    {"RAMFS file changed: ", "RAMFS 文件更新: ", "RAMFS 檔案更新: "},
+#endif
     {"Saved to RAMFS.\n", "已保存到 RAMFS。\n", "已儲存到 RAMFS。\n"},
     {"Usage: echo -o [text] > /file or >> /file\n",
      "用法: echo -o [文本] > /文件 或 >> /文件\n",

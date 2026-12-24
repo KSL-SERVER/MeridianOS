@@ -586,6 +586,16 @@ else ifneq ($(RAMFS_DELETE_NOTIFY),0)
 $(error RAMFS_DELETE_NOTIFY must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_RAMFS_DELETE_NOTIFY=$(RAMFS_DELETE_NOTIFY)
+# Per-terminal consumer of the existing, explicitly selected RAMFS feed.
+RAMFS_WATCH_SHELL ?= 0
+ifeq ($(RAMFS_WATCH_SHELL),1)
+ifneq ($(RAMFS_NOTIFY),1)
+$(error RAMFS_WATCH_SHELL=1 requires RAMFS_NOTIFY=1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_WATCH_SHELL=1
+else ifneq ($(RAMFS_WATCH_SHELL),0)
+$(error RAMFS_WATCH_SHELL must be 0 or 1)
+endif
 # Trusted caller-owned versioned snapshot refresh; no shared content store.
 RAMFS_REFRESH ?= 0
 ifeq ($(RAMFS_REFRESH),1)

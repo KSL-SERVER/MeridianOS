@@ -132,6 +132,22 @@ static bool redirect_protected(const char *path) {
     return false;
 }
 
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+static void watchfile(struct os_shell *s, const char *arg) {
+    if (equal(arg, "off")) {
+        os_shell_files_watch_v1(s, NULL, 0);
+        return;
+    }
+    size_t n = 0;
+    while (redirect_target_char(arg[n])) ++n;
+    if (arg[0] != '/' || arg[n] || n > OS_VFS_PATH_MAX_V1 || redirect_protected(arg)) {
+        msg(s, "Usage: watchfile /file | off\n");
+        return;
+    }
+    os_shell_files_watch_v1(s, arg, (uint32_t)n);
+}
+#endif
+
 static void echo_redirect(struct os_shell *s, const char *text) {
     /* Nothing except this explicit mode sees a file operator. Its sole
      * '>' token has a space on either side, or begins the empty payload. */
@@ -1025,6 +1041,10 @@ static void command(struct os_shell *s, const char *line, size_t len, struct os_
     if (install_command(s, line)) return;
 #endif
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+    const char *watch = argument(line, "watchfile");
+    if (watch) { watchfile(s, watch); return; }
+#endif
     if (os_shell_file_commands_v1(s, line, language_id(), write_span, s) ||
         os_shell_files_command_v1(s->index, line, len, language_id(), write_span, s)) return;
 #endif
@@ -1264,6 +1284,12 @@ static bool consume_event(struct os_shell *s) {
 #endif
 #if OS_SHELL_RAMFS || OS_SHELL_FAT32
     if (s->remove.phase) return true;
+#endif
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+    /* A notice belongs before the next ordinary prompt, not in a
+     * half-typed line, a completion redraw, a wizard or the editor. */
+    if (!s->raw && !s->install_mode && !os_shell_files_editing_v1(s->index))
+        os_shell_files_notice_v1(s);
 #endif
     if (!s->raw) prompt(s);
     return true;

@@ -1,4 +1,7 @@
 #include <os/shell_files.h>
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+#include <os/shell.h>
+#endif
 #include <os/shell_modules.h>
 
 #include <os/console.h>
@@ -66,7 +69,135 @@ bool os_shell_files_ready_v1(void) {
 #endif
 }
 
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+/* One private EventSet per subscribing terminal, never a persistent VFS
+ * lease. The TTY pump serializes the callbacks and the backend selection. */
+static struct file_watch {
+    uint64_t set, source;
+    uint32_t len;
+    char path[OS_VFS_PATH_MAX_V1 + 1]; /* includes a newline for the notice */
+} watches[OS_CONSOLE_COUNT];
+
+static bool watch_drop(unsigned tty) {
+    struct file_watch *w = &watches[tty];
+    if (!w->set) return true;
+    const uint64_t set = w->set;
+    *w = (struct file_watch){0};
+    const uint32_t status = os_event_close_v1((uint64_t)tty + 1, set);
+    if (status == OS_EVENT_OK || status == OS_EVENT_STALE) return true;
+    w->set = set; /* retry cleanup, never report or reuse a detached source */
+    return false;
+}
+
+static int watch_acquire(struct os_module_ref_v1 *ref) {
+    /* As with redirect, no fallback or implicit volume lookup. */
+    if (!files || files->persistent || !ram_ref.token || &files->abi != ram_ref.iface)
+        return OS_MODULE_NOT_ACTIVE;
+    const int rc = os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1,
+                                       offsetof(struct os_vfs_module_v1, capture_ramfs_versioned), ref);
+    if (rc != OS_MODULE_OK) return rc;
+    const struct os_vfs_module_v1 *v = (const struct os_vfs_module_v1 *)ref->iface;
+    if (v->ramfs_file_identity && v->watch_ramfs_file &&
+        v->ramfs_file_revision && v->ack_ramfs_file) return OS_MODULE_OK;
+    (void)os_module_release_v1(ref->token);
+    return OS_MODULE_VERSION;
+}
+
+static const char *watch_bind(const struct os_vfs_module_v1 *v, unsigned tty,
+                              const char *path, uint32_t len) {
+    const uint64_t owner = (uint64_t)tty + 1;
+    uint64_t id = 0;
+    /* Match a logical path, including a future creation. Never read its
+     * contents or mistake an existing directory for a regular file. */
+    const int32_t rc = v->ramfs_file_identity(owner, path, len, &id);
+    if (rc == OS_VFS_IS_DIR || rc == OS_VFS_NOT_DIR || rc == OS_VFS_INVALID)
+        return "Usage: watchfile /file | off\n";
+    if (rc != OS_VFS_NOT_FOUND && (rc != OS_VFS_OK || !id))
+        return "RAMFS watch unavailable.\n";
+
+    const struct os_event_token_v1 set = os_event_open_v1(owner);
+    if (set.status == OS_EVENT_LIMIT) return "RAMFS watch busy.\n";
+    if (set.status != OS_EVENT_OK || !set.token) return "RAMFS watch unavailable.\n";
+    struct file_watch *w = &watches[tty];
+    w->set = set.token;
+    const struct os_event_token_v1 bound = v->watch_ramfs_file(owner, w->set, path, len);
+    if (bound.status == OS_EVENT_BUSY || bound.status == OS_EVENT_LIMIT) return "RAMFS watch busy.\n";
+    if (bound.status == OS_EVENT_INVALID) return "Usage: watchfile /file | off\n";
+    if (bound.status != OS_EVENT_OK || !bound.token) return "RAMFS watch unavailable.\n";
+    w->source = bound.token;
+    w->len = len;
+    for (uint32_t i = 0; i < len; ++i) w->path[i] = path[i];
+    w->path[len] = '\n';
+    return "RAMFS watch on.\n";
+}
+
+void os_shell_files_watch_v1(struct os_shell *s, const char *path, uint32_t len) {
+    if (!s || s->index >= OS_CONSOLE_COUNT) return;
+    const unsigned tty = s->index;
+    struct file_watch *w = &watches[tty];
+    const char *message = "RAMFS watch unavailable.\n";
+    if (!path && !len) {
+        if (watch_drop(tty)) message = "RAMFS watch off.\n";
+    } else if (w->set) {
+        message = "RAMFS watch busy.\n";
+    } else if (path && len && len <= OS_VFS_PATH_MAX_V1) {
+        struct os_module_ref_v1 ref;
+        if (watch_acquire(&ref) == OS_MODULE_OK) {
+            message = watch_bind((const struct os_vfs_module_v1 *)ref.iface, tty, path, len);
+            if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+                w->source = 0;
+                message = "RAMFS watch unavailable.\n";
+            }
+            if (!w->source && !watch_drop(tty)) message = "RAMFS watch unavailable.\n";
+        }
+    }
+    os_shell_message_v1(s, message);
+}
+
+static bool watch_deliver(struct os_shell *s, const struct os_vfs_module_v1 *v) {
+    const struct file_watch *w = &watches[s->index];
+    const uint64_t owner = (uint64_t)s->index + 1;
+    /* Query also retries publication if an earlier level update failed. */
+    const struct os_vfs_watch_revision_v1 seen = v->ramfs_file_revision(owner, w->set, w->source);
+    if (seen.status == OS_EVENT_BUSY) return true;
+    if (seen.status != OS_EVENT_OK || !seen.revision) return false;
+    const struct os_event_poll_v1 p = os_event_poll_v1(owner, w->set, OS_EVENT_NO_DEADLINE_V1);
+    if (p.status == OS_EVENT_EMPTY && !seen.pending) return true;
+    if (p.status != OS_EVENT_OK || p.ready != 1 || p.completion.source ||
+        p.sources[0].source != w->source || p.sources[0].flags != OS_EVENT_READABLE_V1 ||
+        seen.pending != 1) return false;
+
+    os_shell_message_v1(s, "RAMFS file changed: ");
+    if (os_chardev_write(&s->device, w->path, w->len + 1) != (int)w->len + 1) return true;
+    /* A late ack must not consume a newer publication. */
+    const uint32_t ack = v->ack_ramfs_file(owner, w->set, w->source, seen.revision);
+    return ack == OS_EVENT_OK || ack == OS_EVENT_BUSY || ack == OS_EVENT_STALE;
+}
+
+void os_shell_files_notice_v1(struct os_shell *s) {
+    if (!s || s->index >= OS_CONSOLE_COUNT) return;
+    const unsigned tty = s->index;
+    const struct file_watch *w = &watches[tty];
+    if (!w->set) return;
+    if (!w->source) { (void)watch_drop(tty); return; }
+
+    struct os_module_ref_v1 ref;
+    const int rc = watch_acquire(&ref);
+    if (rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY) return;
+    if (rc == OS_MODULE_OK) {
+        const bool keep = watch_deliver(s, (const struct os_vfs_module_v1 *)ref.iface);
+        if (os_module_release_v1(ref.token) == OS_MODULE_OK && keep) return;
+    }
+    (void)watch_drop(tty);
+    os_shell_message_v1(s, "RAMFS watch ended.\n");
+}
+#endif
+
 void os_shell_files_open_v1(unsigned tty) {
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+    /* A new session or volume selection must not inherit the old feed. */
+    if (tty < OS_CONSOLE_COUNT) (void)watch_drop(tty);
+#endif
     if (os_shell_files_ready_v1()) files->open(tty);
 }
 

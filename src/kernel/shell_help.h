@@ -215,6 +215,14 @@ static const struct help_topic topics[] = {
     {"cat", H_FILES, TR("<file>", "<文件>", "<檔案>"),
      TR("Path to a text file.", "文本文件路径。", "文字檔案路徑。"),
      TR("Print the file contents.", "显示文件内容。", "顯示檔案內容。")},
+#if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
+    {"watchfile", H_FILES, TR("/file | off", "/文件 | off", "/檔案 | off"),
+     TR("One absolute RAMFS file path per terminal; off cancels.",
+        "每个终端一个 RAMFS 文件绝对路径，off 关闭。", "每個終端一個 RAMFS 檔案絕對路徑，off 關閉。"),
+     TR("Report VFS changes (e.g. echo -o) at the next prompt. Not write, mv or rm.",
+        "下次显示命令行时通知 VFS 更新（如 echo -o），不支持 write、mv、rm 的通知。",
+        "下次顯示指令行時通知 VFS 更新（如 echo -o），不支持 write、mv、rm 的通知。")},
+#endif
     {"write", H_FILES, TR("<file> <text>", "<文件> <文本>", "<檔案> <文字>"),
      TR("File path and one line of nonempty ASCII text.",
         "文件路径和一行非空 ASCII 文本。", "檔案路徑與一行非空 ASCII 文字。"),
