@@ -368,6 +368,17 @@ else ifneq ($(PTY_PAIRS),0)
 $(error PTY_PAIRS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_PTY_PAIRS=$(PTY_PAIRS)
+# Explicit, isolated maintenance queries; the consumer is not a Shell.
+PTY_TTY_QUERY ?= 0
+ifeq ($(PTY_TTY_QUERY),1)
+ifneq ($(PTY_PAIRS),1)
+$(error PTY_TTY_QUERY=1 requires PTY_PAIRS=1)
+endif
+SHELL_FLAGS += -DOS_PTY_TTY_QUERY=1
+OBJECTS += $(BUILD)/obj/src/kernel/pty/query.c.obj
+else ifneq ($(PTY_TTY_QUERY),0)
+$(error PTY_TTY_QUERY must be 0 or 1)
+endif
 PTY_LINE_CLEAR ?= 0
 ifeq ($(PTY_LINE_CLEAR),1)
 ifneq ($(PTY_PAIRS),1)
@@ -891,6 +902,12 @@ ifeq ($(PTY_INPUT_READY),1)
 # The PTY unit is linked into Live twice. Keep the default provider unchanged.
 $(BUILD)/obj/src/kernel/pty.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_input_ready -C opt-level=s
 endif
+ifeq ($(PTY_TTY_QUERY),1)
+$(BUILD)/obj/src/kernel/pty.rs.obj: private RUST_MODULE_FLAGS += --cfg os_pty_tty_query
+$(BUILD)/obj/src/kernel/pty.rs.obj: src/kernel/pty/query.rs
+$(BUILD)/obj/src/kernel/pty/query.c.obj: private CFLAGS += -Oz
+$(BUILD)/obj/src/kernel/pty/query.c.obj: $(VERSION_HEADER)
+endif
 ifeq ($(PTY_LINE_CLEAR),1)
 $(BUILD)/obj/src/kernel/pty.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_line_clear
 endif
@@ -1327,7 +1344,7 @@ $(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_text.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/shell_glob.c src/kernel/shell_file_commands.c src/kernel/tty.c src/kernel/locale.c src/kernel/locale_catalog.h src/arch/x86_64/platform.c src/arch/x86_64/clock.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) Makefile
+$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_text.h src/kernel/tty_identity.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/shell_glob.c src/kernel/shell_file_commands.c src/kernel/tty.c src/kernel/locale.c src/kernel/locale_catalog.h src/arch/x86_64/platform.c src/arch/x86_64/clock.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) Makefile
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -I$(BUILD)/generated -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) -o $@
 

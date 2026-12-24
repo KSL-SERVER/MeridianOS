@@ -103,8 +103,8 @@ struct os_pty_module_v1 {
  *
  * The live master and event set must have the same trusted owner. One
  * input watch per pair, independent of both read watches and the slave
- * write watch. Pass the intended 1..64 byte master write. RAW watches the
- * slave ring's room for that many bytes. In line modes the editor previews
+ * write watch. Pass the intended 1..64 byte master write. Ordinary RAW
+ * checks the slave ring for that many bytes. In line modes the editor previews
  * the exact batch against the current pending line, with both rings empty.
  * INVALID input, or FULL even with empty rings, installs no source. Actual
  * backpressure installs a source at level zero. WRITABLE means both the
@@ -121,6 +121,38 @@ struct os_pty_input_module_v1 {
     struct os_pty_module_v1 base;
     struct os_pty_watch_v1 (*watch_input)(const void *owner, struct os_pty_handle_v1 master,
                                          uint64_t set, uint32_t bytes, struct os_pty_data_v1 payload);
+};
+
+/* Optional PTY_TTY_QUERY=1, trusted kernel only. Acquire the full table
+ * and test both functions. Earlier optional watch slots can be NULL;
+ * check their pointers as well as the prefix size.
+ *
+ * open_query allocates one of the four pairs, returns only the caller's
+ * master and attaches a private, non-addressable TTY consumer to its
+ * slave. No attachment to a pre-existing pair, VT, keyboard or serial
+ * stream. Use ordinary write/read/close on this master. Its owner must
+ * provide its own bytes. The entire input batch must be printable ASCII,
+ * BS/DEL or CR/LF. Each terminator ends a separate record. Raw queued
+ * bytes include erasures: a write not ending in CR/LF must leave one
+ * slot free for a terminator (also reflected by watch_input).
+ *
+ * step_query runs only on request and only on this master's first complete
+ * record. It edits it using a fresh canonical TTY, without echo, and
+ * returns the static uname or version text, or a fixed usage hint for
+ * every other line. No command dispatch, signal, credential or device I/O.
+ * OK commits one entire reply to the master ring and consumes one record.
+ * EMPTY means no complete record; FULL means drain replies and retry.
+ * Any failure leaves the queues unchanged. Read replies as a byte stream;
+ * a long version can require multiple reads. Master close discards both
+ * directions and retires the pair. Normal pairs remain independent. */
+struct os_pty_query_open_v1 {
+    uint32_t status, reserved;
+    struct os_pty_handle_v1 master;
+};
+struct os_pty_query_module_v1 {
+    struct os_pty_input_module_v1 input;
+    struct os_pty_query_open_v1 (*open_query)(const void *owner);
+    uint32_t (*step_query)(const void *owner, struct os_pty_handle_v1 master);
 };
 
 #endif

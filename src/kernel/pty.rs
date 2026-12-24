@@ -1,6 +1,9 @@
 #![no_std]
 
 mod byte_ring;
+#[cfg(os_pty_tty_query)]
+#[path = "pty/query.rs"]
+mod query;
 use byte_ring::ByteRing as Queue;
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of, ptr};
 
@@ -210,6 +213,8 @@ impl Session {
     // a later master edit or mode change retires this exact preview.
     #[cfg(os_pty_input_ready)]
     fn preview(&self, bytes: &[u8]) -> Result<InputWatch, u32> {
+        #[cfg(os_pty_tty_query)]
+        if self.slave.query_receiver() { return Ok(InputWatch { submit: query::required(bytes)?, ..NO_INPUT }); }
         if self.mode == 0 { return Ok(InputWatch { submit: bytes.len(), ..NO_INPUT }); }
         let mut scratch = Session::new();
         scratch.mode = self.mode;
@@ -306,6 +311,18 @@ unsafe fn guarded<T>(f: impl FnOnce(&mut Store) -> Result<T, u32>) -> Result<T, 
 }
 
 impl Store {
+    fn allocate(&mut self, master: *const c_void, slave: *const c_void) -> Result<u64, u32> {
+        let generation = self.issued.checked_add(1).ok_or(LIMIT)?;
+        let s = self.sessions.iter_mut().find(|s| s.generation == 0).ok_or(LIMIT)?;
+        s.generation = generation;
+        s.master.owner = master;
+        s.slave.owner = slave;
+        s.master.open = true;
+        s.slave.open = true;
+        self.issued = generation;
+        Ok(generation)
+    }
+
     fn view(&mut self, owner: *const c_void, h: &Handle) -> Result<&mut Session, u32> {
         if owner.is_null() || h.reserved != 0 || !matches!(h.side, 1 | 2) { return Err(INVALID); }
         if h.generation == 0 { return Err(STALE); }
@@ -340,15 +357,7 @@ pub unsafe extern "C" fn os_pty_fini_v1(_: *mut c_void) {
 pub unsafe extern "C" fn os_pty_open_v1(master: *const c_void, slave: *const c_void) -> Pair {
     let result = guarded(|store| {
         if master.is_null() || slave.is_null() || master == slave { return Err(INVALID); }
-        let generation = store.issued.checked_add(1).ok_or(LIMIT)?;
-        let s = store.sessions.iter_mut().find(|s| s.generation == 0).ok_or(LIMIT)?;
-        s.generation = generation;
-        s.master.owner = master;
-        s.slave.owner = slave;
-        s.master.open = true;
-        s.slave.open = true;
-        store.issued = generation;
-        Ok(generation)
+        store.allocate(master, slave)
     });
     match result {
         Ok(generation) => Pair { status: OK, reserved: 0,
@@ -367,6 +376,10 @@ pub unsafe extern "C" fn os_pty_write_v1(owner: *const c_void, h: Handle, bytes:
         let canonical = h.side == 1 && s.mode != 0;
         let (_, peer) = s.ends(owner, h.side)?;
         if !peer.open { return Err(CLOSED); }
+        #[cfg(os_pty_tty_query)]
+        if peer.query_receiver() && query::required(source)? > byte_ring::CAPACITY - peer.rx.len() {
+            return Err(FULL);
+        }
         if canonical { s.canonical(source)?; } else { send(&mut peer.rx, source)?; }
         #[cfg(os_pty_input_ready)]
         if canonical { s.publish_input(EVENT_SOURCE_CLOSED); }
@@ -400,6 +413,8 @@ pub unsafe extern "C" fn os_pty_close_v1(owner: *const c_void, h: Handle) -> u32
     guarded(|store| {
         let s = store.view(owner, &h)?;
         let (here, peer) = s.ends(owner, h.side)?;
+        #[cfg(os_pty_tty_query)]
+        if peer.query_receiver() { s.clear(); return Ok(()); }
         here.open = false;
         here.rx.discard();
         let both_closed = !peer.open;

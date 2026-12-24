@@ -1708,6 +1708,21 @@ _Static_assert(offsetof(struct os_pty_input_module_v1, watch_input) == 64 &&
                sizeof(struct os_pty_input_module_v1) == 72, "PTY input extension v1");
 extern struct os_pty_watch_v1 os_pty_watch_input_v1(const void *, struct os_pty_handle_v1,
                                                     uint64_t, uint32_t, struct os_pty_data_v1);
+#endif
+#if OS_PTY_TTY_QUERY
+_Static_assert(offsetof(struct os_pty_query_module_v1, open_query) == 72 &&
+               sizeof(struct os_pty_query_module_v1) == 88 &&
+               sizeof(struct os_pty_query_open_v1) == 24, "PTY query extension v1");
+extern struct os_pty_query_open_v1 os_pty_open_query_v1(const void *);
+extern uint32_t os_pty_step_query_v1(const void *, struct os_pty_handle_v1);
+#define PTY_TABLE pty.input.base
+static const struct os_pty_query_module_v1 pty = {
+    .open_query = os_pty_open_query_v1, .step_query = os_pty_step_query_v1,
+#if OS_PTY_INPUT_READY
+    .input.watch_input = os_pty_watch_input_v1,
+#endif
+    .input.base = { .abi = ABI(os_pty_query_module_v1),
+#elif OS_PTY_INPUT_READY
 #define PTY_TABLE pty.base
 static const struct os_pty_input_module_v1 pty = {
     .watch_input = os_pty_watch_input_v1,
@@ -1731,7 +1746,7 @@ static const struct os_pty_module_v1 pty = {
 #if OS_PTY_EVENTS
     .watch_readable = os_pty_watch_readable_v1
 #endif
-#if OS_PTY_INPUT_READY
+#if OS_PTY_INPUT_READY || OS_PTY_TTY_QUERY
     }
 #endif
 };

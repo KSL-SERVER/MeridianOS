@@ -1,4 +1,4 @@
-#include <os_build_version.h>
+#include "tty_identity.h"
 #include <os/clock.h>
 #if OS_IPC_CLOCK_QUERY && !defined(OS_SHELL_HOST_TEST)
 #include <os/ipc_clock.h>
@@ -1133,7 +1133,7 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
     if (env) {
         env_command(s, env);
     } else if (equal(line, "version")) {
-        put(s, "Meridian OS " OS_BUILD_VERSION " (TTY ABI v1)\n");
+        put(s, OS_TTY_VERSION_REPLY);
     } else if (equal(line, "clear")) {
         if (!os_tty_clear(&s->device)) put(s, "\033[2J\033[H");
     } else if (equal(line, "uptime")) {
@@ -1155,7 +1155,7 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
 #endif
 #endif
     } else if (equal(line, "uname")) {
-        put(s, "Meridian OS x86_64\n");
+        put(s, OS_TTY_UNAME_REPLY);
     } else if (equal(line, "whoami")) {
         put(s, "kernel-shell\n");
     } else if (equal(line, "hostname")) {
