@@ -1564,9 +1564,23 @@ extern void os_accounts_fini_v1(void *);
 extern struct os_accounts_head_v1 os_accounts_head_v1(void);
 extern uint32_t os_accounts_replace_v1(struct os_accounts_proposal_v1);
 extern struct os_accounts_entry_v1 os_accounts_lookup_v1(struct os_accounts_query_v1);
+#if OS_ACCOUNT_SEED
+_Static_assert(sizeof(struct os_accounts_module_v1) == 32 &&
+               offsetof(struct os_accounts_seed_module_v1, seed_ramfs) == 32 &&
+               sizeof(struct os_accounts_seed_module_v1) == 40, "account seed extension v1");
+extern uint32_t os_accounts_seed_ramfs_v1(uint64_t, uint64_t, uint64_t, uint64_t);
+#define ACCOUNTS_TABLE accounts.base
+static const struct os_accounts_seed_module_v1 accounts = {
+    .base = { ABI(os_accounts_seed_module_v1), os_accounts_head_v1, os_accounts_replace_v1,
+              os_accounts_lookup_v1 },
+    .seed_ramfs = os_accounts_seed_ramfs_v1
+};
+#else
+#define ACCOUNTS_TABLE accounts
 static const struct os_accounts_module_v1 accounts = {
     ABI(os_accounts_module_v1), os_accounts_head_v1, os_accounts_replace_v1, os_accounts_lookup_v1
 };
+#endif
 #endif
 
 #if OS_NVME_PROBE
@@ -1578,7 +1592,7 @@ static const struct os_nvme_probe_module_v1 nvme_probe = {
 static const struct os_module_desc_v1 builtins[] = {
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
 #if OS_ACCOUNT_DIRECTORY
-    DESC(OS_MOD_ACCOUNTS, 0, 0, 0, accounts, os_accounts_init_v1, os_accounts_fini_v1, 0),
+    DESC(OS_MOD_ACCOUNTS, 0, 0, 0, ACCOUNTS_TABLE, os_accounts_init_v1, os_accounts_fini_v1, 0),
 #endif
 #if OS_PTY_PAIRS
     DESC(OS_MOD_PTY, 0, 0, 0, PTY_TABLE, os_pty_init_v1, os_pty_fini_v1, 0),

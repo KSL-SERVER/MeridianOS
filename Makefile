@@ -310,6 +310,17 @@ else ifneq ($(ACCOUNT_DIRECTORY),0)
 $(error ACCOUNT_DIRECTORY must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_ACCOUNT_DIRECTORY=$(ACCOUNT_DIRECTORY)
+# Explicit, read-only volatile directory seed. No account or boot consumer.
+ACCOUNT_SEED ?= 0
+ifeq ($(ACCOUNT_SEED),1)
+ifneq ($(ACCOUNT_DIRECTORY)$(SHELL_RAMFS),11)
+$(error ACCOUNT_SEED=1 requires ACCOUNT_DIRECTORY=1 and SHELL_RAMFS=1)
+endif
+SHELL_FLAGS += -DOS_ACCOUNT_SEED=1
+OBJECTS += $(BUILD)/obj/src/kernel/accounts/seed.c.obj
+else ifneq ($(ACCOUNT_SEED),0)
+$(error ACCOUNT_SEED must be 0 or 1)
+endif
 SERVICE_PLAN ?= 1
 ifeq ($(SERVICE_PLAN),1)
 OBJECTS += $(BUILD)/obj/src/kernel/service_plan.rs.obj
@@ -902,6 +913,12 @@ ifneq ($(filter 1,$(CONFIG_IMPORT) $(CONFIG_DATA_IMPORT)),)
 $(BUILD)/obj/src/kernel/config.rs.obj: RUST_MODULE_FLAGS += --cfg os_config_import
 endif
 $(BUILD)/obj/src/kernel/config.rs.obj: $(SHELL_CONFIG)
+ifeq ($(ACCOUNT_SEED),1)
+$(BUILD)/obj/src/kernel/accounts.rs.obj: private RUST_MODULE_FLAGS += --cfg os_account_seed -C opt-level=s
+$(BUILD)/obj/src/kernel/accounts.rs.obj: src/kernel/accounts/seed.rs
+$(BUILD)/obj/src/kernel/accounts/seed.c.obj: private CFLAGS += -Oz
+endif
+$(BUILD)/obj/src/kernel/accounts.rs.obj: $(SHELL_CONFIG)
 
 # Re-evaluate on every build (including a tag change without a checkout).
 # Only touch the header if the value changed, so incremental builds stay cheap.

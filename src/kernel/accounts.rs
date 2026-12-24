@@ -170,3 +170,7 @@ pub unsafe extern "C" fn os_accounts_lookup_v1(q: Query) -> Entry {
         Err(status) => Entry { status, ..Entry::default() },
     }
 }
+
+#[cfg(os_account_seed)]
+#[path = "accounts/seed.rs"]
+mod seed;

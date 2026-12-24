@@ -58,4 +58,38 @@ struct os_accounts_module_v1 {
     struct os_accounts_entry_v1 (*lookup)(struct os_accounts_query_v1);
 };
 
+/* Optional private extension. Keep an OS_MOD_ACCOUNTS v1 reference with
+ * at least sizeof(struct os_accounts_seed_module_v1) and check seed_ramfs.
+ * Old consumers use the unchanged base table and its original size.
+ *
+ * Explicit, serialized kernel service only. Seed an EMPTY volatile table
+ * from the caller's previously observed nonzero RAMFS file stamp at the
+ * fixed path below. Pass the current directory generation and your own
+ * nonzero VFS owner label. One bounded (<=1024 bytes) snapshot, no path
+ * routing or disk I/O. The stamp selects bytes, not a lock or credential.
+ *
+ * Synthetic metadata only. ASCII example (every line ends in LF):
+ *   MRDP:1
+ *   group:17:sample
+ *   user:23:17:demo
+ *   end
+ * One or more users and groups, in any order. Decimal GID or UID:GID,
+ * without signs or leading zeros; names and references obey base rules.
+ * No additional fields, blank lines, comments, spaces, CR or NUL. The
+ * mandatory end marker prevents publication of a line-aligned prefix.
+ *
+ * Returns OS_ACCOUNTS_* (STALE includes a changed/missing source), or
+ * the seed-specific errors below. Failed calls never replace the table.
+ * No automatic import, authentication, membership claims or user ABI. */
+#define OS_ACCOUNT_SEED_PATH_V1 "/PROFILES.V1"
+enum {
+    OS_ACCOUNT_SEED_NONEMPTY = 0x100, OS_ACCOUNT_SEED_FILE,
+    OS_ACCOUNT_SEED_FORMAT, OS_ACCOUNT_SEED_BUSY
+};
+struct os_accounts_seed_module_v1 {
+    struct os_accounts_module_v1 base;
+    uint32_t (*seed_ramfs)(uint64_t owner, uint64_t expected_generation,
+                           uint64_t file_identity, uint64_t file_revision);
+};
+
 #endif
