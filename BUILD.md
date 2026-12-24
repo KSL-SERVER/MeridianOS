@@ -107,6 +107,16 @@ build/live-resources/mrd-resource check < "$stage/root/usr/share/meridian/MERIDI
 - 每次在新私有目录重建资源和预览，不使用原有缓存。核对副本的内容、模式、长度和摘要后，同文件系统改名发布，不覆盖旧目录。同键重建须与已有树的路径、类型、模式、宿主属主和组、链接数和字节全部相符，否则失败并保留原件。版本或资料有变则生成新键；时间戳和宿主身份不参与版本映射。此目标不生成启动介质，不需要可复现介质选项。
 - 目录与文件仍属宿主构建用户，清单中的 UID/GID 仅供审查。不生成或挂载 HOME、ESP、虚拟文件系统，不接入登录、启动或安装。
 
+### 离线核对暂存资料
+
+接收方在可信检出中，把完整的暂存目录放在 `build/root-stage/<摘要>` 并保留原有模式。版本和 `root-layout.tsv` 的 64 位小写十六进制 SHA-256 须从独立可信记录取得，不要用收到的目录名或在收到的树上现算的摘要作为依据。例中 `trusted_sha256` 是这份已核对的摘要：
+
+```sh
+VERSION=dev ROOT_STAGE_SHA256="$trusted_sha256" make root-stage-check
+```
+
+单独运行，固定 `BUILD=build`。为保留输入的前导空白供严格检查，这两个值只接受放在 `make` 前的环境赋值，不能作为 Make 参数。版本不从 Git 推断，介质用的 `REPRODUCIBLE` 不适用。只需 GNU Make、常规 Shell 与 GNU `find`、`stat`、`wc`、`sha256sum`、`grep`、`cmp`；不编译、不下载、不读取生成的依赖文件，也不调用 `root-stage`。文件缺失或不一致时返回非零，不补建或改写文件。检查范围和限制见[目标根卷布局](docs/design.md#目标根卷布局)。
+
 ### 核对资料分区上的 TTY 资源副本
 
 `make LIVE_RESOURCES=1 EXT4_RSC_CHECK=1 iso usb` 在 Live 内核增加一项只读诊断。默认关闭，需要 `EXT4_PROBE=1` 和 `SHELL_LOCALE=1`。构建本身不创建资料分区，不复制或启用盘上的文件；普通系统不带该入口。

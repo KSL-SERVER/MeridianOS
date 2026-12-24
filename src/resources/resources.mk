@@ -140,22 +140,26 @@ mrd_layout_row = test ! -L "$$file" && test -f "$$file" && test -s "$$file" || \
   bytes=$$(wc -c < "$$file"); digest=$$(sha256sum < "$$file"); \
   printf 'file\t/%s\t%s\t0\t0\t%s\t%s\t%s\n' '$(1)' '$(2)' '$(3)' "$$bytes" "$${digest%% *}"
 
+define mrd_layout_header
+printf '# Meridian OS\troot-layout-preview\t%s\n' "$$version"; \
+  printf 'kind\tpath\tmode\tuid\tgid\trole\tbytes\tsha256\n'; \
+  printf 'dir\t%s\t0755\t0\t0\tsystem\t-\t-\n' / /bin /sbin /lib /boot /etc /etc/meridian \
+    /usr /usr/bin /usr/sbin /usr/lib /usr/share /usr/share/meridian /var /mnt /media /opt; \
+  printf 'dir\t/root\t0700\t0\t0\tprivate\t-\t-\n'; \
+  printf 'dir\t/home\t0755\t0\t0\thome-choice\t-\t-\n'; \
+  printf 'dir\t/boot/efi\t0700\t0\t0\tesp\t-\t-\n'; \
+  printf 'dir\t%s\t0755\t0\t0\tvirtual\t-\t-\n' /dev /proc /sys; \
+  printf 'dir\t/run\t0755\t0\t0\tvolatile\t-\t-\n'; \
+  printf 'dir\t/tmp\t1777\t0\t0\ttemporary\t-\t-\n'
+endef
+
 .PHONY: root-layout
 root-layout: live-resources $(VERSION_HEADER) LICENSE src/resources/defaults.conf
 	@set -eu; export LC_ALL=C; \
 	  version=$$(cut -d '"' -f2 < '$(VERSION_HEADER)'); \
 	  report='$(BUILD)/root-layout.tsv'; tmp=$$(mktemp "$$report.XXXXXXXX"); \
 	  trap 'rm -f "$$tmp"' EXIT; \
-	  { printf '# Meridian OS\troot-layout-preview\t%s\n' "$$version"; \
-	    printf 'kind\tpath\tmode\tuid\tgid\trole\tbytes\tsha256\n'; \
-	    printf 'dir\t%s\t0755\t0\t0\tsystem\t-\t-\n' / /bin /sbin /lib /boot /etc /etc/meridian \
-	      /usr /usr/bin /usr/sbin /usr/lib /usr/share /usr/share/meridian /var /mnt /media /opt; \
-	    printf 'dir\t/root\t0700\t0\t0\tprivate\t-\t-\n'; \
-	    printf 'dir\t/home\t0755\t0\t0\thome-choice\t-\t-\n'; \
-	    printf 'dir\t/boot/efi\t0700\t0\t0\tesp\t-\t-\n'; \
-	    printf 'dir\t%s\t0755\t0\t0\tvirtual\t-\t-\n' /dev /proc /sys; \
-	    printf 'dir\t/run\t0755\t0\t0\tvolatile\t-\t-\n'; \
-	    printf 'dir\t/tmp\t1777\t0\t0\ttemporary\t-\t-\n'; \
+	  { $(mrd_layout_header); \
 	    $(call mrd_layout_files,mrd_layout_file,$(RES_FILE)); \
 	  } > "$$tmp"; \
 	  chmod 0444 "$$tmp"; mv -fT "$$tmp" "$$report"
@@ -196,3 +200,47 @@ root-stage:
 	      { echo 'root-stage: existing tree differs, not replaced' >&2; exit 1; }; \
 	  fi; \
 	  echo "root-stage: $$dest"
+
+# Detached receipt: the caller supplies the previously reviewed version
+# and digest. Reconstruct canonical TSV bytes from fixed names, never from
+# paths in the receipt. Check the reviewed size before hashing each body.
+mrd_receipt_file = file="$$out/root/$(2)"; \
+  test "$$(stat -c '0%a' "$$file")" = '$(3)' || \
+    { echo 'root-stage-check: wrong mode for $(2)' >&2; exit 1; }; \
+  size=$$(stat -c %s "$$file"); \
+  grep -Fq -- "$$(printf '\t%s\t%s\t' '$(4)' "$$size")" "$$report" || \
+    { echo 'root-stage-check: wrong size for $(2)' >&2; exit 1; }; \
+  $(call mrd_layout_row,$(2),$(3),$(4))
+
+# The four mandatory regular files imply exactly six parent directories
+# within the wrapper. No valid path descends below depth five. The fixed
+# preview, even with a 48-byte version and 20-digit sizes, fits in 4 KiB.
+.PHONY: root-stage-check
+root-stage-check:
+	@set -euf; export LC_ALL=C; \
+	  version="$$VERSION"; pattern='$(mrd_version_pattern)'; $(mrd_check_version); \
+	  key="$$ROOT_STAGE_SHA256"; \
+	  printf '%s' "$$key" | grep -zEq '^[0-9a-f]{64}$$' || \
+	    { echo 'root-stage-check: expected independent ROOT_STAGE_SHA256' >&2; exit 1; }; \
+	  out="build/root-stage/$$key"; report="$$out/root-layout.tsv"; \
+	  for dir in build build/root-stage "$$out"; do \
+	    test ! -L "$$dir" && test -d "$$dir" || \
+	      { echo 'root-stage-check: missing or linked directory' >&2; exit 1; }; \
+	  done; \
+	  test "$$(stat -c %a "$$out")" = 700 || \
+	    { echo 'root-stage-check: private directory expected' >&2; exit 1; }; \
+	  owner=$$(stat -c '%d:%u:%g' "$$out"); \
+	  items=$$(find -P "$$out" -xdev -mindepth 1 -maxdepth 5 \
+	    \( -type d -perm 0755 -o -type f -links 1 \) -printf '%D:%U:%G ' -o -printf '! ' -quit); \
+	  required=; for n in 1 2 3 4 5 6 7 8 9 10; do required="$$required$$owner "; done; \
+	  test "$$items" = "$$required" || \
+	    { echo 'root-stage-check: unexpected entries, type, mode, links or ownership' >&2; exit 1; }; \
+	  test -f "$$report" && test "$$(stat -c %a "$$report")" = 444 && \
+	    test "$$(stat -c %s "$$report")" -le 4096 || \
+	    { echo 'root-stage-check: invalid preview' >&2; exit 1; }; \
+	  actual=$$(sha256sum < "$$report"); test "$${actual%% *}" = "$$key" || \
+	    { echo 'root-stage-check: preview digest mismatch' >&2; exit 1; }; \
+	  expected=$$(set -eu; $(mrd_layout_header); $(call mrd_layout_files,mrd_receipt_file,)); \
+	  printf '%s\n' "$$expected" | cmp -s - "$$report" || \
+	    { echo 'root-stage-check: version, layout or contents differ' >&2; exit 1; }; \
+	  echo "root-stage-check: $$version $$key"

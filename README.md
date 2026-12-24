@@ -53,6 +53,12 @@ make smoke      # 双启动路径测试
 
 完整依赖安装、ISO/USB 构建、工具下载、KVM/TCG、测试、调试与镜像说明见 **[BUILD.md](BUILD.md)**。
 
+收到 `dev` 版[暂存资料](BUILD.md#离线核对暂存资料)后，可离线只读核对。请先从独立可信的发布或传递渠道取得预览摘要 `trusted_sha256`，不能用收到的目录名或在该树上现算的摘要自证。
+
+```sh
+VERSION=dev ROOT_STAGE_SHA256="$trusted_sha256" make root-stage-check
+```
+
 ## 文档导航
 
 - [BUILD.md](BUILD.md)：构建、运行、测试与调试。

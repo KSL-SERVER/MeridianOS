@@ -19,6 +19,21 @@ ifneq ($(shell find -P src include LICENSE rust-toolchain.toml ! -type d ! -type
 $(error root-stage requires a source tree without links or special files)
 endif
 endif
+# Receipt checks must neither include generated dependencies nor rebuild
+# anything when a file is missing. The expected digest is literal input.
+ifneq ($(filter root-stage-check,$(MAKECMDGOALS)),)
+ifneq ($(MAKECMDGOALS):$(value BUILD),root-stage-check:build)
+$(error invoke root-stage-check alone with BUILD=build)
+endif
+# Command-line assignments are normalized by Make before this file is read.
+ifneq ($(origin VERSION):$(origin ROOT_STAGE_SHA256),environment:environment)
+$(error pass VERSION and ROOT_STAGE_SHA256 in the environment before make)
+endif
+override export VERSION := $(value VERSION)
+override export ROOT_STAGE_SHA256 := $(value ROOT_STAGE_SHA256)
+# No boot media is built here; never infer dates or invoke media helpers.
+override REPRODUCIBLE := 0
+endif
 REPRODUCIBLE ?= 0
 override REPRODUCIBLE := $(value REPRODUCIBLE)
 override REPRO_ISO_DATE :=
@@ -997,19 +1012,25 @@ $(BUILD)/obj/src/kernel/accounts/seed.c.obj: private CFLAGS += -Oz
 endif
 $(BUILD)/obj/src/kernel/accounts.rs.obj: $(SHELL_CONFIG)
 
+# The receipt checker shares the syntax but never infers a version from Git.
+mrd_version_pattern = ^v[0-9]+\.[0-9]+\.[0-9]+$$
+define mrd_check_version
+if [ "$${#version}" -gt 48 ] || { [ "$$version" != dev ] && ! printf '%s' "$$version" | grep -zEq "$$pattern"; }; then \
+  echo 'Expected VERSION=dev or vMAJOR.MINOR.PATCH (48 characters maximum)' >&2; exit 1; \
+fi
+endef
+
 # Re-evaluate on every build (including a tag change without a checkout).
 # Only touch the header if the value changed, so incremental builds stay cheap.
 .PHONY: version-force
 $(VERSION_HEADER): version-force
 	@set -eu; export LC_ALL=C; \
-	  version=$$VERSION; pattern='^v[0-9]+\.[0-9]+\.[0-9]+$$'; \
+	  version=$$VERSION; pattern='$(mrd_version_pattern)'; \
 	  if [ -z "$$version" ] && [ -e .git ]; then \
 	    version=$$(git tag --points-at HEAD --sort=-version:refname --list 'v*' 2>/dev/null | grep -Em1 "$$pattern" || :); \
 	  fi; \
 	  version=$${version:-dev}; \
-	  if [ "$${#version}" -gt 48 ] || { [ "$$version" != dev ] && ! printf '%s' "$$version" | grep -zEq "$$pattern"; }; then \
-	    echo 'Expected VERSION=dev or vMAJOR.MINOR.PATCH (48 characters maximum)' >&2; exit 1; \
-	  fi; \
+	  $(mrd_check_version); \
 	  mkdir -p '$(@D)'; \
 	  printf '#define OS_BUILD_VERSION "%s"\n' "$$version" > '$@.tmp'; \
 	  if cmp -s '$@.tmp' '$@'; then rm '$@.tmp'; else mv '$@.tmp' '$@'; fi
@@ -1422,6 +1443,6 @@ smoke-bios: $(BIOS) $(VIRTIO_TEST) $(TOOLS)/scripts/qemu.py
 clean:
 	rm -rf -- '$(BUILD)'
 
-ifneq ($(MAKECMDGOALS),root-stage)
+ifeq ($(filter root-stage root-stage-check,$(MAKECMDGOALS)),)
 -include $(DEPS)
 endif
