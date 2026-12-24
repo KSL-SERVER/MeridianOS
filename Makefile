@@ -1117,7 +1117,7 @@ endif
 ifeq ($(FAT32_DIR_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
 endif
-ifneq ($(filter 1,$(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(DISK_INFO)),)
+ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(DISK_INFO)),)
 $(LIVE)/disk-diag-%.obj: src/kernel/%.c Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -Oz $(LIVE_STORAGE_DIAG_FLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@

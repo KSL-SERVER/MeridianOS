@@ -31,6 +31,9 @@
 #endif
 #include <os/ext4_probe.h>
 #include <os/ext4_dir_diag.h>
+#if OS_FAT32_DIR_DIAG
+#include <os/fat32_diag.h>
+#endif
 #include <os/platform.h>
 #include <os/scheduler.h>
 #include <os/shell_files.h>
@@ -632,8 +635,14 @@ static bool partition_error(struct os_shell *s, enum os_partuuid_status_v1 rc) {
     }
 }
 
-#if OS_EXT4_DIR_DIAG
-static bool ext4_dir_guid(const char *p, uint8_t id[16]) {
+#if OS_EXT4_DIR_DIAG || OS_FAT32_DIR_DIAG
+static unsigned dir_hex(unsigned c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    const unsigned lower = c | 32;
+    return lower >= 'a' && lower <= 'f' ? lower - 'a' + 10 : 16;
+}
+
+static bool dir_guid(const char *p, uint8_t id[16]) {
     unsigned n = 0, hi = 0, nonzero = 0;
     for (unsigned i = 0; i < 36; ++i) {
         const unsigned c = (unsigned char)p[i];
@@ -641,11 +650,8 @@ static bool ext4_dir_guid(const char *p, uint8_t id[16]) {
             if (c != '-') return false;
             continue;
         }
-        const unsigned lower = c | 32;
-        unsigned digit;
-        if (c >= '0' && c <= '9') digit = c - '0';
-        else if (lower >= 'a' && lower <= 'f') digit = lower - 'a' + 10;
-        else return false;
+        const unsigned digit = dir_hex(c);
+        if (digit == 16) return false;
         nonzero |= digit;
         if (n & 1) id[n / 2] = (uint8_t)(hi * 16 + digit);
         else hi = digit;
@@ -653,16 +659,91 @@ static bool ext4_dir_guid(const char *p, uint8_t id[16]) {
     }
     return nonzero && p[36] == ' ';
 }
+#endif
 
+#if OS_FAT32_DIR_DIAG
+/* Only the existing explicit, read-only Live selector can supply names.
+ * Prepare all escaped rows before printing any. One 32-byte physical slot
+ * can contribute at most 13 UTF-16 units (or a shorter 8.3 alias). Keep
+ * both buffers off the kernel stack; BSP Shell dispatch is synchronous. */
+static bool fat32_dir_diag(struct os_shell *s, const char *line) {
+    const char *prefix = "disk fat32-dir";
+    while (*prefix && *line == *prefix) { ++line; ++prefix; }
+    if (*prefix || (*line && *line != ' ')) return false;
+    uint8_t id[16];
+    if (*line != ' ' || !dir_guid(++line, id)) goto usage;
+    const char *key = line;
+    line += 37;
+    uint32_t serial = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        const unsigned digit = dir_hex((unsigned char)*line++);
+        if (digit == 16) goto usage;
+        serial = serial * 16 + digit;
+    }
+    if (!serial || *line) goto usage;
+
+    static struct os_fat32_diag_snapshot_v1 rows;
+    static uint8_t names[OS_FAT32_DIAG_ROWS_V1 * 13 * 3 * 4];
+    uint32_t lengths[OS_FAT32_DIAG_ROWS_V1], used = 0;
+    const enum os_fat32_diag_status_v1 rc = os_storage_fat32_root_diag_v1(key, 36, serial, &rows);
+    if (rc != OS_FAT32_DIAG_OK) {
+        put(s, rc == OS_FAT32_DIAG_UNSUPPORTED ? "fat32-dir: unsupported, status -" :
+                                                 "fat32-dir: rejected, status -");
+        decimal(s, 0u - (uint32_t)rc); put(s, "\n");
+        return true;
+    }
+    if (rows.serial != serial || rows.count > OS_FAT32_DIAG_ROWS_V1) goto invalid;
+    for (uint32_t i = 0; i < rows.count; ++i) {
+        const struct os_fat32_diag_entry_v1 *r = &rows.rows[i];
+        if ((r->kind != OS_FAT32_DIAG_FILE_V1 && r->kind != OS_FAT32_DIAG_DIRECTORY_V1) ||
+            (r->spelling != OS_FAT32_DIAG_LONG_V1 && r->spelling != OS_FAT32_DIAG_SHORT_V1))
+            goto invalid;
+        for (unsigned j = 0; j < sizeof r->short_raw; ++j)
+            if (r->short_raw[j] < ' ' || r->short_raw[j] > '~') goto invalid;
+        uint32_t cap = sizeof names - used;
+        if (cap > 4 * OS_FAT32_DIAG_NAME_MAX_V1) cap = 4 * OS_FAT32_DIAG_NAME_MAX_V1;
+        if (os_fat32_diag_name_v1(&rows, i, OS_FAT32_DIAG_TERMINAL_V1,
+                                  names + used, cap, &lengths[i]) != OS_FAT32_DIAG_OK ||
+            !lengths[i] || lengths[i] > cap) goto invalid;
+        used += lengths[i];
+    }
+    put(s, "fat32-dir: read-only entries="); decimal(s, rows.count); put(s, "\n");
+    used = 0;
+    for (uint32_t i = 0; i < rows.count; ++i) {
+        const struct os_fat32_diag_entry_v1 *r = &rows.rows[i];
+        put(s, r->kind == OS_FAT32_DIAG_DIRECTORY_V1 ? "dir  " : "file ");
+        if (r->spelling == OS_FAT32_DIAG_LONG_V1) {
+            for (unsigned j = 0; j < sizeof r->short_raw; ++j) {
+                if (r->short_raw[j] == ' ') continue;
+                if (j == 8) put(s, ".");
+                (void)os_chardev_write(&s->device, &r->short_raw[j], 1);
+            }
+            put(s, " LFN=\"");
+        }
+        (void)os_chardev_write(&s->device, names + used, lengths[i]);
+        used += lengths[i];
+        put(s, r->spelling == OS_FAT32_DIAG_LONG_V1 ? "\"\n" : "\n");
+    }
+    return true;
+usage:
+    put(s, "Usage: disk fat32-dir PARTUUID SERIAL8\n");
+    return true;
+invalid:
+    put(s, "fat32-dir: invalid directory listing\n");
+    return true;
+}
+#endif
+
+#if OS_EXT4_DIR_DIAG
 static bool ext4_dir_diag(struct os_shell *s, const char *line) {
     const char *prefix = "disk ext4-dir";
     while (*prefix && *line == *prefix) { ++line; ++prefix; }
     if (*prefix || (*line && *line != ' ')) return false;
     uint8_t uuid[16];
-    if (*line != ' ' || !ext4_dir_guid(++line, uuid)) goto usage;
+    if (*line != ' ' || !dir_guid(++line, uuid)) goto usage;
     const char *partuuid = line;
     line += 37;
-    if (!ext4_dir_guid(line, uuid)) goto usage;
+    if (!dir_guid(line, uuid)) goto usage;
     line += 37;
     uint32_t len = 0;
     while (len < 33 && line[len]) ++len;
@@ -1137,6 +1218,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
         put(s, " ticks="); decimal(s, result.ticks); put(s, "\n");
         put(s, ok ? "SCHED demo PASS\n" : "SCHED demo FAIL\n");
 #ifndef OS_SHELL_HOST_TEST
+#if OS_FAT32_DIR_DIAG
+    } else if (fat32_dir_diag(s, line)) {
+        return true;
+#endif
 #if OS_EXT4_DIR_DIAG
     } else if (ext4_dir_diag(s, line)) {
         return true;

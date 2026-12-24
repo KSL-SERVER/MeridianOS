@@ -452,6 +452,14 @@ static void show_help(struct os_shell *s, const char *query) {
         if (equal(t->name, "disk") && help_available(t->group))
             put(s, "disk info <1..4>: cached disk facts only; no install or change authorization.\n");
 #endif
+#if OS_FAT32_DIR_DIAG
+        if (equal(t->name, "disk") && help_available(t->group)) {
+            put(s, "disk fat32-dir PARTUUID SERIAL8: ");
+            put(s, lang == 2 ? "只读列出 FAT32 资料卷，序列号为八位十六进制。\n" :
+                   lang == 3 ? "唯讀列出 FAT32 資料卷，序號為八位十六進位。\n" :
+                               "read-only FAT32 listing, 8 hex digits for the serial.\n");
+        }
+#endif
 #if OS_EXT4_DIR_DIAG
         if (equal(t->name, "disk") && help_available(t->group))
             put(s, "disk ext4-dir PARTUUID FSUUID /DIR: read-only data directory.\n");

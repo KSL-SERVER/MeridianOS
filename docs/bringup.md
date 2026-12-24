@@ -256,6 +256,18 @@ make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 IN
 
 在分区菜单选择「挂载」后，Shell 从 `/` 访问该 FAT32 卷；同一时刻只挂载一个数据卷。卸载后回到原来的内存盘，原内存盘中的内容不变。两个虚拟控制台共享挂载点；有活动编辑或未完成的输入时拒绝切换。需要访问管理器建立的数据分区时，重启后再次挂载即可。出于安全，已挂载卷不能删改分区或格式化。带标记的 Virtio 回归盘仍保留旧读写诊断。
 
+### Live 只读列出 FAT32 资料目录
+
+`make FAT32_DIR_DIAG=1 iso` 只在 Live 维护终端提供 `disk fat32-dir PARTUUID SERIAL8`，默认关闭。仅用于已确认的隔离资料盘。先以 `disk partuuid` 核对分区，再输入完整 GPT 分区 GUID 和外部已知的 FAT32 卷序列号（八位十六进制，大小写均可，不加 `0x` 或连字符，不能为零）。例如：
+
+```text
+disk fat32-dir d4c3b2a1-f6e5-4231-98ba-dcfefdfcfbfa 1234abcd
+```
+
+沿用[只读快照](../include/os/fat32_diag.h)的唯一 GPT Basic Data 分区、序列号与介质复核，要求清单完整、合计至多 16 个 GPT 分区。只列该资料卷首层的普通文件和目录，不读文件内容，不挂载、不切换系统根，不改变 `ls`、`df` 或写入路径。分区类型与序列号不证明盘的用途或真实性。
+
+每行保留短名；合法的同扇区长名另以 `LFN="…"` 展示，非 ASCII 字节按 UTF-8 顺序转义为 `\xHH`，例如“中”为 `\xE4\xB8\xAD`。缺失或不合法的长名回退到有效短名。限定两份 FAT、单簇 512 字节卷根目录，至多 16 个物理槽（长名也占槽）；身份不符、卷不支持、读取或整表转换失败时不列出部分结果。负状态码见上述接口。
+
 ### 只读检查 ext4 根目录
 
 在隔离文件盘上先用 `disk partuuid` 查分区 ID，再输入如 `disk ext4 d4c3b2a1-f6e5-4231-98ba-dcfefdfcfbfa`。参数是 GPT **分区** ID，不是卷 UUID。成功时显示文件系统 UUID、块数、块大小及根目录 inode 2 的 32 位 UID/GID、四位八进制 mode。它们来自盘上记录，不是登录身份或权限判定。`df` 和现有文件命令仍使用原卷。用 `make EXT4_PROBE=0 all` 单独裁剪该诊断；关闭 Shell 工具时默认一并移除。
