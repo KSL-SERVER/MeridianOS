@@ -410,6 +410,8 @@ impl State {
         self.disk()?.flush()
     }
     fn free_chain(&mut self, chain: [u32;2]) -> Result<()> {
+        // Both callers have just flushed the directory entry.
+        if chain == [0; 2] { return Ok(()); }
         for c in chain.into_iter().filter(|&c| c != 0) {
             self.set_fat(c, 0)?;
             self.used -= 1;
