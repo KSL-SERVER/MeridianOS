@@ -737,6 +737,17 @@ $(SDK_BYTES_ARCHIVE): $(SDK)/obj/bytes.o
 	$(SDK_AR) rcsD "$@.tmp" "$<"
 	mv -f "$@.tmp" "$@"
 
+# Standalone three-language project. Staging needs no Rust installation;
+# the copied project's own Makefile produces one relocatable ELF object.
+SDK_LINES := $(BUILD)/sdk-lines
+.PHONY: sdk-lines
+sdk-lines: sdk sdk-scope sdk-arena
+	@mkdir -p "$(SDK_LINES)/include/meridian" "$(SDK_LINES)/lib" "$(SDK_LINES)/rust"
+	cp -p $(addprefix sdk/examples/lines/,Makefile README.md lines.h lines.c lifetime.cpp fold.rs) "$(SDK_LINES)/"
+	cp -p "$(SDK_ABI_HEADER)" "$(SDK_BYTES_HEADER)" "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_LINES)/include/meridian/"
+	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_LINES)/lib/"
+	cp -p sdk/rust/bytes_v1.rs "$(SDK_LINES)/rust/"
+
 # Optional standalone C++17 library; not part of the bytes dist or guest.
 sdk-scope: $(SDK_SCOPE_HEADER) $(SDK_SCOPE_ARCHIVE) $(SDK_SCOPE_RUST_FFI) \
            $(SDK_SCOPE)/share/meridian/SCOPE.md
