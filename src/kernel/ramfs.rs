@@ -122,9 +122,12 @@ impl Node {
 struct Session {
     cwd: usize,
     draft: Node, // kind == FILE only while editing; saved explicitly
+    // One-based FIFO position for a new file, zero for a published
+    // file or an idle editor. No node or identity until the first save.
+    claim: usize,
 }
 
-const EMPTY_SESSION: Session = Session { cwd: ROOT, draft: Node::EMPTY };
+const EMPTY_SESSION: Session = Session { cwd: ROOT, draft: Node::EMPTY, claim: 0 };
 
 struct Fs {
     nodes: [Node; SLOTS + 1], // zero is the permanent root
@@ -217,12 +220,36 @@ struct Place<'a> { parent: usize, name: &'a [u8], id: Option<usize> }
 impl Fs {
     fn get(&self, id: usize) -> Result<&Node> { self.nodes.get(id).ok_or(Invalid) }
     fn get_mut(&mut self, id: usize) -> Result<&mut Node> { self.nodes.get_mut(id).ok_or(Invalid) }
-    fn free(&self) -> Result<usize> {
-        self.nodes.iter().position(|n| n.kind == 0).ok_or(Full)
+
+    fn claims(&self) -> usize { self.sessions.iter().filter(|s| s.claim != 0).count() }
+
+    // Reserve capacity, not a visible placeholder. The first free slot
+    // belongs to the oldest new draft, including after a full-tree retry.
+    #[inline(never)]
+    fn vacant(nodes: &[Node], ahead: usize) -> Result<usize> {
+        nodes.iter().enumerate().filter(|(_, n)| n.kind == 0)
+            .nth(ahead).map(|(i, _)| i).ok_or(Full)
     }
+    fn free(&self) -> Result<usize> { Self::vacant(&self.nodes, self.claims()) }
+
+    // Shared by save, discard, Ctrl+C and a fresh TTY session.
+    #[inline(never)]
+    fn end_edit(&mut self, tty: usize) {
+        let Some(session) = self.sessions.get_mut(tty) else { return; };
+        let rank = core::mem::replace(&mut session.claim, 0);
+        if session.draft.kind != 0 { session.draft = Node::EMPTY; }
+        if rank != 0 {
+            for other in &mut self.sessions {
+                if other.claim > rank { other.claim -= 1; }
+            }
+        }
+    }
+
     fn lookup(&self, parent: usize, name: &[u8]) -> Option<usize> {
         self.nodes.iter().position(|n| n.matches(parent, name))
     }
+    // All writers use the same name guard; keep one copy in the Live image.
+    #[inline(never)]
     fn writable(&self, parent: usize, name: &[u8]) -> Result<()> {
         if name.is_empty() { return Err(Invalid); }
         if self.sessions.iter().any(|s| s.draft.matches(parent, name)) { return Err(Busy); }
@@ -400,6 +427,15 @@ impl Fs {
         Ok(())
     }
 
+    fn contains_dir(&self, id: usize, mut dir: usize) -> Result<bool> {
+        for _ in 0..SLOTS {
+            if dir == ROOT { return Ok(false); }
+            if dir == id { return Ok(true); }
+            dir = self.get(dir)?.parent;
+        }
+        if dir == ROOT { Ok(false) } else { Err(Cycle) }
+    }
+
     fn transfer(&mut self, src: Place, cwd: usize, dst: &[u8], mv: bool) -> Result<()> {
         let id = src.id.ok_or(Missing)?;
         if src.name.is_empty() { return Err(Invalid); }
@@ -414,10 +450,13 @@ impl Fs {
         if self.lookup(parent, name).is_some() { return Err(Exists); }
         if mv {
             self.writable(src.parent, src.name)?;
-            let mut ancestor = parent;
-            while ancestor != ROOT {
-                if ancestor == id { return Err(Cycle); }
-                ancestor = self.get(ancestor)?.parent;
+            if self.contains_dir(id, parent)? { return Err(Cycle); }
+            // Moving an ancestor would redirect a pending save even
+            // though the draft's immediate parent and name still match.
+            for s in &self.sessions {
+                if s.draft.kind == FILE && self.contains_dir(id, s.draft.parent)? {
+                    return Err(Busy);
+                }
             }
             self.get_mut(id)?.rename(parent, name);
             Ok(())
@@ -494,24 +533,26 @@ impl Fs {
     }
 
     fn edit(&mut self, tty: usize, line: &[u8], out: &Output) -> Result<()> {
-        let draft = &mut self.sessions.get_mut(tty).ok_or(Invalid)?.draft;
+        let session = self.sessions.get_mut(tty).ok_or(Invalid)?;
+        let draft = &mut session.draft;
         let body = &mut draft.body;
         match line {
             b":q" => {
-                *draft = Node::EMPTY;
+                self.end_edit(tty);
                 out.message(Cancelled);
             }
             b":wq" => {
-                // A new file takes its slot only on save, so cancel is a
-                // genuine no-op. A full disk leaves the draft recoverable.
-                let parent = draft.parent;
-                let name = draft.name.bytes();
-                let id = match self.nodes.iter().position(|n| n.matches(parent, name)) {
-                    Some(existing) => existing,
-                    None => self.nodes.iter().position(|n| n.kind == 0).ok_or(Full)?,
+                // Validate the reservation before publishing. A failed
+                // save keeps the draft, its name and any reserved slot.
+                let found = self.nodes.iter().position(|n| n.matches(draft.parent, draft.name.bytes()));
+                let id = match (found, session.claim) {
+                    (Some(id), 0) => id,
+                    (None, rank) if rank != 0 => Self::vacant(&self.nodes, rank - 1)?,
+                    _ => return Err(Stale),
                 };
                 Self::commit(self.nodes.get_mut(id).ok_or(Invalid)?,
                              self.file_stamps.get_mut(id).ok_or(Invalid)?, &mut self.last_file_id, draft)?;
+                self.end_edit(tty);
                 out.message(Saved);
             }
             b":p" => out.write(body.bytes()),
@@ -549,7 +590,8 @@ impl Fs {
                 self.write_cwd(cwd, out)?;
                 out.write(b"\n");
             } else {
-                let used = self.nodes.iter().skip(1).filter(|n| n.kind != 0).count();
+                let visible = self.nodes.iter().skip(1).filter(|n| n.kind != 0).count();
+                let used = (visible + self.claims()).min(SLOTS);
                 out.write(b"RAMFS /  ");
                 out.number(used); out.write(b"/"); out.number(SLOTS);
                 out.message(Capacity);
@@ -583,13 +625,15 @@ impl Fs {
                     if self.get(i)?.kind == DIR { return Err(IsDir); }
                 }
                 if cmd == b"edit" {
+                    let claim = if id.is_none() { self.claims() + 1 } else { 0 };
                     let source = match id {
                         Some(i) => Some(self.nodes.get(i).ok_or(Invalid)?),
                         None => None,
                     };
-                    let draft = &mut self.sessions.get_mut(tty).ok_or(Invalid)?.draft;
+                    let session = self.sessions.get_mut(tty).ok_or(Invalid)?;
+                    let draft = &mut session.draft;
                     // An idle TTY owns Node::EMPTY. Prepare the body before
-                    // reserving the name, even for a new or empty file.
+                    // reserving a name or slot, even for an empty file.
                     if let Some(file) = source.filter(|n| n.body.used != 0) {
                         file.copy_to(draft)?;
                     } else {
@@ -597,6 +641,7 @@ impl Fs {
                         draft.kind = FILE;
                         draft.rename(parent, name);
                     }
+                    session.claim = claim;
                     out.write(draft.body.bytes());
                     out.write(edit_text::help(out.lang));
                 } else if id.is_none() || cmd == b"write" {
@@ -647,7 +692,8 @@ fn access(tty: u32, f: impl FnOnce(&mut Fs, usize) -> bool) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn os_ramfs_open_v1(tty: u32) {
     access(tty, |fs, i| {
-        if let Some(s) = fs.sessions.get_mut(i) { *s = EMPTY_SESSION; }
+        fs.end_edit(i);
+        if let Some(s) = fs.sessions.get_mut(i) { s.cwd = ROOT; }
         true
     });
 }
@@ -655,7 +701,7 @@ pub extern "C" fn os_ramfs_open_v1(tty: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn os_ramfs_cancel_v1(tty: u32) {
     access(tty, |fs, i| {
-        if let Some(s) = fs.sessions.get_mut(i) { s.draft = Node::EMPTY; }
+        fs.end_edit(i);
         true
     });
 }

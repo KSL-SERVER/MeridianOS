@@ -209,7 +209,8 @@ struct os_vfs_module_v1 {
      * regular file), REPLACE_ONLY requires a present file. OVERWRITE creates
      * or replaces. APPEND creates or concatenates to the present bytes in
      * the same transaction, without adding delimiters. An active editor
-     * reservation returns BUSY. A full provider rejects new leaves, but
+     * reservation of this name returns BUSY. New leaves get FULL if no
+     * slot remains after earlier new-file drafts reserve capacity;
      * updating an existing file needs no additional slot. The resulting
      * file may contain up to 1024 bytes. With RAMFS_PAGES=1, otherwise
      * valid updates to a larger file return RANGE, not a truncation. A staged
