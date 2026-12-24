@@ -88,6 +88,24 @@ cat --resource LANG 0 32
 
 若改变 `BUILD`，上表和输出路径中的 `build/` 随之改变，不写入报告。重新生成失败时不发布新报告，已有报告仍代表上一次成功生成的内容。摘要只供比较，不认证来源。预览不是安装清单，不创建目标目录、不应用权限、不加载配置，也不改变 Live 介质上的实际路径。目录用途与限制见[目标根卷布局](docs/design.md#目标根卷布局)。
 
+### 暂存根目录中的三项资料
+
+单独运行 `make VERSION=dev root-stage`，最后一行给出 `build/root-stage/<清单的 SHA-256>`。其中 `root-layout.tsv` 与同配置预览相同，`root/` 下只放上表三项及其父目录。可直接读取文件，或与同配置、另行生成的预览和资源对照：
+
+```sh
+make VERSION=dev root-layout
+key=$(sha256sum < build/root-layout.tsv)
+stage=build/root-stage/${key%% *}
+cmp build/root-layout.tsv "$stage/root-layout.tsv"
+cmp src/resources/defaults.conf "$stage/root/etc/meridian/defaults.conf"
+cmp LICENSE "$stage/root/usr/share/meridian/LICENSE"
+build/live-resources/mrd-resource check < "$stage/root/usr/share/meridian/MERIDIAN.RSC"
+```
+
+- 仅支持 `BUILD=build`、`SHELL_LOCALE=1`，需 GNU 工具（包括 `find`、`diff` 和支持 `--no-copy` 的 `mv`）。使用可信检出和受控的本地构建目录；输入树、`build`、`build/root-stage` 和同键结果中不得有符号链接。不要与清理、源码修改或其他改写目录的进程并行操作。
+- 每次在新私有目录重建资源和预览，不使用原有缓存。核对副本的内容、模式、长度和摘要后，同文件系统改名发布，不覆盖旧目录。同键重建须与已有树的路径、类型、模式、宿主属主和组、链接数和字节全部相符，否则失败并保留原件。版本或资料有变则生成新键；时间戳和宿主身份不参与版本映射。此目标不生成启动介质，不需要可复现介质选项。
+- 目录与文件仍属宿主构建用户，清单中的 UID/GID 仅供审查。不生成或挂载 HOME、ESP、虚拟文件系统，不接入登录、启动或安装。
+
 ### 核对资料分区上的 TTY 资源副本
 
 `make LIVE_RESOURCES=1 EXT4_RSC_CHECK=1 iso usb` 在 Live 内核增加一项只读诊断。默认关闭，需要 `EXT4_PROBE=1` 和 `SHELL_LOCALE=1`。构建本身不创建资料分区，不复制或启用盘上的文件；普通系统不带该入口。

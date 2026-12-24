@@ -128,12 +128,17 @@ else ifneq ($(LIVE_RESOURCES),0)
 $(error LIVE_RESOURCES must be 0 or 1)
 endif
 
-# Offline review only. Target paths are text, never host filesystem operands.
-# Keep the evidence independent of the checkout name and BUILD directory.
-mrd_layout_file = test -f '$(1)' && test ! -L '$(1)' && test -s '$(1)' || \
-    { echo 'root-layout: expected a regular, nonempty $(1)' >&2; exit 1; }; \
-  bytes=$$(wc -c < '$(1)'); digest=$$(sha256sum < '$(1)'); \
-  printf 'file\t%s\t%s\t0\t0\t%s\t%s\t%s\n' '$(2)' '$(3)' '$(4)' "$$bytes" "$${digest%% *}"
+# One list for the preview and the optional staging tree. Only these fixed
+# relative names become host operands, never absolute paths read from a TSV.
+override mrd_layout_files = \
+  $(call $(1),src/resources/defaults.conf,etc/meridian/defaults.conf,0644,defaults); \
+  $(call $(1),$(2),usr/share/meridian/MERIDIAN.RSC,0444,tty); \
+  $(call $(1),LICENSE,usr/share/meridian/LICENSE,0444,license)
+mrd_layout_file = file='$(1)'; $(call mrd_layout_row,$(2),$(3),$(4))
+mrd_layout_row = test ! -L "$$file" && test -f "$$file" && test -s "$$file" || \
+    { echo "root-layout: expected a regular, nonempty $$file" >&2; exit 1; }; \
+  bytes=$$(wc -c < "$$file"); digest=$$(sha256sum < "$$file"); \
+  printf 'file\t/%s\t%s\t0\t0\t%s\t%s\t%s\n' '$(1)' '$(2)' '$(3)' "$$bytes" "$${digest%% *}"
 
 .PHONY: root-layout
 root-layout: live-resources $(VERSION_HEADER) LICENSE src/resources/defaults.conf
@@ -151,8 +156,43 @@ root-layout: live-resources $(VERSION_HEADER) LICENSE src/resources/defaults.con
 	    printf 'dir\t%s\t0755\t0\t0\tvirtual\t-\t-\n' /dev /proc /sys; \
 	    printf 'dir\t/run\t0755\t0\t0\tvolatile\t-\t-\n'; \
 	    printf 'dir\t/tmp\t1777\t0\t0\ttemporary\t-\t-\n'; \
-	    $(call mrd_layout_file,src/resources/defaults.conf,/etc/meridian/defaults.conf,0644,defaults); \
-	    $(call mrd_layout_file,$(RES_FILE),/usr/share/meridian/MERIDIAN.RSC,0444,tty); \
-	    $(call mrd_layout_file,LICENSE,/usr/share/meridian/LICENSE,0444,license); \
+	    $(call mrd_layout_files,mrd_layout_file,$(RES_FILE)); \
 	  } > "$$tmp"; \
 	  chmod 0444 "$$tmp"; mv -fT "$$tmp" "$$report"
+
+# A fresh producer avoids stale .o, .cfg, tool or report inputs. Keep the
+# sub-make indirect: a dry run must not execute the directory transaction.
+# Pass exported options, not command-line overrides of internal output paths.
+# REPRODUCIBLE applies to boot media, not this host-side resource build.
+mrd_stage_make = $(MAKE) --no-print-directory -s -j1
+mrd_stage_file = case '/$(2)/' in *//*|*/./*|*/../*) echo 'root-stage: unsafe name' >&2; exit 1;; esac; \
+  file="$$out/root/$(2)"; install -D -m $(3) -- "$(1)" "$$file"; \
+  test "$$(stat -c '0%a:%h' "$$file")" = '$(3):1'; cmp -- "$(1)" "$$file"; \
+  $(if $(filter tty,$(4)),"$$work/live-resources/mrd-resource" check < "$$file";) \
+  $(call mrd_layout_row,$(2),$(3),$(4))
+mrd_inventory = find -P "$(1)" -xdev -printf '%D %y %m %U %G %n %P\0' > "$$tmp/list"; \
+  sort -z "$$tmp/list" > "$$tmp/$(2)"
+
+.PHONY: root-stage
+root-stage:
+	@set -eu; export LC_ALL=C; umask 077; \
+	  base=build/root-stage; \
+	  test ! -L build && test ! -L "$$base" || { echo 'root-stage: linked output directory' >&2; exit 1; }; \
+	  mkdir -p "$$base"; tmp=$$(mktemp -d "$$base/.new.XXXXXXXX"); \
+	  trap 'rm -rf -- "$$tmp"' EXIT; \
+	  work=$$tmp/input; out=$$tmp/output; mkdir -m 0700 "$$out"; \
+	  MAKEFLAGS= MFLAGS= $(mrd_stage_make) BUILD="$$work" REPRODUCIBLE=0 root-layout; \
+	  report=$$out/root-layout.tsv; mv -T "$$work/root-layout.tsv" "$$report"; \
+	  { $(call mrd_layout_files,mrd_stage_file,$$work/live-resources/MERIDIAN.RSC); } > "$$tmp/copied"; \
+	  bad=$$(find -P "$$out/root" -type d ! -perm 0755 -printf x -quit); test -z "$$bad"; \
+	  grep '^file[[:space:]]' "$$report" > "$$tmp/expected"; cmp "$$tmp/expected" "$$tmp/copied"; \
+	  key=$$(sha256sum < "$$report"); key=$${key%% *}; \
+	  printf '%s' "$$key" | grep -zEq '^[0-9a-f]{64}$$'; dest=$$base/$$key; \
+	  mv -nT --no-copy "$$out" "$$dest"; \
+	  test ! -L "$$dest" && test -d "$$dest" || { echo 'root-stage: invalid destination' >&2; exit 1; }; \
+	  if test -d "$$out"; then \
+	    $(call mrd_inventory,$$out,new); $(call mrd_inventory,$$dest,old); \
+	    cmp -s "$$tmp/new" "$$tmp/old" && diff -qr --no-dereference "$$out" "$$dest" || \
+	      { echo 'root-stage: existing tree differs, not replaced' >&2; exit 1; }; \
+	  fi; \
+	  echo "root-stage: $$dest"

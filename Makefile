@@ -9,6 +9,16 @@ NASM ?= nasm
 XORRISO ?= xorriso
 PYTHON ?= python3
 BUILD ?= build
+# Staging starts without reading any previous build output (including .d
+# files). Its private sub-build uses normal root-layout and resource rules.
+ifneq ($(filter root-stage,$(MAKECMDGOALS)),)
+ifneq ($(MAKECMDGOALS):$(value BUILD),root-stage:build)
+$(error invoke root-stage alone with BUILD=build)
+endif
+ifneq ($(shell find -P src include LICENSE rust-toolchain.toml ! -type d ! -type f -printf x -quit || echo error),)
+$(error root-stage requires a source tree without links or special files)
+endif
+endif
 REPRODUCIBLE ?= 0
 override REPRODUCIBLE := $(value REPRODUCIBLE)
 override REPRO_ISO_DATE :=
@@ -1355,4 +1365,6 @@ smoke-bios: $(BIOS) $(VIRTIO_TEST) $(TOOLS)/scripts/qemu.py
 clean:
 	rm -rf -- '$(BUILD)'
 
+ifneq ($(MAKECMDGOALS),root-stage)
 -include $(DEPS)
+endif
