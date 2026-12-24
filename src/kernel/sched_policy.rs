@@ -10,9 +10,11 @@ pub struct Slice {
     depth: u32,
 }
 
+const MAX_WEIGHT: u32 = 3;
+
 #[no_mangle]
 pub extern "C" fn os_slice_init_v1(s: &mut Slice, priority: u32) -> bool {
-    if priority > 3 {
+    if priority > MAX_WEIGHT {
         return false;
     }
     *s = Slice { priority, remaining: priority, depth: 0 };
@@ -54,9 +56,10 @@ const RESTART: u32 = 3;
 const INVALID: u32 = 0;
 const CONTINUE: u32 = 1;
 const DISPATCH: u32 = 2;
+const CHECK_MUTEX: u32 = 3;
 
 // A zero budget latches expiration inside critical sections. On the
-// outermost release the caller must dispatch *before* enabling interrupts.
+// outermost release the caller must resolve expiry before enabling IRQs.
 // A voluntary block (including atomic park) starts a fresh turn on wakeup.
 #[no_mangle]
 pub extern "C" fn os_slice_step_v1(s: &mut Slice, event: u32) -> u32 {
@@ -71,5 +74,22 @@ pub extern "C" fn os_slice_step_v1(s: &mut Slice, event: u32) -> u32 {
         DISPATCH
     } else {
         CONTINUE
+    }
+}
+
+// The BSP keeps the base budget expired while borrowing a turn. Recheck
+// live waiters on each subsequent tick and final guard release, so unlock,
+// expiry or cancellation can end the extension immediately. Count guarded
+// ticks too: dropping the guard cannot mint an extra turn.
+#[no_mangle]
+pub extern "C" fn os_slice_turn_v1(s: &mut Slice, event: u32, charged: &mut u8) -> u32 {
+    match event {
+        TICK => *charged = charged.saturating_add(1),
+        RESTART => *charged = 0,
+        _ => {}
+    }
+    match os_slice_step_v1(s, event) {
+        DISPATCH if u32::from(*charged) < MAX_WEIGHT => CHECK_MUTEX,
+        action => action,
     }
 }

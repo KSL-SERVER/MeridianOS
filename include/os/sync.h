@@ -18,8 +18,15 @@ enum os_sync_result_v1 {
  * are nonrecursive. Both explicit exit and return with a mutex held are
  * fatal; no automatic unlock. Acquire multiple locks in a
  * fixed order, unlock in reverse and hold only the associated mutex when
- * waiting on a condition. FIFO handoff, no priority inheritance, lock graph
- * checks or recovery of abandoned locks. */
+ * waiting on a condition. FIFO handoff; no lock graph checks or recovery
+ * of abandoned ordinary locks.
+ *
+ * A CPU owner can extend its current turn up to the largest base weight
+ * among CPU workers parked directly on any of its ordinary locks. Tick
+ * expiry and outermost guard release recheck live waits; elapsed ticks
+ * count across unlocks. Never stack weights, lend transitively, reorder
+ * waiters, preempt cooperative owners or promise a latency bound. A
+ * condition waiter lends only during a blocked mandatory relock. */
 struct os_sync_queue_v1 {
     os_thread_id ids[OS_SYNC_WAITERS_V1];
     uint32_t count;

@@ -18,7 +18,7 @@ extern "C" {
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_thread_can_park_v1() -> bool;
-    fn os_thread_park_v1(queue: *const Queue, deadline: u64) -> u32;
+    fn os_thread_sync_park_v1(queue: *const Queue, deadline: u64, mutex_wait: bool) -> u32;
     fn os_thread_wake_v1(id: u64, queue: *const Queue, cancel: bool) -> bool;
 }
 
@@ -78,8 +78,8 @@ impl Queue {
         true
     }
 
-    unsafe fn park(q: *mut Self, id: u64, deadline: u64) -> SyncResult {
-        let result = os_thread_park_v1(q, deadline);
+    unsafe fn park(q: *mut Self, id: u64, deadline: u64, mutex_wait: bool) -> SyncResult {
+        let result = os_thread_sync_park_v1(q, deadline, mutex_wait);
         // A signaler can remove the ID while this thread is asleep. Timeouts
         // must not consume a permit, even before the expired thread runs.
         Self::remove_id(q, id);
@@ -91,14 +91,14 @@ impl Queue {
         }
     }
 
-    unsafe fn wait(q: *mut Self, deadline: u64) -> SyncResult {
+    unsafe fn wait(q: *mut Self, deadline: u64, mutex_wait: bool) -> SyncResult {
         let id = os_thread_current_v1();
         if id == 0 {
             SyncResult::Invalid
         } else if !Self::enqueue(q, id, false) {
             SyncResult::Full
         } else {
-            Self::park(q, id, deadline)
+            Self::park(q, id, deadline, mutex_wait)
         }
     }
 
@@ -169,6 +169,8 @@ const _: () = assert!(CAPACITY == u8::BITS as usize);
 const _: () = assert!(core::mem::size_of::<Queue>() == 72);
 const _: () = assert!(core::mem::size_of::<Semaphore>() == 80);
 const _: () = assert!(core::mem::size_of::<Mutex>() == 88);
+// The scheduler matches the parked queue identity to the held lock key.
+const _: () = assert!(core::mem::offset_of!(Mutex, queue) == 0);
 const _: () = assert!(core::mem::size_of::<Condition>() == 80);
 
 // This checks representation only; trusted callers supply live storage.
@@ -196,7 +198,7 @@ pub unsafe extern "C" fn os_semaphore_take_v1(s: *mut Semaphore, deadline: u64) 
         value.write(previous - 1);
         SyncResult::Ok
     } else {
-        Queue::wait(addr_of_mut!((*s).queue), deadline)
+        Queue::wait(addr_of_mut!((*s).queue), deadline, false)
     };
     os_preempt_enable_v1();
     result
@@ -281,7 +283,7 @@ pub unsafe extern "C" fn os_mutex_lock_v1(m: *mut Mutex, deadline: u64) -> SyncR
         set_owner(m, me);
         SyncResult::Ok
     } else {
-        Queue::wait(addr_of_mut!((*m).queue), deadline)
+        Queue::wait(addr_of_mut!((*m).queue), deadline, true)
     };
     os_preempt_enable_v1();
     result
@@ -359,7 +361,7 @@ unsafe fn wait_locked(c: *mut Condition, m: *mut Mutex, deadline: u64) -> SyncRe
     handoff(m);
     // The handoff may ready a signaler. The guard makes the scheduler's
     // atomic park the first point at which that signaler can run.
-    let outcome = Queue::park(condition, id, deadline);
+    let outcome = Queue::park(condition, id, deadline, false);
 
     reserved.write(reserved.read() - 1);
     if owner.read() == 0 {
@@ -369,7 +371,7 @@ unsafe fn wait_locked(c: *mut Condition, m: *mut Mutex, deadline: u64) -> SyncRe
     // Consume our guaranteed slot, never a second timeout or cancellation.
     // Reject protocol corruption rather than reporting an unowned success.
     if !Queue::enqueue(lock, id, true)
-        || !matches!(Queue::park(lock, id, u64::MAX), SyncResult::Ok)
+        || !matches!(Queue::park(lock, id, u64::MAX, true), SyncResult::Ok)
         || owner.read() != id
     {
         return SyncResult::Invalid;
@@ -543,7 +545,7 @@ pub unsafe extern "C" fn os_repair_mutex_lock_v1(token: u64, deadline: u64) -> R
             return RepairResult::Full;
         }
         pending.write(pending.read() + 1);
-        let outcome = Queue::park(q, me, deadline);
+        let outcome = Queue::park(q, me, deadline, false);
         pending.write(pending.read() - 1);
         match outcome {
             SyncResult::Ok => repair_result(m, me),

@@ -47,13 +47,15 @@ os_thread_id os_thread_create_sized_v1(const char *name, os_thread_entry entry,
  * dispatch). Do not enter non-reentrant services
  * (allocator, devices, module registry, logs, TTY) from these threads.
  * Existing os_thread_create() tasks and the service loop stay cooperative.
- * Relative weights are 1/2/3 timer ticks per round, not strict priorities. */
+ * Base weights are 1/2/3 timer ticks per turn, not strict priorities.
+ * A CPU worker holding an ordinary mutex can borrow a direct waiter's
+ * larger weight for the current turn (see sync.h). No change to pick order. */
 enum os_priority_v1 { OS_PRIORITY_LOW = 1, OS_PRIORITY_NORMAL, OS_PRIORITY_HIGH };
 os_thread_id os_thread_create_cpu_v1(const char *name, os_thread_entry entry,
                                      void *argument, uint32_t priority);
 struct os_thread_runtime_v1 {
     uint64_t cpu_ticks, preemptions;
-    uint32_t priority; /* zero for cooperative */
+    uint32_t priority; /* base weight, zero for cooperative */
 };
 bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out);
 /* BSP-wide PIT sample totals since scheduler initialization, including

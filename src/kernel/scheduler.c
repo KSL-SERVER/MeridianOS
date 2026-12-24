@@ -37,6 +37,8 @@ struct thread {
     enum os_park_result_v1 result;
     uint64_t deadline, dispatches;
     struct os_slice_v1 slice;
+    uint8_t charged;  /* elapsed PIT samples this turn, including borrowed ticks */
+    bool mutex_wait;  /* meaningful only when PARKED */
     uint64_t cpu_ticks, preemptions;
     uintptr_t mutexes[OS_MUTEX_HELD_V1];
 };
@@ -240,7 +242,7 @@ static void dispatch_locked(enum state leaving, bool preempt) {
     const unsigned slot = pick_ready(ready, old->slot);
     struct thread *next = slot < SLOTS ? thread_at(slot) : &systems[IDLE];
     next->state = RUNNING;
-    os_slice_step_v1(&next->slice, SLICE_RESTART);
+    os_slice_turn_v1(&next->slice, SLICE_RESTART, &next->charged);
     if (next == old) {
         if (next == &systems[IDLE]) os_arch_idle_if_unchanged(now);
         return;
@@ -252,6 +254,32 @@ static void dispatch_locked(enum state leaving, bool preempt) {
     os_arch_context_switch(&old->context, next->context);
 }
 
+/* IRQs masked, base slice spent, no outer guard or borrowed ledger.
+ * Match identities only: never dereference a lock or retain a donor.
+ * Even a still-PARKED waiter stops lending at its absolute deadline. */
+static bool mutex_budget_locked(void) {
+    unsigned first = 0;
+    while (first < OS_MUTEX_HELD_V1 && !current->mutexes[first]) ++first;
+    if (first == OS_MUTEX_HELD_V1) return false;
+    const uint64_t now = os_ticks();
+    for (unsigned i = FIRST_WORKER; i < SLOTS; ++i) {
+        const struct thread *t = thread_at(i);
+        if (!t || t->state != PARKED || !t->mutex_wait ||
+            t->slice.priority <= current->charged ||
+            (t->deadline != UINT64_MAX && now >= t->deadline)) continue;
+        for (unsigned k = first; k < OS_MUTEX_HELD_V1; ++k)
+            if (current->mutexes[k] == (uintptr_t)t->queue) return true;
+    }
+    return false;
+}
+
+static bool step_locked(uint32_t event) {
+    const uint32_t action = os_slice_turn_v1(&current->slice, event, &current->charged);
+    if (action == SLICE_DISPATCH || (action == SLICE_CHECK_MUTEX && !mutex_budget_locked()))
+        dispatch_locked(READY, true);
+    return action != SLICE_INVALID;
+}
+
 void os_scheduler_tick_v1(void) {
     /* Before scheduler initialization ticks only advance the clock. An IRQ
      * suspended here returns to the HAL with IRQs still masked. No lock or
@@ -261,8 +289,7 @@ void os_scheduler_tick_v1(void) {
         ++sampled_ticks;
         ++current->cpu_ticks;
     }
-    if (os_slice_step_v1(&current->slice, SLICE_TICK) == SLICE_DISPATCH)
-        dispatch_locked(READY, true);
+    step_locked(SLICE_TICK);
 }
 
 bool os_scheduler_load_v1(struct os_scheduler_load_v1 *out) {
@@ -298,10 +325,9 @@ bool os_scheduler_load_v1(struct os_scheduler_load_v1 *out) {
 static bool guard(uint32_t event) {
     if (!os_thread_current_v1()) return false;
     os_interrupts_disable();
-    uint32_t result = os_slice_step_v1(&current->slice, event);
-    if (result == SLICE_DISPATCH) dispatch_locked(READY, true);
+    const bool ok = step_locked(event);
     os_arch_interrupts_enable_v1();
-    return result != SLICE_INVALID;
+    return ok;
 }
 
 bool os_preempt_disable_v1(void) { return guard(SLICE_HOLD); }
@@ -312,6 +338,11 @@ bool os_thread_can_park_v1(void) {
 }
 
 enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline) {
+    return os_thread_sync_park_v1(queue, deadline, false);
+}
+
+enum os_park_result_v1 os_thread_sync_park_v1(const void *queue, uint64_t deadline,
+                                             bool mutex_wait) {
     if (!queue || !os_thread_can_park_v1()) return OS_PARK_INVALID;
     os_interrupts_disable();
     current->deadline = deadline;
@@ -320,6 +351,7 @@ enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline) {
         return OS_PARK_TIMEOUT;
     }
     current->queue = queue;
+    current->mutex_wait = mutex_wait;
     current->result = OS_PARK_INVALID;
     /* The guard belongs to this thread, not the CPU. The next thread
      * immediately runs with its own depth. Marking PARKED and switching
@@ -327,6 +359,7 @@ enum os_park_result_v1 os_thread_park_v1(const void *queue, uint64_t deadline) {
     dispatch_locked(PARKED, false);
     enum os_park_result_v1 result = current->result;
     current->queue = NULL;
+    current->mutex_wait = false;
     os_arch_interrupts_enable_v1();
     return result;
 }
