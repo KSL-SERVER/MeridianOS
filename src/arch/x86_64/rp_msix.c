@@ -6,6 +6,7 @@
 #include <os/scheduler.h>
 #include "rp_profile.h"
 #include "rp_registers.h"
+#include "message_lease.h"
 
 /* QEMU TCG only: no hotplug, peers, passthrough or migration. A Slot
  * Control write generates Command Completed synchronously. There is no
@@ -129,16 +130,8 @@ static bool arm(uint16_t stopped) {
            config(MSIX) == 0xc0004011;
 }
 
-/* The HAL bitmap excludes local IRR/ISR, before the registry subtracts
- * software owners. The device must be pending, the LAPIC must not be. */
-static bool lapic_idle(void) {
-    uint32_t base;
-    const uint32_t free = os_arch_irq_pool_v1(OS_IRQ_MESSAGE_V1, &base);
-    return free && port.vector - base < 32 && (free & (1u << (port.vector - base)));
-}
-
 static bool held_pending(void) {
-    return lapic_idle() && pba(1);
+    return message_vector_idle(port.vector) && pba(1);
 }
 
 static bool complete(uint16_t slot) {
@@ -193,7 +186,8 @@ static bool stop(uint16_t stopped, bool drained) {
     const bool paused = command(stopped);
     const bool masked = !(config(MSIX) >> 31) || control(MSIX_ENABLE | FUNCTION_MASK);
     if (!vector_mask(VECTOR_MASK) || !paused || !masked || !drained ||
-        config(RP_SLOT) != RP_IDLE || !pba(0) || !lapic_idle() || !control(0)) return false;
+        config(RP_SLOT) != RP_IDLE || !pba(0) ||
+        !message_vector_idle(port.vector) || !control(0)) return false;
     rp_write(port.page, DATA, 0);
     rp_write(port.page, ADDRESS, 0);
     return entry(0, 0, VECTOR_MASK) && pba(0) && command(port.command) && restored();
@@ -201,16 +195,10 @@ static bool stop(uint16_t stopped, bool drained) {
 
 static unsigned signal_locked(struct os_rp_result_v1 *out) {
     if (!restored()) return OS_RP_UNAVAILABLE;
-    port.lease = os_irq_claim_message_v1(&port, receive);
-    if (!port.lease) return OS_RP_UNAVAILABLE;
     struct os_irq_info_v1 before, after;
-    if (!os_irq_query_v1(OS_IRQ_MESSAGE_V1, &before)) return OS_RP_HELD;
+    if (!message_begin(&port, receive, &port.lease, &before))
+        return port.lease ? OS_RP_HELD : OS_RP_UNAVAILABLE;
     port.vector = before.vector;
-    if (before.delivered == UINT64_MAX) {
-        if (!os_irq_release_v1(OS_IRQ_MESSAGE_V1, &port, port.lease)) return OS_RP_HELD;
-        port.lease = 0;
-        return OS_RP_UNAVAILABLE;
-    }
     const uint16_t stopped = (port.command | INTX_DISABLE) & ~MASTER;
     const bool armed = arm(stopped);
     const bool completed = armed && post() && deliver();

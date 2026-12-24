@@ -156,7 +156,8 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
 在 Shell 执行 `edu irq`。正常时可见 `MSI vector=65 delivered=1 acknowledged; released`，再次执行时计数增加。
 向量按需选择，未启用 PS/2 时可能为 64。`pci caps` 始终只读。
 PIC 模式、设备不在 00:05.0 或[安全条件](design.md#内存中断与设备)不满足时显示 `unavailable`。
-`retry blocked; vector retained` 表示无法证明通知已排空或配置已恢复；本次启动不再尝试，也不复用该向量。
+消息项预检失败且已安全撤销时也显示 `unavailable`，不写入设备。
+`retry blocked; vector retained` 表示无法确认向量可回收、通知已排空或配置已恢复；本次启动不再尝试，也不复用该向量。
 
 ### 可选的 QEMU 根端口 MSI-X
 
@@ -171,7 +172,7 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
 
 先用 `pci tree` 检查 `00:06.0` 上独占的一页 BAR0，再执行 `rp irq`。成功示例：`RP 00:06.0 MSI-X vector=65 PBA=1->0 delivered=1 restored; released`。PBA 从 1 变为 0 表示屏蔽期间保留的通知已送出，驱动还要核对实际中断和配置恢复。向量按需分配；与 EDU 同时编入时，计数为两个模块共用的消息项累计分发数。BAR0 保留到关机。
 
-不满足[接入条件](design.md#内存中断与设备)时显示 `unavailable`，原有 PIC、键盘和存储路径不变。`retry blocked; vector retained` 表示无法确认排空或恢复，重启前不再尝试。这个命令不提供通用热插拔功能。
+不满足[接入条件](design.md#内存中断与设备)时显示 `unavailable`，原有 PIC、键盘和存储路径不变。`retry blocked; vector retained` 表示无法确认向量可回收、排空或恢复，重启前不再尝试。这个命令不提供通用热插拔功能。
 
 ## Shell 命令与安装
 

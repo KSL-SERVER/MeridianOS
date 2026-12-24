@@ -6,6 +6,7 @@
 #include <os/scheduler.h>
 #include "apic.h"
 #include "edu_registers.h"
+#include "message_lease.h"
 
 /* QEMU EDU, fixed slot on a dedicated single-BSP Q35 TCG guest. No
  * hotplug, device sharing, interrupt remapping or DMA transfers.
@@ -122,10 +123,9 @@ static bool disarm(uint16_t masked) {
 static unsigned signal_locked(struct os_edu_result_v1 *result) {
     if (device.lease) return OS_EDU_HELD;
     if (!device.ready || !pristine() || !quiet()) return OS_EDU_UNAVAILABLE;
-    device.lease = os_irq_claim_message_v1(&device, receive);
-    if (!device.lease) return OS_EDU_UNAVAILABLE;
     struct os_irq_info_v1 before, after;
-    if (!os_irq_query_v1(OS_IRQ_MESSAGE_V1, &before)) return OS_EDU_HELD;
+    if (!message_begin(&device, receive, &device.lease, &before))
+        return device.lease ? OS_EDU_HELD : OS_EDU_UNAVAILABLE;
     uint16_t masked = (device.command | INTX_DISABLE) & ~MASTER;
     bool armed = arm(before.vector, masked), received = false;
     if (armed) {
@@ -147,7 +147,7 @@ static unsigned signal_locked(struct os_edu_result_v1 *result) {
     // Even an empty IRR is insufficient proof if the notification never
     // arrived. Retain the static owner and vector until reset on uncertainty.
     if (!disarm(masked) || !os_irq_query_v1(OS_IRQ_MESSAGE_V1, &after) ||
-        after.delivered != before.delivered + (unsigned)armed ||
+        after.vector != before.vector || after.delivered != before.delivered + (unsigned)armed ||
         after.unclaimed != before.unclaimed ||
         (armed && !received) ||
         !os_irq_release_v1(OS_IRQ_MESSAGE_V1, &device, device.lease)) return OS_EDU_HELD;
