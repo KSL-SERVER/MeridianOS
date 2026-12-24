@@ -984,7 +984,11 @@ static bool ipc_clock_command(struct os_shell *s,const char *line) {
     case OS_IPC_CLOCK_CANCELLED: put(s,"IPC clock: cancelled.\n");break;
     case OS_IPC_CLOCK_TIMEOUT: put(s,"IPC clock: timeout.\n");break;
     case OS_IPC_CLOCK_UNAVAILABLE: put(s,"IPC clock: unavailable.\n");break;
+#if OS_SERVICE_RETRY_POLICY
+    case OS_IPC_CLOCK_BUSY: put(s,"IPC clock: busy; check status or retry later.\n");break;
+#else
     case OS_IPC_CLOCK_BUSY: put(s,"IPC clock: busy; use status or cancel.\n");break;
+#endif
     case OS_IPC_CLOCK_OTHER_VT: put(s,"IPC clock: another VT owns the query.\n");break;
     default: put(s,"IPC clock: failed.\n");break;
     }

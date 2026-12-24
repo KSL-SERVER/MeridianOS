@@ -5,6 +5,9 @@
 #include <os/ipc.h>
 #include <os/ipc_clock.h>
 #include <os/scheduler.h>
+#if OS_SERVICE_RETRY_POLICY
+#include <os/service_retry.h>
+#endif
 #include <stdatomic.h>
 
 /* BSP only. The caller never parks or borrows an iface across a dispatch.
@@ -27,6 +30,54 @@ static uint64_t issued;
 
 static bool console(uint32_t vt) { return vt < OS_CONSOLE_COUNT && os_scheduler_service_context_v1(); }
 
+#if OS_SERVICE_RETRY_POLICY
+/* One voluntary query service binding per maintenance VT. The console owns
+ * these records, separately from the disposable job and IPC generation.
+ * No tick callback, automatic retry, or worker access to this state. */
+static struct {
+    struct os_service_retry_state_v1 state;
+    bool stopped;
+} retry[OS_CONSOLE_COUNT];
+
+static uint32_t retry_event(uint32_t vt,uint64_t now,uint32_t event,uint32_t failure) {
+    struct os_service_retry_state_v1 *s=&retry[vt].state;
+    if (retry[vt].stopped) return OS_IPC_CLOCK_UNAVAILABLE;
+    /* Only a retry needs an explicit startup acknowledgement. */
+    if (s->phase==OS_RETRY_PENDING_V1) {
+        if (event==OS_RETRY_FAILED_V1) event=OS_RETRY_ADVICE_FAILED_V1;
+    } else if (event==OS_RETRY_HEALTHY_V1) return 0;
+    const struct os_service_retry_config_v1 config={
+        .version=OS_SERVICE_RETRY_VERSION_V1,.size=sizeof config,
+        .cooldown=OS_TICKS_PER_SECOND,.window=30*OS_TICKS_PER_SECOND,.limit=3
+    };
+    struct os_service_retry_result_v1 r=s->generation
+        ? os_service_retry_step_v1(*s,(struct os_service_retry_event_v1){
+            .tick=now,.generation=s->generation,.kind=event,.failure_code=failure})
+        : os_service_retry_begin_v1(config,1,now);
+    if (r.status!=OS_RETRY_OK_V1) {
+        /* A rejected poll spends nothing. A lost failure/acknowledgement
+         * must not reset the budget or leave the next query unguarded. */
+        if (event!=OS_RETRY_POLL_V1) retry[vt].stopped=true;
+        return OS_IPC_CLOCK_UNAVAILABLE;
+    }
+    *s=r.next; /* Charge one-shot advice before allocating any job resource. */
+    if (event!=OS_RETRY_POLL_V1 ||
+        (r.decision==OS_RETRY_NONE_V1 && s->phase==OS_RETRY_ACTIVE_V1) ||
+        (r.decision==OS_RETRY_ADVISE_V1 && r.advice==s->generation)) return 0;
+    return OS_IPC_CLOCK_BUSY;
+}
+#endif
+
+/* Save space in the combined Live profile. On little-endian targets
+ * a fixed copy preserves the wire format even at unaligned addresses. */
+#if OS_SERVICE_RETRY_POLICY && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static void encode(uint8_t *p, uint64_t v) { __builtin_memcpy(p,&v,sizeof v); }
+static uint64_t decode(const uint8_t *p) {
+    uint64_t v;
+    __builtin_memcpy(&v,p,sizeof v);
+    return v;
+}
+#else
 static void encode(uint8_t *p, uint64_t v) {
     for (unsigned i=0; i<8; ++i) p[i]=(uint8_t)(v>>(i*8));
 }
@@ -36,6 +87,7 @@ static uint64_t decode(const uint8_t *p) {
     for (unsigned i=0; i<8; ++i) v|=(uint64_t)p[i]<<(i*8);
     return v;
 }
+#endif
 
 static struct os_event_poll_v1 events(unsigned lane, bool wait) {
     return wait ? os_event_wait_v1(job.party[lane^1],job.set[lane],job.deadline)
@@ -144,6 +196,12 @@ static void settle(void) {
         job.phase=QUARANTINE;job.outcome=OS_IPC_CLOCK_FAILED;job.ns=0;return;
     }
     const uint64_t now=os_ticks();
+#if OS_SERVICE_RETRY_POLICY
+    /* Only a fully reaped, cleanly retired failure enters cooldown. A
+     * cancellation is not a failure and does not refund a charged restart. */
+    if (job.outcome!=OS_IPC_CLOCK_CANCELLED && job.outcome!=OS_IPC_CLOCK_SAMPLE)
+        (void)retry_event(job.owner,now,OS_RETRY_FAILED_V1,job.outcome);
+#endif
     job.receipt_deadline=now<=UINT64_MAX-RECEIPT_TICKS?now+RECEIPT_TICKS:UINT64_MAX;
     job.phase=READY;
 }
@@ -156,6 +214,10 @@ uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
     const uint64_t now=os_ticks();
     if (issued==UINT64_MAX || now>=UINT64_MAX-REQUEST_TICKS)
         return OS_IPC_CLOCK_UNAVAILABLE;
+#if OS_SERVICE_RETRY_POLICY
+    uint32_t denied=retry_event(vt,now,OS_RETRY_POLL_V1,0);
+    if (denied) return denied;
+#endif
     job=(struct job){0};
     job.owner=vt; job.generation=++issued; job.deadline=now+REQUEST_TICKS;
     for (unsigned i=0; i<2; ++i)
@@ -173,6 +235,11 @@ uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
     job.worker=os_thread_create("ipc-clock",clock_worker,0);
     if (!job.worker || !ipc_token(&job.recv[REQUEST],os_ipc_grant_worker_recv_v1(job.party[0],job.fifo[REQUEST],job.party[1],job.worker)))
         goto failed;
+#if OS_SERVICE_RETRY_POLICY
+    /* The start acknowledgement means all resources are bound, not that
+     * a sample exists. An eventual bad reply or deadline is a new failure. */
+    if (retry_event(vt,now,OS_RETRY_HEALTHY_V1,0)) goto failed;
+#endif
     job.phase=ACTIVE;
     return OS_IPC_CLOCK_PENDING;
 failed:

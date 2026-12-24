@@ -6,7 +6,10 @@
  * Each call requires the existing cooperative console service context.
  * Index is the already-selected kernel VT, never parsed from commands.
  * Poll performs no TTY output. Status takes a terminal result at most once.
- * No samples are returned by begin/cancel, and errors never carry a sample. */
+ * No samples are returned by begin/cancel, and errors never carry a sample.
+ * With SERVICE_RETRY_POLICY=1 a failed, fully retired query also gates
+ * explicit retries on that VT. BUSY can mean cooldown or full restart
+ * budget even when status is IDLE. A denial schedules nothing. */
 enum {
     OS_IPC_CLOCK_IDLE, OS_IPC_CLOCK_PENDING, OS_IPC_CLOCK_SAMPLE,
     OS_IPC_CLOCK_CANCELLED, OS_IPC_CLOCK_TIMEOUT, OS_IPC_CLOCK_UNAVAILABLE,

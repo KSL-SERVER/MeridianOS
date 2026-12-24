@@ -316,7 +316,7 @@ else ifneq ($(SERVICE_PLAN),0)
 $(error SERVICE_PLAN must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_SERVICE_PLAN=$(SERVICE_PLAN)
-# Caller-owned pure retry arithmetic: no supervisor or timer dependency.
+# Caller-owned pure retry arithmetic. IPC_CLOCK_QUERY can consume it on explicit begin.
 SERVICE_RETRY_POLICY ?= 0
 ifeq ($(SERVICE_RETRY_POLICY),1)
 OBJECTS += $(BUILD)/obj/src/kernel/service_retry.rs.obj
@@ -992,6 +992,11 @@ $(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs src/ke
 $(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
+$(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: $(SHELL_CONFIG)
+ifeq ($(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY),11)
+# In the combined profile the S3-INIT units appear twice in Live.
+$(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/pipe.rs.obj: src/kernel/byte_ring.rs
 
 $(BUILD)/obj/src/kernel/module.rs.obj: $(SHELL_CONFIG)
