@@ -249,7 +249,7 @@ int32_t os_shell_files_redirect_v1(unsigned tty, bool append, const char *path, 
         return OS_VFS_UNAVAILABLE;
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1,
-                             sizeof(struct os_vfs_module_v1), &ref) != OS_MODULE_OK)
+                             offsetof(struct os_vfs_module_v1, ramfs_fd_open), &ref) != OS_MODULE_OK)
         return OS_VFS_UNAVAILABLE;
     const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
     /* Synchronous write; no owner token retained or exposed to the caller. */

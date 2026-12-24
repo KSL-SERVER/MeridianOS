@@ -617,6 +617,16 @@ SHELL_FLAGS += -DOS_RAMFS_REFRESH=1
 else ifneq ($(RAMFS_REFRESH),0)
 $(error RAMFS_REFRESH must be 0 or 1)
 endif
+# Trusted regular-file timestamps from the running wall clock.
+RAMFS_TIMES ?= 0
+ifeq ($(RAMFS_TIMES),1)
+ifneq ($(SHELL_RAMFS),1)
+$(error RAMFS_TIMES=1 requires SHELL_RAMFS=1)
+endif
+SHELL_FLAGS += -DOS_RAMFS_TIMES=1
+else ifneq ($(RAMFS_TIMES),0)
+$(error RAMFS_TIMES must be 0 or 1)
+endif
 # Internal, explicit RAMFS-only import; no default path or boot action.
 CONFIG_IMPORT ?= $(if $(filter 11,$(CONFIG_SNAPSHOT)$(RAMFS_FDS)),1,0)
 ifeq ($(CONFIG_IMPORT),1)
@@ -1014,6 +1024,10 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RU
 endif
 ifeq ($(RAMFS_REFRESH),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_refresh
+endif
+ifeq ($(RAMFS_TIMES),1)
+$(BUILD)/obj/src/kernel/ramfs.rs.obj: src/kernel/ramfs_times.rs
+$(BUILD)/obj/src/kernel/ramfs.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_times
 endif
 ifeq ($(SHELL_RAMFS),1)
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_conditional

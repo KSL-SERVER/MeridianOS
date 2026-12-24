@@ -8,6 +8,8 @@ use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, Ordering}};
 mod edit_text;
 #[cfg(os_ramfs_pages)]
 mod ramfs_page;
+#[cfg(os_ramfs_times)]
+mod ramfs_times;
 mod remove_args;
 #[allow(dead_code)]
 mod vfs_read_abi;
@@ -87,10 +89,18 @@ struct Node {
     parent: usize,
     name: Text<NAME>,
     body: Body,
+    // Published file metadata is never copied by copy_to into an edit
+    // draft or a new file. Node::EMPTY also retires all dates on unlink.
+    #[cfg(os_ramfs_times)]
+    times: ramfs_times::Times,
 }
 
 impl Node {
-    const EMPTY: Self = Self { kind: 0, parent: 0, name: Text::EMPTY, body: Body::EMPTY };
+    const EMPTY: Self = Self {
+        kind: 0, parent: 0, name: Text::EMPTY, body: Body::EMPTY,
+        #[cfg(os_ramfs_times)]
+        times: ramfs_times::Times::EMPTY,
+    };
 
     // Write into caller-owned staging instead of returning another
     // potentially kilobyte-sized Result<Node> on the kernel stack.
@@ -114,6 +124,13 @@ impl Node {
         self.name.used = 0;
         self.name.append(name);
     }
+    // Only a committed move, not a staged name or a parent directory move.
+    fn move_entry(&mut self, parent: usize, name: &[u8]) {
+        self.rename(parent, name);
+        #[cfg(os_ramfs_times)]
+        if self.kind == FILE { self.times.renamed(); }
+    }
+
     fn matches(&self, parent: usize, name: &[u8]) -> bool {
         self.kind != 0 && self.parent == parent && same(self.name.bytes(), name)
     }
@@ -324,11 +341,18 @@ impl Fs {
             let next = last_id.checked_add(1).ok_or(Full)?;
             *last_id = next;
             *stamp = vfs::FileStamp { identity: next, revision: 1 };
+            #[cfg(os_ramfs_times)]
+            { dst.times = ramfs_times::Times::created(); }
         } else if !same(dst.body.bytes(), node.body.bytes()) {
             // Only different published bytes (including their length)
             // advance the revision. No wrap, and no failure after this.
             stamp.revision = stamp.revision.checked_add(1).ok_or(VersionFull)?;
+            #[cfg(os_ramfs_times)]
+            dst.times.modified();
         }
+        // Preserve reads that happened while the draft was being edited.
+        #[cfg(os_ramfs_times)]
+        { node.times = dst.times; }
         #[cfg(os_ramfs_pages)]
         if node.body.used == 0 { node.body.page = None; }
         *dst = core::mem::replace(node, Node::EMPTY);
@@ -389,7 +413,7 @@ impl Fs {
         if !replace {
             if dest.id.is_some() { return Err(Exists); }
             // A directory destination is never shorthand.
-            self.get_mut(id)?.rename(dest.parent, dest.name);
+            self.get_mut(id)?.move_entry(dest.parent, dest.name);
             return Ok(());
         }
         let old = dest.id.ok_or(Missing)?;
@@ -404,7 +428,7 @@ impl Fs {
         let lo = before.get_mut(low).ok_or(Invalid)?;
         let hi = after.first_mut().ok_or(Invalid)?;
         let (src, overwritten) = if id == low { (lo, hi) } else { (hi, lo) };
-        src.rename(dest.parent, dest.name);
+        src.move_entry(dest.parent, dest.name);
         *overwritten = Node::EMPTY;
         *retired = vfs::FileStamp::EMPTY;
         Ok(())
@@ -458,14 +482,17 @@ impl Fs {
                     return Err(Busy);
                 }
             }
-            self.get_mut(id)?.rename(parent, name);
+            self.get_mut(id)?.move_entry(parent, name);
             Ok(())
         } else {
             let free = self.free()?;
             let mut copy = Node::EMPTY;
             self.get(id)?.copy_to(&mut copy)?;
             copy.rename(parent, name);
-            self.publish_file(free, &mut copy)
+            self.publish_file(free, &mut copy)?;
+            #[cfg(os_ramfs_times)]
+            if let Some(source) = self.nodes.get_mut(id) { source.times.read(); }
+            Ok(())
         }
     }
     #[cfg(os_ramfs_delete_notify)]
@@ -613,8 +640,10 @@ impl Fs {
                 self.sessions.get_mut(tty).ok_or(Invalid)?.cwd = dir;
             }
             b"cat" => {
-                let file = self.get(id.ok_or(Missing)?)?;
+                let file = self.get_mut(id.ok_or(Missing)?)?;
                 if file.kind != FILE { return Err(IsDir); }
+                #[cfg(os_ramfs_times)]
+                file.times.read();
                 out.write(file.body.bytes());
             }
             b"cp" | b"mv" => self.transfer(place, cwd, tail, cmd == b"mv")?,
@@ -627,20 +656,22 @@ impl Fs {
                 if cmd == b"edit" {
                     let claim = if id.is_none() { self.claims() + 1 } else { 0 };
                     let source = match id {
-                        Some(i) => Some(self.nodes.get(i).ok_or(Invalid)?),
+                        Some(i) => Some(self.nodes.get_mut(i).ok_or(Invalid)?),
                         None => None,
                     };
                     let session = self.sessions.get_mut(tty).ok_or(Invalid)?;
                     let draft = &mut session.draft;
                     // An idle TTY owns Node::EMPTY. Prepare the body before
                     // reserving a name or slot, even for an empty file.
-                    if let Some(file) = source.filter(|n| n.body.used != 0) {
+                    if let Some(file) = source.as_ref().filter(|n| n.body.used != 0) {
                         file.copy_to(draft)?;
                     } else {
                         draft.body.buffer()?;
                         draft.kind = FILE;
                         draft.rename(parent, name);
                     }
+                    #[cfg(os_ramfs_times)]
+                    if let Some(file) = source { file.times.read(); }
                     session.claim = claim;
                     out.write(draft.body.bytes());
                     out.write(edit_text::help(out.lang));
@@ -805,10 +836,15 @@ pub unsafe extern "C" fn os_ramfs_snapshot_v1(
     let mut rc = vfs::BUSY;
     access(0, |fs, _| {
         let result = fs.locate(ROOT, path, false)
-            .and_then(|place| fs.get(place.id.ok_or(Missing)?));
+            .and_then(|place| fs.get_mut(place.id.ok_or(Missing)?));
         rc = match result {
             Ok(node) if node.kind == FILE && node.body.used > BLOCK => vfs::RANGE,
-            Ok(node) if node.kind == FILE => unsafe { &mut *out }.set(node.body.bytes()),
+            Ok(node) if node.kind == FILE => {
+                let status = unsafe { &mut *out }.set(node.body.bytes());
+                #[cfg(os_ramfs_times)]
+                if status == vfs::OK { node.times.read(); }
+                status
+            }
             Ok(_) => vfs::IS_DIR,
             Err(Missing) => vfs::NOT_FOUND,
             Err(NotDir) => vfs::NOT_DIR,
@@ -835,13 +871,16 @@ pub unsafe extern "C" fn os_ramfs_snapshot_page_v1(
     let mut rc = vfs::BUSY;
     access(0, |fs, _| {
         rc = match current_object(fs, path) {
-            Ok((_, bytes)) if (BLOCK + 1..=ramfs_page::PAGE).contains(&bytes.len()) => {
+            Ok(file) if (BLOCK + 1..=ramfs_page::PAGE).contains(&file.bytes.len()) => {
+                let bytes = file.bytes;
                 // This one critical section supplies the entire snapshot;
                 // never splice in bytes from a previous path lookup.
                 unsafe {
                     core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
                     size.write(bytes.len() as u32);
                 }
+                #[cfg(os_ramfs_times)]
+                file.times.read();
                 vfs::OK
             }
             Ok(_) => vfs::RANGE,
@@ -856,14 +895,25 @@ fn object_path(path: &[u8]) -> i32 {
     if path == b"/" { vfs::OK } else { vfs::ramfs_file_path(path) }
 }
 
-fn current_object<'f>(fs: &'f Fs, path: &[u8]) -> Result<(vfs::FileStamp, &'f [u8])> {
+struct Current<'f> {
+    stamp: vfs::FileStamp,
+    bytes: &'f [u8],
+    #[cfg(os_ramfs_times)]
+    times: &'f mut ramfs_times::Times,
+}
+
+fn current_object<'f>(fs: &'f mut Fs, path: &[u8]) -> Result<Current<'f>> {
     let id = fs.locate(ROOT, path, false)?.id.ok_or(Missing)?;
-    let node = fs.get(id)?;
+    let node = fs.nodes.get_mut(id).ok_or(Invalid)?;
     if node.kind != FILE { return Err(IsDir); }
     let stamp = fs.file_stamps.get(id).copied().filter(|&id| id.valid()).ok_or(Invalid)?;
     let bytes = node.body.bytes();
     if bytes.len() != node.body.used { return Err(Invalid); }
-    Ok((stamp, bytes))
+    Ok(Current {
+        stamp, bytes,
+        #[cfg(os_ramfs_times)]
+        times: &mut node.times,
+    })
 }
 
 fn object_error(error: Message) -> i32 {
@@ -885,7 +935,33 @@ pub unsafe extern "C" fn os_ramfs_file_identity_v1(path: *const u8, len: u32, ou
     let mut rc = vfs::BUSY;
     access(0, |fs, _| {
         rc = match current_object(fs, path) {
-            Ok((stamp, _)) => { unsafe { out.write(stamp.identity); } vfs::OK }
+            Ok(file) => { unsafe { out.write(file.stamp.identity); } vfs::OK }
+            Err(e) => object_error(e),
+        };
+        true
+    });
+    rc
+}
+
+/// # Safety
+/// Trusted caller owns a valid path span and disjoint writable output.
+#[cfg(os_ramfs_times)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_ramfs_query_times_v1(
+    path: *const u8, len: u32, out: *mut ramfs_times::FileTimes,
+) -> i32 {
+    if !vfs::valid_out(out) { return vfs::INVALID; }
+    unsafe { out.write_bytes(0, 1); }
+    let Some(path) = (unsafe { vfs::absolute_path(path, len) }) else { return vfs::INVALID; };
+    let status = object_path(path);
+    if status != vfs::OK { return status; }
+    let mut rc = vfs::BUSY;
+    access(0, |fs, _| {
+        rc = match current_object(fs, path) {
+            Ok(file) => {
+                unsafe { out.write(file.times.report(file.stamp, file.bytes.len() as u32)); }
+                vfs::OK
+            }
             Err(e) => object_error(e),
         };
         true
@@ -910,14 +986,16 @@ pub unsafe extern "C" fn os_ramfs_capture_versioned_v1(
     };
     let mut rc = vfs::BUSY;
     access(0, |fs, _| {
-        rc = match current_object(fs,path) {
-            Ok((stamp, _)) if want.is_some_and(|w| w != stamp) => vfs::STALE,
-            Ok((_, bytes)) if bytes.len() > BLOCK => vfs::RANGE,
-            Ok((stamp, bytes)) => {
+        rc = match current_object(fs, path) {
+            Ok(file) if want.is_some_and(|w| w != file.stamp) => vfs::STALE,
+            Ok(file) if file.bytes.len() > BLOCK => vfs::RANGE,
+            Ok(file) => {
                 let out = unsafe { &mut *out };
-                for (dst, &byte) in out.bytes.iter_mut().zip(bytes) { *dst = byte; }
-                out.len = bytes.len() as u32;
-                out.stamp = stamp;
+                for (dst, &byte) in out.bytes.iter_mut().zip(file.bytes) { *dst = byte; }
+                out.len = file.bytes.len() as u32;
+                out.stamp = file.stamp;
+                #[cfg(os_ramfs_times)]
+                file.times.read();
                 vfs::OK
             }
             Err(Missing | NotDir | IsDir) if want.is_some() => vfs::STALE,
@@ -951,14 +1029,16 @@ pub unsafe extern "C" fn os_ramfs_refresh_versioned_v1(
         let mut rc = vfs::BUSY;
         access(0, |fs, _| {
             rc = match current_object(fs, path) {
-                Ok((_, bytes)) if bytes.len() > BLOCK => vfs::RANGE,
-                Ok((stamp, bytes)) if stamp == previous && bytes.len() == size as usize => UNCHANGED,
-                Ok((stamp, bytes)) => {
-                    if let Some((payload, tail)) = out.bytes.split_at_mut_checked(bytes.len()) {
-                        payload.copy_from_slice(bytes);
+                Ok(file) if file.bytes.len() > BLOCK => vfs::RANGE,
+                Ok(file) if file.stamp == previous && file.bytes.len() == size as usize => UNCHANGED,
+                Ok(file) => {
+                    if let Some((payload, tail)) = out.bytes.split_at_mut_checked(file.bytes.len()) {
+                        payload.copy_from_slice(file.bytes);
                         tail.fill(0);
-                        out.len = bytes.len() as u32;
-                        out.stamp = stamp;
+                        out.len = file.bytes.len() as u32;
+                        out.stamp = file.stamp;
+                        #[cfg(os_ramfs_times)]
+                        file.times.read();
                         vfs::OK
                     } else { vfs::IO }
                 }

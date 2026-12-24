@@ -37,6 +37,9 @@ os_file_conditional_remove_v1 os_ramfs_remove_current_v1;
 #if defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH
 os_file_refresh_v1 os_ramfs_refresh_versioned_v1;
 #endif
+#if defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES
+os_file_times_v1 os_ramfs_query_times_v1;
+#endif
 #if OS_RAMFS_NOTIFY
 os_file_atomic_write_result_v1 os_ramfs_atomic_write_result_v1;
 os_file_probe_directory_v1 os_ramfs_probe_directory_v1;

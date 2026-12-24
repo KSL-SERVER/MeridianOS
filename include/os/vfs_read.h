@@ -55,6 +55,22 @@ struct os_ramfs_versioned_file_v1 {
     uint8_t bytes[OS_VFS_BYTES_MAX_V1];
 };
 
+#if defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES
+enum {
+    OS_RAMFS_TIME_CREATED_V1 = 1u, OS_RAMFS_TIME_ACCESSED_V1 = 2u,
+    OS_RAMFS_TIME_MODIFIED_V1 = 4u, OS_RAMFS_TIME_CHANGED_V1 = 8u,
+};
+/* Per-event support bits: zero can itself be a valid Unix epoch sample.
+ * Clock period rounded up to ns, NOT wall accuracy or synchronization.
+ * A missing sample clears just the affected fields. No monotonic fallback. */
+struct os_ramfs_file_times_v1 {
+    struct os_ramfs_file_stamp_v1 stamp;
+    uint32_t len, supported;
+    uint64_t resolution_ns; /* zero iff no samples are available */
+    uint64_t created_ns, accessed_ns, modified_ns, changed_ns;
+};
+#endif
+
 struct os_ramfs_dir_fd_v1 { uint64_t generation; };
 struct os_ramfs_dir_fd_opened_v1 { struct os_ramfs_dir_fd_v1 fd; uint32_t count, reserved; };
 struct os_ramfs_dir_fd_read_v1 {
@@ -387,8 +403,9 @@ struct os_vfs_module_v1 {
     int32_t (*remove_ramfs_if_current)(uint64_t owner, const char *path, uint32_t len,
                                        const struct os_ramfs_file_stamp_v1 *expected);
 
-#if defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH
+#if (defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH) || (defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES)
     /* Optional v1 tail; verify size and callback. Trusted kernel only.
+     * Slot retained as NULL when only RAMFS_TIMES is enabled.
      * inout is a valid aligned, initialized, exclusive private buffer,
      * disjoint from path. First pass zero; thereafter use only the buffer
      * returned by this same API, unmodified and not shared or lent.
@@ -401,6 +418,19 @@ struct os_vfs_module_v1 {
      * live handle, pin, shared cache, or guarantee of future currency. */
     int32_t (*refresh_ramfs_versioned)(uint64_t owner, const char *path, uint32_t len,
                                        struct os_ramfs_versioned_file_v1 *inout);
+#endif
+#if defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES
+    /* Optional v1 tail. Check abi.size and callback. Same explicit,
+     * canonical regular RAMFS path and caller rules as ramfs_file_identity.
+     * Capture current stamp, length and times in one lock, without reading
+     * the payload or marking an access. Not stat_snapshot: later writes can
+     * change this result. Only the stamp identifies a byte revision.
+     * Nominal Unix ns may jump or run backwards. Check each support bit;
+     * unsupported fields are zero. Missing RAMFS provider tail: UNSUPPORTED.
+     * A valid, disjoint out is zero on error.
+     * No authorization, new handle, persistent medium or user interface. */
+    int32_t (*query_ramfs_times)(uint64_t owner, const char *path, uint32_t len,
+                                 struct os_ramfs_file_times_v1 *out);
 #endif
 };
 
@@ -438,6 +468,9 @@ typedef int32_t os_file_conditional_remove_v1(const uint8_t *, uint32_t,
                                               const struct os_ramfs_file_stamp_v1 *);
 #if defined(OS_RAMFS_REFRESH) && OS_RAMFS_REFRESH
 typedef int32_t os_file_refresh_v1(const uint8_t *, uint32_t, struct os_ramfs_versioned_file_v1 *);
+#endif
+#if defined(OS_RAMFS_TIMES) && OS_RAMFS_TIMES
+typedef int32_t os_file_times_v1(const uint8_t *, uint32_t, struct os_ramfs_file_times_v1 *);
 #endif
 
 #endif

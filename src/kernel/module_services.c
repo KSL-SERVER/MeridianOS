@@ -599,6 +599,9 @@ struct snapshot_files_v1 {
 #if OS_RAMFS_PAGES
     ramfs_page_read_v1 *snapshot_page;
 #endif
+#if OS_RAMFS_TIMES
+    os_file_times_v1 *times;
+#endif
 };
 #endif
 
@@ -655,6 +658,9 @@ static const struct snapshot_files_v1 ram = {
 #if OS_RAMFS_PAGES
     os_ramfs_snapshot_page_v1,
 #endif
+#if OS_RAMFS_TIMES
+    os_ramfs_query_times_v1,
+#endif
 };
 #endif
 
@@ -674,6 +680,9 @@ static const struct snapshot_files_v1 fat = {
     NULL,
 #endif
 #if OS_RAMFS_PAGES
+    NULL,
+#endif
+#if OS_RAMFS_TIMES
     NULL,
 #endif
 };
@@ -1088,6 +1097,53 @@ static int32_t refresh_ramfs_versioned(uint64_t owner, const char *path, uint32_
 }
 #endif
 
+#if OS_RAMFS_TIMES
+_Static_assert(sizeof(struct os_ramfs_file_times_v1) == 64 &&
+               offsetof(struct os_ramfs_file_times_v1, resolution_ns) == 24 &&
+               offsetof(struct os_ramfs_file_times_v1, changed_ns) == 56,
+               "RAMFS file times ABI");
+
+static bool valid_time(uint32_t supported, uint32_t field, uint64_t ns) {
+    return (supported & field) ? ns <= INT64_MAX : ns == 0;
+}
+
+static int32_t query_ramfs_times(uint64_t owner, const char *path, uint32_t len,
+                                 struct os_ramfs_file_times_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ramfs_file_times_v1)) return OS_VFS_INVALID;
+    *out = (struct os_ramfs_file_times_v1){0};
+    if (!owner || !os_scheduler_service_context_v1()) return OS_VFS_INVALID;
+    struct os_module_ref_v1 ref;
+    const int acquired = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                             offsetof(struct snapshot_files_v1, times) +
+                                                 sizeof(os_file_times_v1 *), &ref);
+    if (acquired == OS_MODULE_VERSION) return OS_VFS_UNSUPPORTED;
+    if (acquired != OS_MODULE_OK)
+        return acquired == OS_MODULE_BUSY || acquired == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
+    const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
+    struct os_ramfs_file_times_v1 sample = {0};
+    const int32_t rc = files->times ?
+        files->times((const uint8_t *)path, len, &sample) : OS_VFS_UNSUPPORTED;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) return OS_VFS_BUSY;
+    if (rc != OS_VFS_OK) return rc < 0 ? rc : OS_VFS_IO;
+    const uint32_t mask = sample.supported;
+    if (!sample.stamp.identity || !sample.stamp.revision ||
+#if OS_RAMFS_PAGES
+        sample.len > OS_PAGE_SIZE ||
+#else
+        sample.len > OS_VFS_BYTES_MAX_V1 ||
+#endif
+        (mask & ~(OS_RAMFS_TIME_CREATED_V1 | OS_RAMFS_TIME_ACCESSED_V1 |
+                  OS_RAMFS_TIME_MODIFIED_V1 | OS_RAMFS_TIME_CHANGED_V1)) ||
+        (!mask != !sample.resolution_ns) || sample.resolution_ns == UINT64_MAX ||
+        !valid_time(mask, OS_RAMFS_TIME_CREATED_V1, sample.created_ns) ||
+        !valid_time(mask, OS_RAMFS_TIME_ACCESSED_V1, sample.accessed_ns) ||
+        !valid_time(mask, OS_RAMFS_TIME_MODIFIED_V1, sample.modified_ns) ||
+        !valid_time(mask, OS_RAMFS_TIME_CHANGED_V1, sample.changed_ns)) return OS_VFS_IO;
+    *out = sample;
+    return OS_VFS_OK;
+}
+#endif
+
 extern int32_t os_vfs_replace_ramfs_if_current_v1(
     uint64_t, const char *, uint32_t, const struct os_ramfs_file_stamp_v1 *, const uint8_t *, uint32_t);
 
@@ -1182,6 +1238,11 @@ static const struct os_vfs_module_v1 vfs = {
 #endif
 #if OS_RAMFS_REFRESH
     refresh_ramfs_versioned,
+#elif OS_RAMFS_TIMES
+    NULL, /* preserve the existing refresh slot */
+#endif
+#if OS_RAMFS_TIMES
+    query_ramfs_times,
 #endif
 };
 
@@ -1227,7 +1288,9 @@ int32_t os_vfs_provider_ramfs_page_v1(const uint8_t *path, uint32_t len, uint8_t
                                       uint32_t capacity, uint32_t *size) {
     if (capacity != OS_PAGE_SIZE) return OS_VFS_INVALID;
     struct os_module_ref_v1 ref;
-    int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1, sizeof(struct snapshot_files_v1), &ref);
+    int rc = os_module_acquire_v1(OS_MOD_RAMFS, OS_MODULE_ABI_V1,
+                                  offsetof(struct snapshot_files_v1, snapshot_page) +
+                                      sizeof(ramfs_page_read_v1 *), &ref);
     if (rc != OS_MODULE_OK)
         return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ? OS_VFS_BUSY : OS_VFS_UNAVAILABLE;
     const struct snapshot_files_v1 *files = (const struct snapshot_files_v1 *)ref.iface;
