@@ -9,7 +9,9 @@
  * owned, zeroed RAM frames. Not physically contiguous or suitable for DMA.
  * The complete handle is required to free; base==0 denotes failure. Call
  * only from a thread after scheduler startup. Keep all accesses within the
- * handle's lifetime. A handle is not a capability for untrusted callers. */
+ * handle's lifetime. A handle is not a capability for untrusted callers.
+ * Each occupied 2 MiB of the x86-64 general arena also needs a shared
+ * low table frame, reclaimed on last unmap (including rollback). */
 struct os_kvmem_v1 {
     uintptr_t base;
     size_t pages;

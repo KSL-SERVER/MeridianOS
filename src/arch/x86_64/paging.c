@@ -29,10 +29,13 @@
 // Neither RAM identity aliases nor firmware/device mappings may enter it.
 #define VM_BASE UINT64_C(0xffff900000000000)
 enum { PTE_COUNT = 512, VM_TABLES = 16, VM_PAGES = VM_TABLES * PTE_COUNT,
-       STACK_PAGES = 1024 };
+       STACK_PAGES = 1024, STACK_TABLES = STACK_PAGES / PTE_COUNT };
 _Static_assert((VM_BASE & ((UINT64_C(1) << 39) - 1)) == 0 && VM_TABLES < PTE_COUNT,
                "virtual window must fit the first page directory");
-static uint64_t *vm_tables[VM_TABLES];
+_Static_assert(STACK_PAGES % PTE_COUNT == 0 && STACK_TABLES < VM_TABLES,
+               "stack and general blocks must not share a leaf table");
+static uint64_t *vm_directory, *vm_tables[VM_TABLES];
+static uint16_t vm_live[VM_TABLES];
 static uint64_t vm_flags, boot_guard_low, boot_guard_high;
 
 // Separate directory slot after the RAM window. Only PTE 1 is ever used,
@@ -118,8 +121,8 @@ static uint64_t *new_table(void) {
     return table;
 }
 
-// The 18 table frames remain pinned. Mapping a block at runtime thus
-// requires only its data pages, and rollback never leaves extra tables.
+// Keep the two parents and stack tables pinned: no extra allocation on
+// thread creation. General blocks pay only for the leaf tables they use.
 static bool prepare_window(uint64_t *root, uint64_t data) {
     uint64_t *parent = &root[(VM_BASE >> 39) & 511];
     if (*parent) return false;
@@ -127,40 +130,87 @@ static bool prepare_window(uint64_t *root, uint64_t data) {
     if (!pdpt || !directory) return false;
     *parent = (uintptr_t)pdpt | PRESENT | WRITABLE;
     pdpt[0] = (uintptr_t)directory | PRESENT | WRITABLE;
-    for (size_t i = 0; i < VM_TABLES; ++i) {
+    for (size_t i = 0; i < STACK_TABLES; ++i) {
         vm_tables[i] = new_table();
         if (!vm_tables[i]) return false;
         directory[i] = (uintptr_t)vm_tables[i] | PRESENT | WRITABLE;
     }
+    vm_directory = directory;
     observation_entry = &directory[VM_TABLES];
     vm_flags = PRESENT | WRITABLE | data; // supervisor, WB like the RAM alias
     return true;
 }
 
-static uint64_t *window_leaf(uintptr_t address) {
-    if (address < VM_BASE || address % OS_PAGE_SIZE) return NULL;
-    size_t index = (address - VM_BASE) / OS_PAGE_SIZE;
-    if (index >= VM_PAGES || !vm_tables[index / PTE_COUNT]) return NULL;
-    return &vm_tables[index / PTE_COUNT][index % PTE_COUNT];
+// The BSP owns the window with IRQs or preemption disabled. Check the
+// hardware directory against our own record, never follow a foreign entry.
+static size_t window_slot(uintptr_t address) {
+    if (address < VM_BASE || address % OS_PAGE_SIZE || !vm_directory)
+        return VM_TABLES;
+    const size_t slot = (address - VM_BASE) / SIZE_2M;
+    if (slot >= VM_TABLES) return VM_TABLES;
+    const uint64_t entry = vm_directory[slot];
+    if (!vm_tables[slot])
+        return slot >= STACK_TABLES && !entry && !vm_live[slot] ? slot : VM_TABLES;
+    const uint64_t expected = (uintptr_t)vm_tables[slot] | PRESENT | WRITABLE;
+    return (entry & ~ACCESSED) == expected ? slot : VM_TABLES;
+}
+
+static void return_frame(uint64_t physical) {
+    if (!os_kvmem_frame_free_v1(physical)) os_panic("invalid kernel virtual page owner");
 }
 
 bool os_kvmem_map_page_v1(uintptr_t address) {
-    uint64_t *leaf = window_leaf(address);
-    if (!leaf || *leaf) return false;
-    uint64_t physical = os_kvmem_frame_alloc_v1();
-    if (!physical) return false;
-    *leaf = physical | vm_flags;
+    const size_t slot = window_slot(address);
+    if (slot == VM_TABLES) return false;
+    const size_t index = address / OS_PAGE_SIZE % PTE_COUNT;
+    uint64_t *table = vm_tables[slot];
+    if (table) {
+        if (table[index]) return false;
+    } else {
+        // KVMEM takes low RAM first. High frames remain usable as data,
+        // never as page tables. Do not publish an empty table on failure.
+        const uint64_t frame = os_kvmem_frame_alloc_v1();
+        if (!frame) return false;
+        if (frame > UINT32_MAX) {
+            return_frame(frame);
+            return false;
+        }
+        table = (uint64_t *)(uintptr_t)frame;
+    }
+    const uint64_t physical = os_kvmem_frame_alloc_v1();
+    if (!physical) {
+        if (!vm_tables[slot]) return_frame((uintptr_t)table);
+        return false;
+    }
+    table[index] = physical | vm_flags;
+    ++vm_live[slot];
+    if (!vm_tables[slot]) {
+        vm_tables[slot] = table;
+        __atomic_store_n(&vm_directory[slot], (uintptr_t)table | PRESENT | WRITABLE,
+                         __ATOMIC_RELEASE);
+    }
     invalidate(address);
     return true;
 }
 
 void os_kvmem_unmap_page_v1(uintptr_t address) {
-    uint64_t *leaf = window_leaf(address);
-    if (!leaf || !(*leaf & PRESENT)) os_panic("missing kernel virtual page");
-    uint64_t physical = *leaf & ADDRESS;
+    const size_t slot = window_slot(address);
+    if (slot == VM_TABLES || !vm_live[slot]) os_panic("missing kernel virtual page");
+    uint64_t *table = vm_tables[slot];
+    uint64_t *leaf = &table[address / OS_PAGE_SIZE % PTE_COUNT];
+    if (!(*leaf & PRESENT)) os_panic("missing kernel virtual page");
+    const uint64_t physical = *leaf & ADDRESS;
     *leaf = 0;
+    const bool detach = --vm_live[slot] == 0 && slot >= STACK_TABLES;
+    if (detach) {
+        __atomic_store_n(&vm_directory[slot], 0, __ATOMIC_RELEASE);
+        vm_tables[slot] = NULL;
+    }
+    // Every earlier sibling was invalidated on removal. Invalidate the
+    // last translation and paging-structure caches before reusing either frame.
     invalidate(address);
-    if (!os_kvmem_frame_free_v1(physical)) os_panic("invalid kernel virtual page owner");
+    return_frame(physical);
+    if (detach) return_frame((uintptr_t)table);
 }
 
 // Only follow table pointers. In particular an MMIO request overlapping
