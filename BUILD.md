@@ -99,6 +99,10 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 `make sdk-arena` 单独生成可复制的 `build/sdk-arena/`。它提供 C/C++ 与 Rust `no_std` 可共用的有界单线程字节 arena，缓冲区由调用方持有，按对齐向前分配并整体重置。Rust 调用方可选用随包的[借用接口](sdk/ARENA.md#rust-借用接口)，多个分配可同时使用，借用结束后才能重置。不提供单块释放、擦除、堆或系统调用，不随默认 SDK 或系统镜像构建。接口与裸链接示例见 [arena 说明](sdk/ARENA.md)。
 
+## 可移动的静态组件 sysroot
+
+`make sdk-sysroot` 把字节、scope 与 arena 的现有头文件、静态归档、Rust 绑定和交叉编译参数汇集到 `build/sdk-sysroot/usr/`。只复制整个 `build/sdk-sysroot/`，即可用 Clang 和 ld.lld 的 `--sysroot` 在仓库外构建[随包的三语言组件](sdk/SYSROOT.md)。制作时与 `sdk-lines` 一样不需要 Rust；使用时仍需自备目标 `core`。这不是 Rust 工具链 sysroot，不含宿主库、完整 libc 或程序入口，不进入默认构建和系统镜像。
+
 ## 可复制的三语言 SDK 工程模板
 
 `make sdk-lines` 将字节、arena、scope 三个静态库和[行尾转换工程](sdk/examples/lines/README.md)放到 `build/sdk-lines/`。复制整个目录后在副本中运行 `make`，用 C17 调用、C++17 管理初始化与逆序清理、Rust `no_std` 转换文本。第二步另需 ld.lld 及 Rust 的 `x86_64-unknown-none` 目标。结果 `out/normalize.o` 是单个 ELF 可重定位对象，不是可执行程序；与 `sdk-dist` 复用同一套组件配置，不改变系统构建。

@@ -700,7 +700,7 @@ all: uefi bios $(VIRTIO_TEST)
 
 sdk: $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_BYTES_ARCHIVE)
 
-# Host-side relocatable component settings, shared by both SDK handoffs.
+# Host-side relocatable component settings shared by the SDK handoffs.
 # No startup files, target core, host toolchain or build caches.
 SDK_COMPONENT_FILES := clang.rsp cxx.rsp rustc.rsp component.ld
 SDK_COMPONENT_DIR := share/meridian/targets/x86_64
@@ -748,14 +748,30 @@ $(SDK_BYTES_ARCHIVE): $(SDK_BYTES_OBJECTS)
 # Standalone three-language project. Staging needs no Rust installation;
 # the copied project's own Makefile produces one relocatable ELF object.
 SDK_LINES := $(BUILD)/sdk-lines
+SDK_LINES_INPUTS := README.md lines.h lines.c lifetime.cpp fold.rs
 .PHONY: sdk-lines
 sdk-lines: sdk sdk-scope sdk-arena
 	@mkdir -p "$(SDK_LINES)/include/meridian" "$(SDK_LINES)/lib" "$(SDK_LINES)/rust" "$(SDK_LINES)/$(SDK_COMPONENT_DIR)"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES)) "$(SDK_LINES)/$(SDK_COMPONENT_DIR)/"
-	cp -p $(addprefix sdk/examples/lines/,Makefile README.md lines.h lines.c lifetime.cpp fold.rs) "$(SDK_LINES)/"
+	cp -p $(addprefix sdk/examples/lines/,Makefile $(SDK_LINES_INPUTS)) "$(SDK_LINES)/"
 	cp -p "$(SDK_ABI_HEADER)" "$(SDK_BYTES_HEADER)" "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_LINES)/include/meridian/"
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_LINES)/lib/"
 	cp -p sdk/rust/bytes_v1.rs "$(SDK_LINES)/rust/"
+
+# Optional sysroot for static components. Reuse the three existing archives;
+# ship neither host tools nor startup objects nor a Rust toolchain sysroot.
+SDK_ROOT_USR := $(BUILD)/sdk-sysroot/usr
+SDK_ROOT_SHARE := $(SDK_ROOT_USR)/share/meridian
+.PHONY: sdk-sysroot
+sdk-sysroot: sdk sdk-scope sdk-arena
+	@mkdir -p "$(SDK_ROOT_USR)/include/meridian" "$(SDK_ROOT_USR)/lib" \
+	    "$(SDK_ROOT_SHARE)/rust" "$(SDK_ROOT_SHARE)/examples/lines" "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)"
+	cp -p "$(SDK_ABI_HEADER)" "$(SDK_BYTES_HEADER)" "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_ROOT_USR)/include/meridian/"
+	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_ROOT_USR)/lib/"
+	cp -p sdk/rust/bytes_v1.rs "$(SDK_SCOPE_RUST_FFI)" $(SDK_ARENA_RUST) "$(SDK_ROOT_SHARE)/rust/"
+	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES)) "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)/"
+	cp -p $(addprefix sdk/examples/lines/,$(SDK_LINES_INPUTS)) "$(SDK_ROOT_SHARE)/examples/lines/"
+	cp -p sdk/SYSROOT.md sdk/BUILDING.md sdk/SCOPE.md sdk/ARENA.md "$(SDK_ROOT_SHARE)/"
 
 # Optional standalone C++17 library; not part of the bytes dist or guest.
 sdk-scope: $(SDK_SCOPE_HEADER) $(SDK_SCOPE_ARCHIVE) $(SDK_SCOPE_RUST_FFI) \
