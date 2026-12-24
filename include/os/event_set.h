@@ -104,6 +104,15 @@ uint32_t os_event_cancel_wait_v1(uint64_t owner, uint64_t set);
 struct os_event_token_v1 os_event_timer_arm_v1(uint64_t owner, uint64_t set, uint64_t deadline_ns);
 uint32_t os_event_timer_take_v1(uint64_t owner, uint64_t set, uint64_t source);
 
+/* Owner only. Move the still-pending one-shot in place, without allocating
+ * a slot or changing its source, the wait's PIT deadline, or the FIFO.
+ * Past deadlines clamp to now; ties retain original arm order. BUSY if
+ * already dispatched or readable, STALE for a retired token, INVALID for
+ * a non-timer or an invalid deadline on a pending timer. Never publishes,
+ * consumes or cancels an event, even when moving an overdue deadline. */
+uint32_t os_event_timer_reschedule_v1(uint64_t owner, uint64_t set, uint64_t source,
+                                     uint64_t deadline_ns);
+
 /* Optional WORKER_EVENTS=1: observe one existing cooperative kernel worker
  * across all sets. Bind requires the trusted console service and real set
  * owner. The scheduler ID is exact, never reused, and must still exist at

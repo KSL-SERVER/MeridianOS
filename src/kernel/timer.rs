@@ -29,10 +29,12 @@ pub struct Info {
 }
 const _: () = assert!(core::mem::size_of::<Info>() == 24);
 
+// Cancel and reschedule share the same arbitration and numeric results.
+// Changed means withdrawal only for cancel.
 #[repr(C)]
-pub enum Cancel {
+pub enum Change {
     Invalid,
-    Cancelled,
+    Changed,
     Running,
     NotFound,
 }
@@ -129,7 +131,10 @@ pub unsafe extern "C" fn os_timer_arm_v1(owner: *mut c_void, ns: u64, work: Opti
             return None;
         }
         let token = q.issued.checked_add(1)?;
-        let slot = q.slots.iter_mut().find(|s| s.token == 0)?;
+        // With n pending entries the first vacancy must be in the first
+        // n+1 slots. At capacity get_mut fails without scanning the table.
+        let candidates = q.slots.get_mut(..=q.pending as usize)?;
+        let slot = candidates.iter_mut().find(|s| s.token == 0)?;
         // A callback repeatedly rearming with a date in the past cannot
         // jump ahead of already-due work, even when it reuses slot zero.
         let deadline = ns.max(os_clock_monotonic_ns_v1());
@@ -140,21 +145,42 @@ pub unsafe extern "C" fn os_timer_arm_v1(owner: *mut c_void, ns: u64, work: Opti
     }).flatten().unwrap_or(0)
 }
 
-#[no_mangle]
-pub extern "C" fn os_timer_cancel_v1(owner: *mut c_void, token: u64) -> Cancel {
+// Keep one copy of the guarded lookup in both boot images.
+#[inline(never)]
+fn change(owner: *mut c_void, token: u64, deadline: Option<u64>) -> Change {
     if owner.is_null() || token == 0 {
-        return Cancel::Invalid;
+        return Change::Invalid;
     }
     guarded(|q| {
         if q.running.token == token && q.running.owner == owner {
-            return Cancel::Running;
+            return Change::Running;
         }
         let Some(slot) = q.slots.iter_mut().find(|s| s.token == token && s.owner == owner)
-            else { return Cancel::NotFound };
-        *slot = EMPTY;
-        q.pending -= 1;
-        Cancel::Cancelled
-    }).unwrap_or(Cancel::Invalid)
+            else { return Change::NotFound };
+        if let Some(ns) = deadline {
+            // The token remains the original FIFO tie-breaker. A failed
+            // conversion leaves the old deadline (even an overdue one) live.
+            let mut tick = 0;
+            if !unsafe { os_clock_deadline_tick_v1(ns, &mut tick) } {
+                return Change::Invalid;
+            }
+            slot.deadline = ns.max(unsafe { os_clock_monotonic_ns_v1() });
+        } else {
+            *slot = EMPTY;
+            q.pending -= 1;
+        }
+        Change::Changed
+    }).unwrap_or(Change::Invalid)
+}
+
+#[no_mangle]
+pub extern "C" fn os_timer_cancel_v1(owner: *mut c_void, token: u64) -> Change {
+    change(owner, token, None)
+}
+
+#[no_mangle]
+pub extern "C" fn os_timer_reschedule_v1(owner: *mut c_void, token: u64, ns: u64) -> Change {
+    change(owner, token, Some(ns))
 }
 
 #[no_mangle]

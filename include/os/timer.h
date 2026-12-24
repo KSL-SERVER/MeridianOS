@@ -39,8 +39,22 @@ enum os_timer_cancel_result_v1 {
  * covers wrong owner and stale tokens, and is not permission to free. */
 enum os_timer_cancel_result_v1 os_timer_cancel_v1(void *owner, os_timer_token_v1 token);
 
+enum os_timer_reschedule_result_v1 {
+    OS_TIMER_RESCHEDULE_INVALID, OS_TIMER_RESCHEDULED,
+    OS_TIMER_RESCHEDULE_RUNNING, OS_TIMER_RESCHEDULE_NOT_FOUND
+};
+/* Change only a pending deadline, even if overdue or the queue is full.
+ * Check owner/token and dispatch state before validating the new time.
+ * Same clamp as arm. No new token, slot, callback or lifetime: this is
+ * NOT cancellation, and failures leave the original work untouched.
+ * RUNNING means dispatch won; NOT_FOUND includes stale and wrong owner.
+ * INVALID includes a bad context, null owner, zero token or bad deadline. */
+enum os_timer_reschedule_result_v1 os_timer_reschedule_v1(
+    void *owner, os_timer_token_v1 token, uint64_t deadline_ns);
+
 /* Cooperative service loop only. At most one due callback per turn, in
- * deadline order (past deadlines clamp to now), FIFO on ties. Work runs
+ * deadline order (past deadlines clamp to now), FIFO by original arm
+ * order on ties, including after rescheduling. Work runs
  * interruptible without a queue borrow, may arm/cancel, must be bounded,
  * must not block or yield, and must return with balanced guards. */
 bool os_timer_poll_v1(void);

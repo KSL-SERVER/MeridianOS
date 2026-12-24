@@ -54,6 +54,10 @@ const PARK_WAKE: u32 = 1;
 const PARK_TIMEOUT: u32 = 2;
 const PARK_CANCEL: u32 = 3;
 
+const TIMER_RESCHEDULED: u32 = 1;
+const TIMER_RESCHEDULE_RUNNING: u32 = 2;
+const TIMER_RESCHEDULE_NOT_FOUND: u32 = 3;
+
 type TimerWork = unsafe extern "C" fn(*mut c_void, u64);
 
 extern "C" {
@@ -68,6 +72,7 @@ extern "C" {
     fn os_clock_deadline_tick_v1(ns: u64, out: *mut u64) -> bool;
     fn os_timer_arm_v1(owner: *mut c_void, ns: u64, work: Option<TimerWork>) -> u64;
     fn os_timer_cancel_v1(owner: *mut c_void, token: u64) -> u32;
+    fn os_timer_reschedule_v1(owner: *mut c_void, token: u64, ns: u64) -> u32;
     #[cfg(os_mem_pressure_events)]
     fn os_pages_free() -> u64;
     #[cfg(os_mem_pressure_events)]
@@ -334,6 +339,14 @@ impl State {
         self.sets.iter_mut().find(|set| set.token == token).ok_or(STALE)
     }
 
+    // Share the bounded set/source scan between take and reschedule.
+    #[inline(never)]
+    fn timer_source(&mut self, owner: u64, set: u64, source: u64) -> Result<&mut Source, u32> {
+        let slot = self.set(set)?.own(owner)?.source(source)?;
+        if slot.kind != SOURCE_TIMER { return Err(INVALID); }
+        Ok(slot)
+    }
+
     #[cfg(os_mem_pressure_events)]
     fn detach_pressure(&mut self, set: u64, source: Option<u64>) {
         if self.pressure.set == set && source.is_none_or(|s| s == self.pressure.source) {
@@ -492,11 +505,25 @@ pub extern "C" fn os_event_timer_arm_v1(owner: u64, set: u64, deadline_ns: u64) 
 }
 
 #[no_mangle]
+pub extern "C" fn os_event_timer_reschedule_v1(owner: u64, set: u64, source: u64, ns: u64) -> u32 {
+    status(guarded(owner, |state| {
+        let slot = state.timer_source(owner, set, source)?;
+        // Do not clear a delivered level or race a callback that won
+        // dispatch but has not yet published it. No waiter is woken here.
+        if slot.timer == 0 { return Err(BUSY); }
+        match unsafe { os_timer_reschedule_v1(timer_owner(), slot.timer, ns) } {
+            TIMER_RESCHEDULED => Ok(()),
+            TIMER_RESCHEDULE_RUNNING => Err(BUSY),
+            TIMER_RESCHEDULE_NOT_FOUND => Err(STALE),
+            _ => Err(INVALID),
+        }
+    }))
+}
+
+#[no_mangle]
 pub extern "C" fn os_event_timer_take_v1(owner: u64, set: u64, source: u64) -> u32 {
     status(guarded(owner, |state| {
-        let set = state.set(set)?.own(owner)?;
-        let source = set.source(source)?;
-        if source.kind != SOURCE_TIMER { return Err(INVALID); }
+        let source = state.timer_source(owner, set, source)?;
         if source.ready.flags == 0 { return Err(EMPTY); }
         // The timer has fired; taking consumes the level and releases this
         // one-shot source. It never had entries in the completion FIFO.
