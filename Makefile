@@ -453,6 +453,13 @@ else ifneq ($(CONFIG_LANGUAGE),0)
 $(error CONFIG_LANGUAGE must be 0 or 1)
 endif
 OBJECTS += $(BUILD)/obj/src/kernel/sched_policy.rs.obj
+# BSP service-loop interleaving; no extra IRQ polling or priority class.
+SCHED_TTY_BUDGET ?= 0
+ifeq ($(SCHED_TTY_BUDGET),1)
+SHELL_FLAGS += -DOS_SCHED_TTY_BUDGET=1
+else ifneq ($(SCHED_TTY_BUDGET),0)
+$(error SCHED_TTY_BUDGET must be 0 or 1)
+endif
 OBJECTS += $(BUILD)/obj/src/kernel/sync.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/timer.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/irq.rs.obj
@@ -933,6 +940,10 @@ $(BUILD)/obj/src/kernel/pty/query.c.obj: $(VERSION_HEADER)
 endif
 ifeq ($(PTY_LINE_CLEAR),1)
 $(BUILD)/obj/src/kernel/pty.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_line_clear
+endif
+$(BUILD)/obj/src/kernel/sched_policy.rs.obj: $(SHELL_CONFIG)
+ifeq ($(SCHED_TTY_BUDGET),1)
+$(BUILD)/obj/src/kernel/sched_policy.rs.obj: private RUST_MODULE_FLAGS += --cfg os_sched_tty_budget
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/timer.rs.obj: $(SHELL_CONFIG)
 ifeq ($(MEM_PRESSURE_EVENTS),1)

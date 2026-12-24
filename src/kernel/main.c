@@ -17,6 +17,9 @@
 #include <os/user_space.h>
 #include <os/virtio_blk.h>
 #include "slab.h"
+#if OS_SCHED_TTY_BUDGET
+#include "sched_policy.h"
+#endif
 
 #if OS_EARLY_ELF
 _Static_assert(sizeof(struct os_early_load_v1) == 24 &&
@@ -89,6 +92,9 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
             if (os_shell_poll(&shells[(active + i) % OS_CONSOLE_COUNT]))
                 worked = true;
         }
+#if OS_SCHED_TTY_BUDGET
+        os_scheduler_note_poll_v1(worked);
+#endif
         // PIT also wakes the loop for the polled serial backend.
         if (!worked) os_scheduler_wait();
         else os_thread_yield();  // A busy console must also offer time to workers.

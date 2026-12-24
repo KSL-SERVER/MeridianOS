@@ -21,6 +21,15 @@ enum { JOIN_LIVE, JOIN_DEPARTING, JOIN_ALREADY_EXITED };
 enum { JOIN_WAIT, JOIN_EXPIRE, JOIN_CLAIM };
 uint32_t os_join_step_v1(uint64_t deadline, uint64_t now, uint32_t event);
 
+#if OS_SCHED_TTY_BUDGET
+/* Only run_terminals issues a ticket, after polling every client. */
+void os_scheduler_note_poll_v1(bool worked);
+struct os_poll_turn_v1 { uint64_t start; uint32_t budget, resume; };
+void os_poll_arm_v1(struct os_poll_turn_v1 *turn, uint64_t samples, bool worked);
+uint32_t os_poll_choose_v1(struct os_poll_turn_v1 *turn, uint64_t samples,
+                           uint32_t old, uint32_t next, bool eligible);
+#endif
+
 /* Private to sync.rs. Only ordinary mutex acquisition and mandatory
  * relock identify their wait as eligible to lend a CPU turn. */
 enum os_park_result_v1 os_thread_sync_park_v1(const void *queue, uint64_t deadline,

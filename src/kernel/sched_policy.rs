@@ -93,3 +93,45 @@ pub extern "C" fn os_slice_turn_v1(s: &mut Slice, event: u32, charged: &mut u8) 
         action => action,
     }
 }
+
+#[cfg(os_sched_tty_budget)]
+mod poll {
+    // Private BSP state. Slot 0 is the cooperative console. The cursor is
+    // a position in the ring, not a reference to a thread or its lifetime.
+    #[repr(C)]
+    pub struct Turn {
+        start: u64,
+        budget: u32,
+        resume: u32,
+    }
+
+    #[no_mangle]
+    pub extern "C" fn os_poll_arm_v1(turn: &mut Turn, samples: u64, worked: bool) {
+        // A new poll must not overwrite the suspended worker cursor.
+        turn.start = samples;
+        // Idle polls still need to discover serial input. A complete 1-3
+        // tick CPU turn may overshoot either threshold by two samples;
+        // held guards and cooperative work have no such time bound.
+        turn.budget = if worked { 8 } else { 10 };
+    }
+
+    #[no_mangle]
+    pub extern "C" fn os_poll_choose_v1(
+        turn: &mut Turn, samples: u64, old: u32, next: u32, eligible: bool,
+    ) -> u32 {
+        // The C picker already used the saved position on console departure.
+        // Insert only *before* a later worker, never on an ordinary wrap.
+        turn.resume = 0;
+        let due = turn.budget != 0 && samples.saturating_sub(turn.start) >= u64::from(turn.budget);
+        let choice = if eligible && next > old && due {
+            turn.resume = old;
+            0
+        } else {
+            next
+        };
+        if choice == 0 {
+            turn.budget = 0; // Natural visits also consume the single ticket.
+        }
+        choice
+    }
+}

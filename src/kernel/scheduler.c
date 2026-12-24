@@ -226,6 +226,24 @@ static struct thread *joiner_locked(struct thread *target, uint64_t now) {
     return target->waiter;
 }
 
+#if OS_SCHED_TTY_BUDGET
+_Static_assert(CONSOLE == 0, "poll policy slot zero");
+static struct os_poll_turn_v1 poll_turn;
+
+/* Count only acknowledged worker samples, including already joined workers.
+ * Reuse the existing saturated totals; no additional tick or device hooks. */
+static uint64_t worker_samples_locked(void) {
+    return sampled_ticks - systems[IDLE].cpu_ticks - systems[CONSOLE].cpu_ticks;
+}
+
+void os_scheduler_note_poll_v1(bool worked) {
+    if (!os_scheduler_service_context_v1()) return;
+    os_interrupts_disable();
+    os_poll_arm_v1(&poll_turn, worker_samples_locked(), worked);
+    os_arch_interrupts_enable_v1();
+}
+#endif
+
 /* Same ascending, wrap-once policy. The original first-group selector
  * still finds the first bit in each nonempty portion of the ring. */
 static unsigned pick_ready(const uint32_t ready[GROUPS], unsigned current_slot) {
@@ -263,7 +281,18 @@ static void dispatch_locked(enum state leaving, bool preempt) {
             if (t->slot != IDLE && t->state == READY) ready[group] |= UINT32_C(1) << i;
         }
     }
+#if OS_SCHED_TTY_BUDGET
+    /* Only a completed turn or voluntary yield can admit an extra poll.
+     * Even when the console blocks, resume the same worker rotation. */
+    const unsigned cursor = old->slot == CONSOLE ? poll_turn.resume : old->slot;
+    const unsigned natural = pick_ready(ready, cursor);
+    const bool eligible = leaving == READY && old->slot >= FIRST_WORKER &&
+                          (ready[0] & 1u) && natural < SLOTS;
+    const unsigned slot = os_poll_choose_v1(&poll_turn, worker_samples_locked(),
+                                            old->slot, natural, eligible);
+#else
     const unsigned slot = pick_ready(ready, old->slot);
+#endif
     struct thread *next = slot < SLOTS ? thread_at(slot) : &systems[IDLE];
     next->state = RUNNING;
     os_slice_turn_v1(&next->slice, SLICE_RESTART, &next->charged);
