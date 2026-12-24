@@ -140,7 +140,13 @@ static const struct message messages[] = {
      "此设备不支持该电源操作。\n", "此裝置不支援這項電源操作。\n"},
     {"Rebooting...\n", "正在重新启动...\n", "正在重新啟動...\n"},
     {"Shutting down...\n", "正在关机...\n", "正在關機...\n"},
+#if OS_CONFIG_LANGUAGE
+    {"Usage: lang [en|zh-CN|zh-TW|system]\n", "用法: lang [en|zh-CN|zh-TW|system]\n", "用法: lang [en|zh-CN|zh-TW|system]\n"},
+    {"System language unavailable; no change.\n",
+     "系统语言不可用，未更改。\n", "系統語言無法使用，未變更。\n"},
+#else
     {"Usage: lang [en|zh-CN|zh-TW]\n", "用法: lang [en|zh-CN|zh-TW]\n", "用法: lang [en|zh-CN|zh-TW]\n"},
+#endif
     {"Usage: upgrade\n", "用法: upgrade\n", "用法: upgrade\n"},
     {"Boot from newer Live media to upgrade.\n",
      "请从新版 Live 介质启动后再升级。\n", "請從新版 Live 媒體啟動後再升級。\n"},

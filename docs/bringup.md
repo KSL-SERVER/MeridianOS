@@ -80,7 +80,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 - `echo 文本` 在当前维护 TTY 输出文本并换行；`echo` 或 `echo --` 只换行。`echo on` / `echo off`（恰好一个分隔空格、没有尾随空格）仍是输入回显开关。要打印字面的 `on`、`off` 或 `--`，使用 `echo -- on`、`echo -- off` 或 `echo -- --`。
   命令名和可选的 `--` 各消耗一个分隔空格，其余空格、引号、反斜杠、`$`、`>` 等原样输出；显式的 `echo -v` 和 `echo -o` 各有下述单独用途；Tab 仍是 TTY 编辑键。COM1 可提交有效 UTF-8 文本（不包含控制字符），提交后的输出保留字节；编辑时非 ASCII 字节仍显示为 `?`，也不进入仅支持 ASCII 的历史。屏幕只显示现有字体覆盖的字形。输入回显关闭时，命令输出仍可见。
 - 启用 `SHELL_TOOLS` 时，`env` 保留原来的 `HOSTNAME`、`USER`、`LANG`、`TTY` 四项（只读），然后列出当前终端定义的变量。`env NAME=value` 定义或替换，`env NAME` 查询，`env -u NAME` 删除；空值可用 `env NAME=`。名称区分大小写，只能以 ASCII 字母或下划线开头，后接 ASCII 字母、数字或下划线（最多 16 字节）。每个终端最多 8 项自定义变量；值最多 64 字节，可以是有效 UTF-8，且保留首尾空格和符号。变量不会写盘、传给进程或共享给其他终端；赋值不记入历史。这不是凭据存储，输入和查询可能明文显示。
-- `hostname`、`env HOSTNAME`、无参 `env` 中该行和 `echo -v $HOSTNAME` 都按命令读取相同的系统易失主机名，不区分 VT。未提交设置、裁剪 `CONFIG_SNAPSHOT=0`、模块未启用或已停止时显示 `meridian`；接口不兼容或快照异常显示 `?`。不能用 Shell 改名或删除内建变量；`whoami` 仍显示维护入口 `kernel-shell`，不代表登录用户。配置快照的区域字段不影响现有 `lang` 或 `env LANG`。
+- `hostname`、`env HOSTNAME`、无参 `env` 中该行和 `echo -v $HOSTNAME` 都按命令读取相同的系统易失主机名，不区分 VT。未提交设置、裁剪 `CONFIG_SNAPSHOT=0`、模块未启用或已停止时显示 `meridian`；接口不兼容或快照异常显示 `?`。不能用 Shell 改名或删除内建变量；`whoami` 仍显示维护入口 `kernel-shell`，不代表登录用户。配置发布本身不改变现有 `lang` 或 `env LANG`。
 - 只有 `echo -v 文本` 展开 `$NAME` 或 `${NAME}`；未定义的变量输出为空，`$$` 输出一个 `$`，值不会再次展开。展开结果最多 256 字节（不含末尾换行）；引用格式无效或超长时整行只报错。不解析引号或反斜线，不改变其他命令的参数或执行路径；展开结果即使是 `on` 或 `off` 也只作为文本。`echo --` 始终输出字面文本。裁剪 `SHELL_TOOLS` 后仍可使用普通 `echo` 和原回显开关，`echo -v` 提示不可用。
 - 仅在当前维护 TTY 选择 **RAMFS** 且 VFS 路由允许时，`echo -o 一行文本 > /note.txt` 创建或覆盖文件，`echo -o 一行文本 >> /note.txt` 创建或追加。每次写入文本字节和一个 LF，`echo -o > /blank.txt` 写一个 LF，不是零字节；向末尾没有 LF 的旧文件追加时，不补前置换行或修改已有字节。不向屏幕打印文本，只报告保存或失败。
   `-o` 消耗其后的第一个空格；操作符之前的一个空格也是分隔符，其他文本空格原样保存。文本中不能另放 `>`。操作符后至少一个空格，再写一个无引号、无空格的规范绝对路径，组件只用 ASCII 字母、数字、点、下划线、连字符。已有目录、缺失父目录、`.`/`..`、重复斜杠、尾随斜杠、`/` 及 `/mnt`、`/boot`、`/dev`、`/proc`、`/sys` 或其子路径均拒绝。文本不展开变量、引号或反斜线；旧的 `echo 文本 > /note.txt`、`echo --` 和 `echo -v` 仍只输出到 TTY。
@@ -193,6 +193,7 @@ qemu-system-x86_64 -machine q35,accel=tcg -m 256M -smp 1 -nic none \
   当前 FAT32 是有界读写实现：每个目录占一个 512 字节簇（根目录 16 项，子目录扣除两个 dot 项后 14 项），最大目录深度 16、最多 256 个可达簇；支持同目录重命名、跨目录移动文件，不支持长文件名、跨目录移动整个目录或任意外部 FAT 卷。断电不保证事务回滚；发现不一致不会尝试自动修复。
   格式参考 [Microsoft FAT32 盘上规范 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf) 与 [UEFI 2.11 §13 媒体访问](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html#file-system-format)，没有引入外部文件系统实现代码。
 - `lang en`、`lang zh-CN`、`lang zh-TW` 即时切换所有虚拟控制台的 Shell 提示；机器诊断字段与命令名保持稳定。只在识别出的专用测试盘或本安装器写出的引导盘的保留扇区保存语言，没接可用盘或写入失败时明确提示本次有效。GOP/VBE 中文显示使用预置的 Shell 字形子集，不等同于通用 Unicode 文本控制台。
+- 可选 `make CONFIG_LANGUAGE=1 iso`（默认关闭，要求 `CONFIG_SNAPSHOT=1 SHELL_LOCALE=1`）：`lang system` 将**已发布的内存配置**中的区域应用到两个 VT 的后续提示。`en-US` 对应 `en`，另支持 `zh-CN`、`zh-TW`。没有导入时采用配置提供者的默认 `en-US`，不是从设置盘恢复。命令不读写配置文件或设置盘，不改变开机时的语言选择；配置再变更时须显式重跑。配置不可用时保留现有语言。
   默认 `make run` 每次创建临时测试盘副本；需跨 QEMU 进程保存语言时，请重复使用同一专用盘文件。内置中文点阵为 Meridian Shell Bitmap，源自 [Noto Sans CJK 2.004](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans)，© 2014–2021 Adobe；字形以 SIL OFL 1.1 分发，许可与字形一起嵌入映像（见 `src/kernel/shell_glyphs.h`）。
 
 ### 命令补全与行编辑

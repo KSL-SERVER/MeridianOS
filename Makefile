@@ -381,6 +381,16 @@ else ifneq ($(CONFIG_SNAPSHOT),0)
 $(error CONFIG_SNAPSHOT must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_CONFIG_SNAPSHOT=$(CONFIG_SNAPSHOT)
+# Explicit, session-only adoption of an already published system locale.
+CONFIG_LANGUAGE ?= 0
+ifeq ($(CONFIG_LANGUAGE),1)
+ifneq ($(CONFIG_SNAPSHOT)$(SHELL_LOCALE),11)
+$(error CONFIG_LANGUAGE=1 requires CONFIG_SNAPSHOT=1 and SHELL_LOCALE=1)
+endif
+SHELL_FLAGS += -DOS_CONFIG_LANGUAGE=1
+else ifneq ($(CONFIG_LANGUAGE),0)
+$(error CONFIG_LANGUAGE must be 0 or 1)
+endif
 OBJECTS += $(BUILD)/obj/src/kernel/sched_policy.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/sync.rs.obj
 OBJECTS += $(BUILD)/obj/src/kernel/timer.rs.obj

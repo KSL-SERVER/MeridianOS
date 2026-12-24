@@ -269,12 +269,22 @@ static const struct help_topic topics[] = {
         "显示当前文件系统的用量和限制。", "顯示目前檔案系統的用量與限制。")},
 #endif
 #if OS_SHELL_LOCALE
+#if OS_CONFIG_LANGUAGE
+    {"lang", H_LANGUAGE, TR("[en|zh-CN|zh-TW|system]", "[en|zh-CN|zh-TW|system]", "[en|zh-CN|zh-TW|system]"),
+     TR("Omit to query. A language code saves if a settings disk is present.",
+        "省略时查看当前语言。有可用的设置盘时保存指定语言。",
+        "省略時查看目前語言。有可用的設定磁碟時儲存指定語言。"),
+     TR("system: apply the configured language to both VTs without saving.",
+        "system: 切换所有终端到系统设置的语言，不保存。",
+        "system: 切換所有終端到系統設定的語言，不儲存。")},
+#else
     {"lang", H_LANGUAGE, TR("[en|zh-CN|zh-TW]", "[en|zh-CN|zh-TW]", "[en|zh-CN|zh-TW]"),
      TR("English, Simplified Chinese or Traditional Chinese; omit to query.",
         "英文、简体中文或繁体中文，省略时查看当前语言。",
         "英文、簡體中文或繁體中文，省略時查看目前語言。"),
      TR("Set all terminals' language. Save if a settings disk is present.",
         "切换所有终端的语言。有可用的设置盘时保存。", "切換所有終端的語言。有可用的設定磁碟時儲存。")},
+#endif
 #endif
 #if OS_SHELL_INSTALLER
     {"install", H_INSTALL, NO_ARGS,

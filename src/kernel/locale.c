@@ -1,8 +1,18 @@
 #include <os/locale.h>
+#if OS_CONFIG_LANGUAGE
+#include <os/config.h>
+#include <os/module_services.h>
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #ifndef OS_SHELL_HOST_TEST
 #include <os/virtio_blk.h>
+#endif
+
+#if OS_CONFIG_LANGUAGE
+#define LANG_USAGE "Usage: lang [en|zh-CN|zh-TW|system]\n"
+#else
+#define LANG_USAGE "Usage: lang [en|zh-CN|zh-TW]\n"
 #endif
 
 static unsigned current = OS_LANG_EN;
@@ -52,6 +62,36 @@ const char *os_tr_v1(const char *english) {
     return os_tr_language_v1(current, english);
 }
 
+#if OS_CONFIG_LANGUAGE
+/* Called from the serialized command pump, never from registry init/fini.
+ * Adopt one detached value only after release; do not import a file, read
+ * a settings disk or enter the normal language-persistence path. */
+static const char *use_system_language(void) {
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_CONFIG, OS_MODULE_ABI_V1,
+                             OS_CONFIG_MODULE_BASE_SIZE_V1, &ref) != OS_MODULE_OK)
+        goto unavailable;
+    const struct os_config_module_v1 *config = (const struct os_config_module_v1 *)ref.iface;
+    const struct os_config_snapshot_v1 value = config->snapshot ?
+        config->snapshot(OS_CONFIG_SYSTEM_LOCALE) : (struct os_config_snapshot_v1){0};
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK ||
+        value.status != OS_CONFIG_OK || !value.generation) goto unavailable;
+    switch (value.locale) {
+    case OS_CONFIG_EN_US:
+        current = OS_LANG_EN;
+        return "System language: en (English). Not saved.\n";
+    case OS_CONFIG_ZH_CN:
+        current = OS_LANG_ZH_CN;
+        return "系统语言: zh-CN (简体中文)，未保存。\n";
+    case OS_CONFIG_ZH_TW:
+        current = OS_LANG_ZH_TW;
+        return "系統語言: zh-TW (繁體中文)，未儲存。\n";
+    }
+unavailable:
+    return os_tr_v1("System language unavailable; no change.\n");
+}
+#endif
+
 const char *os_locale_command_v1(const char *arg) {
     static const char *const status[] = {
         "", "Language: en (English). Options: en, zh-CN, zh-TW.\n",
@@ -68,9 +108,12 @@ const char *os_locale_command_v1(const char *arg) {
         "已切換至 zh-TW (繁體中文)，無法儲存。請檢查設定磁碟。\n",
     };
     if (!*arg) return status[current];
+#if OS_CONFIG_LANGUAGE
+    if (equal(arg, "system")) return use_system_language();
+#endif
     unsigned requested = OS_LANG_EN;
     while (requested <= OS_LANG_ZH_TW && !equal(arg, codes[requested])) ++requested;
-    if (requested > OS_LANG_ZH_TW) return os_tr_v1("Usage: lang [en|zh-CN|zh-TW]\n");
+    if (requested > OS_LANG_ZH_TW) return os_tr_v1(LANG_USAGE);
     current = requested;
     bool persisted = false;
 #ifndef OS_SHELL_HOST_TEST
