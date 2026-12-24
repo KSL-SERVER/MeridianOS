@@ -455,8 +455,8 @@ static void show_help(struct os_shell *s, const char *query) {
 #if OS_FAT32_DIR_DIAG
         if (equal(t->name, "disk") && help_available(t->group)) {
             put(s, "disk fat32-dir PARTUUID SERIAL8: ");
-            put(s, lang == 2 ? "只读列出 FAT32 资料卷，序列号为八位十六进制。\n" :
-                   lang == 3 ? "唯讀列出 FAT32 資料卷，序號為八位十六進位。\n" :
+            put(s, lang == 2 ? "只读列出 FAT32 目录，序列号为 8 位十六进制。\n" :
+                   lang == 3 ? "唯讀列出 FAT32 目錄，序號為 8 位十六進位。\n" :
                                "read-only FAT32 listing, 8 hex digits for the serial.\n");
         }
 #endif
