@@ -12,6 +12,9 @@ static const struct {
     char license[4250];
     struct shell_glyph glyphs[504];
 } shell_font = {
+#ifdef OS_LIVE_RESOURCE_TABLES_V1
+#include <mrd_font_v1.inc>
+#else
     "Meridian Shell Bitmap subset, derived from Noto Sans CJK Regular 2.004.\n"
     "© 2014-2021 Adobe (http://www.adobe.com/).\n"
     "-----------------------------------------------------------\n"
@@ -610,4 +613,5 @@ static const struct {
         {0xff1a, {0x0000,0x0000,0x0000,0x0000,0x1800,0x1800,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1800,0x1800,0x0000,0x0000}}, /* ： */
         {0xff1b, {0x0000,0x0000,0x0000,0x0000,0x1800,0x1800,0x0000,0x0000,0x0000,0x0000,0x0000,0x1800,0x1800,0x0800,0x0800,0x1800}}, /* ； */
     }
+#endif
 };

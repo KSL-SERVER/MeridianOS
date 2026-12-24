@@ -52,6 +52,20 @@ sha256sum build/esp/EFI/BOOT/BOOTX64.EFI build/kernel.pdb \
 - 目标是以上七个成品逐字节一致，不含中间目标文件、宿主测试程序、启动日志或截图。复核环境为 Debian 13 x86-64、GNU Make 4.4、GNU coreutils、Clang/LLD 19.1.7、Rust 1.85.1、NASM 2.16.03、dosfstools 4.2、mtools 4.0.48 和 xorriso 1.5.6。保持工具安装路径、调用名称、宿主用户和 umask 一致；不保证跨工具版本、安装路径或宿主复现。
 - 该模式固定 `TZ=UTC`、`LC_ALL=C`，由同一秒数生成文件系统和 ISO 日期。保留 CodeView、两个 PDB 和源行信息，将检出根记录为 `/MeridianOS`。调试时把这个前缀映射到实际检出根，例如在支持 PDB 的 LLDB 会话中使用 `settings set target.source-map /MeridianOS /实际/源码目录`。调试记录仍可包含工具安装路径。本模式不改启动布局、模块默认值或 BIOS 容量限制。
 
+## Live 只读资源清单 v1
+
+显式构建，要求 `SHELL_LOCALE=1`。默认 `LIVE_RESOURCES=0`，普通启动与旧介质仍用内嵌表。宿主使用已有 C 编译器、Rust 和 Make，不额外下载字体或工具。
+
+```sh
+make live-resources
+build/live-resources/mrd-resource check < build/live-resources/MERIDIAN.RSC
+make LIVE_RESOURCES=1 iso usb
+```
+
+`build/live-resources/MERIDIAN.RSC` 只有字体（含 OFL）和本次配置的三语表。启用时它既是构建 Live TTY 的输入，也原样放进 ISO 可见目录、El Torito FAT16 与 USB FAT32 的 `/MERIDIAN/`，旁附 `LICENSE.TXT`。单独构建 `live-resources` 不改变介质选项。切换配置请使用同一个 Make 命令传递相同选项，或使用不同构建目录。
+
+`check` 仅接受与同一次配置内置数据完全相同的文件；出错返回非零，不能用自制资源替换现有文本。若缓存损坏，换空白构建目录重建。启动不访问外置清单，缺少它不改变已生成的 PE；这不是固件预载或系统根文件树。参见[格式与兼容边界](docs/design.md#live-只读资源清单-v1)。
+
 ## 独立 SDK 字节库
 
 当前 `make sdk` 和 `make sdk-dist` 只提供字节库及其配套文件。阶段 3 规划的 [C++ 与 Rust 图形 SDK](docs/design.md#显示与应用) 尚未发布，以下命令不会生成窗口客户端、控件库或用户态运行时。

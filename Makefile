@@ -1079,6 +1079,8 @@ $(LIVE)/install.obj: src/boot/install.c src/boot/upgrade.inc src/boot/cksum.h in
 
 LIVE_OBJECTS += $(LIVE)/install.obj $(LIVE)/payload.obj
 endif
+include src/resources/resources.mk
+
 $(LIVE_EFI): $(LIVE_OBJECTS) Makefile $(SHELL_CONFIG)
 	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
 		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(LIVE)/kernel.map \
@@ -1106,6 +1108,8 @@ $(ISO): $(MEDIA_EFI) $(BIOS) $(CD_BOOT) $(CD_STAGE2) Makefile
 	  mkfs.vfat -F 16 -s 1 "$$dir/root/esp.img"; \
 	  mmd -i "$$dir/root/esp.img" ::/EFI ::/EFI/BOOT; \
 	  mcopy -i "$$dir/root/esp.img" '$(MEDIA_EFI)' ::/EFI/BOOT/; \
+	  $(call mrd_copy_dir,$$dir/root); \
+	  $(call mrd_copy_fat,$$dir/root/esp.img); \
 	  $(XORRISO) -as mkisofs -iso-level 3 $(if $(REPRO_ISO_DATE),--set_all_file_dates $(REPRO_ISO_DATE)) \
 	    -full-iso9660-filenames -volid MERIDIANOS \
 	    -b bios-cd.img -no-emul-boot -boot-load-size 4 -boot-info-table \
@@ -1140,6 +1144,7 @@ $(USB): $(TOOLS)/scripts/bios_image.py $(MEDIA_EFI) $(USB_MBR) $(USB_STAGE2) Mak
 	  mcopy -i "$$dir/esp" '$(MEDIA_EFI)' ::/EFI/BOOT/BOOTX64.EFI; \
 	  mcopy -i "$$dir/esp" ::/EFI/BOOT/BOOTX64.EFI "$$dir/efi-copy"; \
 	  cmp '$(MEDIA_EFI)' "$$dir/efi-copy"; \
+	  $(call mrd_copy_fat,$$dir/esp); \
 	  cat "$$dir/prefix" "$$dir/esp" > "$$dir/meridian.img"; \
 	  test "$$(wc -c < "$$dir/meridian.img")" -eq "$$(( prefix_bytes + esp_bytes ))"; \
 	  mv "$$dir/meridian.img" '$@'
@@ -1164,7 +1169,7 @@ $(BUILD)/test-console: $(TOOLS)/tests/console.c src/kernel/console.c src/kernel/
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 $(SHELL_FLAGS) -Iinclude -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_PIXEL) $(HOST_TTY) -o $@
 
-$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_text.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/shell_glob.c src/kernel/shell_file_commands.c src/kernel/tty.c src/kernel/locale.c src/arch/x86_64/platform.c src/arch/x86_64/clock.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) Makefile
+$(BUILD)/test-shell: $(VERSION_HEADER) $(TOOLS)/tests/shell.c src/kernel/shell.c src/kernel/shell_help.h src/kernel/shell_text.h src/kernel/shell_tools.c src/kernel/shell_files.c src/kernel/shell_glob.c src/kernel/shell_file_commands.c src/kernel/tty.c src/kernel/locale.c src/kernel/locale_catalog.h src/arch/x86_64/platform.c src/arch/x86_64/clock.c $(wildcard include/os/*.h) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) Makefile
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c17 -DOS_SHELL_HOST_TEST -Iinclude -I$(BUILD)/generated -Wall -Wextra -Werror $(filter %.c,$^) $(HOST_TTY) $(HOST_RAMFS) $(HOST_CLOCK) -o $@
 
