@@ -5,6 +5,9 @@
 #include <os/console.h>
 #include <os/locale.h>
 #include "shell_output.h"
+#ifdef OS_LIVE_RESOURCE_READ_V1
+#include "../resources/live.h"
+#endif
 
 struct span { const char *p; size_t n; };
 typedef void (*output_fn)(void *, const char *, size_t);
@@ -491,12 +494,78 @@ usage:
     msg(s, "Usage: rm [-fIirdRv] [--no-preserve-root] [--] FILE...\n");
 }
 
+#ifdef OS_LIVE_RESOURCE_READ_V1
+static bool resource_number(struct span token, uint32_t *out) {
+    if (!token.n) return false;
+    uint32_t value = 0;
+    for (size_t i = 0; i < token.n; ++i) {
+        unsigned digit = (unsigned char)token.p[i] - '0';
+        if (digit > 9 || value > (UINT32_MAX - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    *out = value;
+    return true;
+}
+
+/* A single operand named "--resource" is still a file. Only consume the
+ * otherwise invalid multi-operand form, before wildcard expansion. */
+static bool resource_cat(struct os_shell *s, const char *args, unsigned lang) {
+    if (!same(word(&args), "--resource")) return false;
+    struct span name = word(&args);
+    if (!name.n) return false;
+    enum os_live_entry_v1 entry = same(name, "FONT") ? OS_LIVE_FONT_V1 :
+                                  same(name, "LANG") ? OS_LIVE_LANG_V1 : 0;
+    uint32_t offset, count;
+    if (!entry || !resource_number(word(&args), &offset) ||
+        !resource_number(word(&args), &count) || !count || count > 256 || word(&args).n) {
+        put(s, lang == OS_LANG_ZH_CN || lang == OS_LANG_ZH_TW ?
+               "用法: cat --resource FONT|LANG 位置 1..256\n" :
+               "Usage: cat --resource FONT|LANG OFFSET 1..256\n");
+        return true;
+    }
+    /* Never send raw control bytes or split UTF-8 fragments to a terminal. */
+    while (count) {
+        uint8_t bytes[OS_LIVE_CHUNK_V1];
+        char line[2 * OS_LIVE_CHUNK_V1 + 1];
+        const unsigned want = count < sizeof bytes ? count : sizeof bytes;
+        const int n = os_live_data_read_v1(entry, offset, bytes, want);
+        if (n == OS_LIVE_UNAVAILABLE_V1) {
+            put(s, lang == OS_LANG_ZH_CN ? "Live 资源不可用。\n" :
+                   lang == OS_LANG_ZH_TW ? "Live 資源無法使用。\n" :
+                                          "Live resource unavailable.\n");
+            break;
+        }
+        if (n < 0 || (unsigned)n > want) {
+            put(s, lang == OS_LANG_ZH_CN ? "位置无效。\n" :
+                   lang == OS_LANG_ZH_TW ? "位置無效。\n" : "Invalid offset.\n");
+            break;
+        }
+        if (n) {
+            static const char hex[] = "0123456789abcdef";
+            for (int i = 0; i < n; ++i) {
+                line[2 * i] = hex[bytes[i] >> 4];
+                line[2 * i + 1] = hex[bytes[i] & 15];
+            }
+            line[2 * n] = '\n';
+            if (os_chardev_write(&s->device, line, 2 * n + 1) != 2 * n + 1) break;
+        }
+        if ((unsigned)n < want) { put(s, "EOF\n"); break; }
+        offset += (unsigned)n; /* successful reads cannot exceed the 64 KiB file */
+        count -= (unsigned)n;
+    }
+    return true;
+}
+#endif
+
 bool os_shell_file_commands_v1(struct os_shell *s, const char *line, unsigned lang,
                                output_fn emit, void *ctx) {
     if (!os_shell_files_ready_v1()) return false;
     const char *tail = line;
     const struct span command = word(&tail);
     if (same(command, "rm")) { command_rm(s, tail, lang, emit, ctx); return true; }
+#ifdef OS_LIVE_RESOURCE_READ_V1
+    if (same(command, "cat") && resource_cat(s, tail, lang)) return true;
+#endif
     const bool multiple = same(command, "ls") || same(command, "cat");
     const bool pair = same(command, "cp") || same(command, "mv");
     const bool body = same(command, "write");

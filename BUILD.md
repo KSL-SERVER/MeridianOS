@@ -66,6 +66,16 @@ make LIVE_RESOURCES=1 iso usb
 
 `check` 仅接受与同一次配置内置数据完全相同的文件；出错返回非零，不能用自制资源替换现有文本。若缓存损坏，换空白构建目录重建。启用版只在引导期读取自身介质的固定资源文件，串口 `RSC v1: media copy verified` 表示已完整匹配并采用内存副本；缺失、布局不支持或数据不符则显示 `RSC v1: built-in fallback` 并保留原内嵌表。首次实际查询宽字形和翻译表时，诊断日志分别标明 `glyphs=media`、`messages=media` 或 `builtin`。不向其他盘搜索，也不修改安装介质。此项不提供完整系统树。参见[格式与兼容边界](docs/design.md#live-只读资源清单-v1)。
 
+维护时可另选 `make LIVE_RESOURCES=1 LIVE_RESOURCE_READ=1 iso usb`（需要 `SHELL_RAMFS=1`）。仅此 Live Shell 的 `cat --resource FONT|LANG 位置 长度` 读取已通过验证的资源字节。两个数均为十进制；位置从条目首字节 0 算，长度为 1–256。示例：
+
+```text
+cat --resource FONT 0 64
+cat --resource FONT 64 64
+cat --resource LANG 0 32
+```
+
+每行最多 32 字节，每字节两位小写十六进制；剔除换行即可还原原始字节。请求超过剩余长度时只输出剩余内容，再单独输出 `EOF`。位置等于条目长度时只输出 `EOF`，位置更大则报错。`FONT` 含原始来源和 OFL 许可；`LANG` 含字符串间的零字节。若介质副本不可用，命令会明确报错，不读取磁盘或代用内嵌数据。单参数 `cat --resource` 仍按文件名处理。
+
 ## 独立 SDK 字节库
 
 当前 `make sdk` 和 `make sdk-dist` 只提供字节库及其配套文件。阶段 3 规划的 [C++ 与 Rust 图形 SDK](docs/design.md#显示与应用) 尚未发布，以下命令不会生成窗口客户端、控件库或用户态运行时。

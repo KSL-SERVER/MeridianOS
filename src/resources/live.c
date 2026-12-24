@@ -101,3 +101,24 @@ const struct message *os_live_messages_v1(size_t *count) {
     report_first(&seen, p == translated ? "RSC v1: messages=media\n" : "RSC v1: messages=builtin\n");
     return p;
 }
+
+#ifdef OS_LIVE_RESOURCE_READ_V1
+int os_live_data_read_v1(enum os_live_entry_v1 entry, uint32_t offset,
+                         uint8_t *dst, size_t capacity) {
+    if (!dst || !capacity || capacity > OS_LIVE_CHUNK_V1) return OS_LIVE_RANGE_V1;
+    size_t first, length;
+    switch (entry) {
+    case OS_LIVE_FONT_V1: first = PREFIX; length = FONT; break; /* includes OFL */
+    case OS_LIVE_LANG_V1: first = STRINGS; length = sizeof snapshot.strings; break;
+    default: return OS_LIVE_RANGE_V1;
+    }
+    /* Failed preload may leave untrusted bytes in BSS. Don't expose those
+     * or reconstruct a substitute file from the built-in TTY tables. */
+    if (source_kind != PRELOADED) return OS_LIVE_UNAVAILABLE_V1;
+    if (offset > length) return OS_LIVE_RANGE_V1;
+    if (offset == length) return 0;
+    if (capacity > length - offset) capacity = length - offset;
+    __builtin_memcpy(dst, (const uint8_t *)&snapshot + first + offset, capacity);
+    return (int)capacity;
+}
+#endif

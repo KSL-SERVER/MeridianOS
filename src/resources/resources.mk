@@ -1,6 +1,14 @@
 # Optional Live data only; the ordinary PE, installer and 112-byte boot
 # record do not participate. Firmware readers never scan for another disk.
 LIVE_RESOURCES ?= 0
+LIVE_RESOURCE_READ ?= 0
+ifeq ($(LIVE_RESOURCE_READ),1)
+ifneq ($(LIVE_RESOURCES)$(SHELL_RAMFS),11)
+$(error LIVE_RESOURCE_READ=1 requires LIVE_RESOURCES=1 and SHELL_RAMFS=1)
+endif
+else ifneq ($(LIVE_RESOURCE_READ),0)
+$(error LIVE_RESOURCE_READ must be 0 or 1)
+endif
 RES := $(BUILD)/live-resources
 RES_TOOL := $(RES)/mrd-resource
 RES_FILE := $(RES)/MERIDIAN.RSC
@@ -39,7 +47,7 @@ $(RES_FILE): $(RES_TOOL)
 $(LIVE)/resource-mode: mrd-resource-force
 	@mkdir -p '$(@D)'
 	@set -eu; tmp=$$(mktemp '$@.XXXXXXXX'); trap 'rm -f "$$tmp"' EXIT; \
-	  printf '%s\n' '$(LIVE_RESOURCES)' > "$$tmp"; \
+	  printf '%s\n' '$(LIVE_RESOURCES)$(if $(filter 1,$(LIVE_RESOURCE_READ)),+read)' > "$$tmp"; \
 	  if ! cmp -s "$$tmp" '$@'; then mv -f "$$tmp" '$@'; fi
 $(LIVE_EFI): $(LIVE)/resource-mode
 
@@ -80,6 +88,19 @@ LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/locale.c.obj,$(LIVE)/resource-ke
 LIVE_OBJECTS := $(subst $(BUILD)/obj/src/boot/uefi.c.obj,$(LIVE)/resource-boot-uefi.obj,$(LIVE_OBJECTS))
 LIVE_OBJECTS := $(subst $(BUILD)/obj/src/boot/bios.c.obj,$(LIVE)/resource-boot-bios.obj,$(LIVE_OBJECTS))
 LIVE_OBJECTS += $(LIVE)/resource-data.obj
+
+# Rebuild the reader when toggling this option in place. Only replace the
+# two Live Shell objects; preserve the Live storage help flags if selected.
+$(LIVE)/resource-data.obj: $(LIVE)/resource-mode
+ifeq ($(LIVE_RESOURCE_READ),1)
+MRD_SHELL := $(LIVE)/resource-kernel-shell.obj $(LIVE)/resource-kernel-shell_file_commands.obj
+$(LIVE)/resource-data.obj $(MRD_SHELL): private CFLAGS += -DOS_LIVE_RESOURCE_READ_V1=1
+$(MRD_SHELL): private CFLAGS += -Oz $(LIVE_STORAGE_DIAG_FLAGS)
+DEPS += $(MRD_SHELL:.obj=.d)
+LIVE_OBJECTS := $(subst $(LIVE)/disk-diag-shell.obj,$(LIVE)/resource-kernel-shell.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell.c.obj,$(LIVE)/resource-kernel-shell.obj,$(LIVE_OBJECTS))
+LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/shell_file_commands.c.obj,$(LIVE)/resource-kernel-shell_file_commands.obj,$(LIVE_OBJECTS))
+endif
 
 # Place data first so the limited BIOS reader uses only fixed sectors in
 # this build's own ESP. Reject unexpected extents instead of guessing them.

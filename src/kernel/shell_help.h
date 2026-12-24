@@ -212,9 +212,21 @@ static const struct help_topic topics[] = {
     {"pwd", H_FILES, NO_ARGS,
      TR("Show the absolute path of the working directory.",
         "显示工作目录的绝对路径。", "顯示工作目錄的絕對路徑。")},
+#ifdef OS_LIVE_RESOURCE_READ_V1
+    {"cat", H_FILES, TR("<file> | --resource FONT|LANG OFFSET 1..256",
+                         "<文件> | --resource FONT|LANG 位置 1..256",
+                         "<檔案> | --resource FONT|LANG 位置 1..256"),
+     TR("Text file path or Live resource, byte offset from 0 and byte count.",
+        "文本文件路径，或 Live 资源、从 0 开始的位置和字节数。",
+        "文字檔案路徑，或 Live 資源、從 0 開始的位置和位元組數。"),
+     TR("Print text. --resource: read verified Live bytes as hex.",
+        "显示文本。--resource: 只读 Live 资源，十六进制输出。",
+        "顯示文字。--resource: 只讀 Live 資源，十六進位輸出。")},
+#else
     {"cat", H_FILES, TR("<file>", "<文件>", "<檔案>"),
      TR("Path to a text file.", "文本文件路径。", "文字檔案路徑。"),
      TR("Print the file contents.", "显示文件内容。", "顯示檔案內容。")},
+#endif
 #if OS_RAMFS_WATCH_SHELL && !defined(OS_SHELL_HOST_TEST)
     {"watchfile", H_FILES, TR("/file | off", "/文件 | off", "/檔案 | off"),
      TR("One absolute RAMFS file path per terminal; off cancels.",

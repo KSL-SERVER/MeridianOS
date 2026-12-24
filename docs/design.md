@@ -563,6 +563,7 @@ D-025 的第一个独立只读数据产物，不是系统版本清单。通用�
 - [UEFI](../src/boot/uefi_live_data.h)：限 Loaded Image 的 DeviceHandle 上的 Simple File System。以只读方式打开唯一文件，读取构建时的确切长度并探测 EOF；在首次最终内存图调用前关闭文件和卷根，复用的临时区随后用于原内存图。打开、读取、长度或关闭异常均不采用数据。协议定义见 [UEFI 2.11 第 9 章](https://uefi.org/specs/UEFI/2.11/09_Protocols_EFI_Loaded_Image.html)与[第 13 章](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)。
 - [Legacy](../src/boot/bios/live_data.inc)：仅在同一启动驱动器的 Live ESP 读取。构建时 [核验打包剖面](../src/resources/profile.rs)：光盘的 16 MiB ESP 紧邻补齐后的 El Torito 启动映像，USB 的 63 MiB ESP 从扇区 2048 起。两者先放资源目录和数据，固定起始簇 3 / 4；读取前复核卷几何、对应双 FAT 区段、连续簇链、目录项与精确文件长度。块位置只由已知剖面决定，不跟随介质给出的簇号。原有 64 KiB 临时区在固件读完 PE 后复用；16 KiB 二阶段、1–2 MiB 暂存范围和 Live PE 1,031,680 字节上限均不变。不是通用 FAT 驱动，其他布局不保证预载。
 - [共同消费](../src/resources/live.c)：只在调度开始前尝试一次，按编译所得固定大小复制进现有 PE 驻留范围的私有 BSS。头、许可、全部字形和每条含终止符的三语字符串都必须与内嵌数据逐字节相同。严格全有或全无，失败仍走原表，成功后文本渲染与翻译只取驻留副本，不留固件指针。只读是内核内部消费约束，不是独立的页级写保护。此设计保留内嵌回退，不节省 PE 容量，也不提供新字库安装、通用引导 ABI、低内存救援或完整 Live 系统镜像。
+- [按段读取](../src/resources/live.h)：默认关闭的 `LIVE_RESOURCE_READ=1` 只为配套 Live [维护 Shell](../src/kernel/shell_file_commands.c) 提供内部入口。只认 `FONT`（包含 OFL）和 `LANG`，按编译时已知位置与长度取**已核验**的常驻副本，不暴露头、地址、填充或失败预载的残留字节。先校验条目与偏移，再用剩余长度截短单次 1–32 字节的复制。一次 `cat --resource` 最多取 256 字节，以十六进制输出，避免控制符或任意切分的多字节字符直接影响终端。没有共享游标、通配符展开、路径挂载、新的外部 ABI 或写入能力。普通文件路径和原有 VFS 整文件上限不变。
 
 ## 10. 非功能性要求
 
