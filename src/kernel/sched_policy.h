@@ -13,6 +13,9 @@ enum { SLICE_INVALID, SLICE_CONTINUE, SLICE_DISPATCH };
 bool os_slice_init_v1(struct os_slice_v1 *slice, uint32_t priority);
 uint32_t os_slice_step_v1(struct os_slice_v1 *slice, uint32_t event);
 uint32_t os_sched_pick_v1(uint32_t ready, uint32_t current);
+enum { JOIN_LIVE, JOIN_DEPARTING, JOIN_ALREADY_EXITED };
+enum { JOIN_WAIT, JOIN_EXPIRE, JOIN_CLAIM };
+uint32_t os_join_step_v1(uint64_t deadline, uint64_t now, uint32_t event);
 
 /* Private to sync.rs. Only the guarded caller or a successful handoff
  * recipient has a writable ledger. Do not borrow across park or unguard. */

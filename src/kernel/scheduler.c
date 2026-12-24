@@ -30,7 +30,10 @@ struct thread {
     os_thread_entry entry;
     void *argument;
     struct thread *waiter;
-    const void *queue;
+    union {
+        const void *queue;      /* PARKED, and during a queue handoff */
+        struct thread *joining; /* JOINING only, never after a timeout */
+    };
     enum os_park_result_v1 result;
     uint64_t deadline, dispatches;
     struct os_slice_v1 slice;
@@ -92,7 +95,9 @@ static struct thread *thread_at(unsigned slot) {
     return g ? g->slots[slot % GROUP_SLOTS] : NULL;
 }
 
-static struct thread *lookup(os_thread_id id) {
+/* Both installed and Live PEs contain this bounded scan. Share one copy
+ * across join, synchronization and the read-only query paths. */
+__attribute__((noinline)) static struct thread *lookup(os_thread_id id) {
     if (!id) return NULL;
     for (unsigned i = 0; i < SLOTS; ++i) {
         struct thread *t = thread_at(i);
@@ -174,6 +179,27 @@ static bool expire_locked(struct thread *t, uint64_t now) {
     return true;
 }
 
+/* Only touch a live JOINING edge with IRQs masked. Successful departure
+ * keeps target->waiter as an exclusive claim until the joiner runs again;
+ * expiry unlinks both directions before anyone can reuse the target slot. */
+__attribute__((noinline))
+static void resolve_join_locked(struct thread *waiter, uint64_t now, uint32_t event) {
+    const uint32_t action = os_join_step_v1(waiter->deadline, now, event);
+    if (action == JOIN_WAIT) return;
+    if (action == JOIN_EXPIRE) waiter->joining->waiter = NULL;
+    waiter->joining = NULL;
+    waiter->result = action == JOIN_EXPIRE ? OS_PARK_TIMEOUT : OS_PARK_WAKE;
+    waiter->state = READY;
+}
+
+/* A cooperative thread can observe expiry before the next dispatch.
+ * Do not count a dead edge as contention or as part of a join cycle. */
+static struct thread *joiner_locked(struct thread *target, uint64_t now) {
+    if (target->waiter && target->state != EXITED)
+        resolve_join_locked(target->waiter, now, JOIN_LIVE);
+    return target->waiter;
+}
+
 /* Same ascending, wrap-once policy. The original first-group selector
  * still finds the first bit in each nonempty portion of the ring. */
 static unsigned pick_ready(const uint32_t ready[GROUPS], unsigned current_slot) {
@@ -206,6 +232,8 @@ static void dispatch_locked(enum state leaving, bool preempt) {
             struct thread *t = g->slots[i];
             if (t->state == SLEEPING && now >= t->deadline) t->state = READY;
             if (t->state == PARKED) expire_locked(t, now);
+            if (t->state == JOINING && t->deadline != UINT64_MAX)
+                resolve_join_locked(t, now, JOIN_LIVE);
             if (t->slot != IDLE && t->state == READY) ready[group] |= UINT32_C(1) << i;
         }
     }
@@ -538,21 +566,31 @@ _Noreturn void os_thread_exit(void) {
      * runs later with IRQs enabled, after this stack cannot resume. */
     if (notice_thread == current->id) notice_ready = true;
 #endif
-    if (current->waiter) current->waiter->state = READY;
+    if (current->waiter) resolve_join_locked(current->waiter, os_ticks(), JOIN_DEPARTING);
     dispatch_locked(EXITED, false);
     os_panic("exited thread resumed");
 }
 
-static bool join_locked(os_thread_id id) {
+static enum os_join_result_v1 join_locked(os_thread_id id, uint64_t deadline) {
     struct thread *target = lookup(id);
-    if (!target || target->slot < FIRST_WORKER || target->waiter) return false;
+    if (!target || target == current || target->slot < FIRST_WORKER) return OS_JOIN_INVALID;
+    const uint64_t now = os_ticks();
+    if (joiner_locked(target, now)) return OS_JOIN_BUSY;
     /* A single joiner owns the slot until reclamation. Reject self-joins
      * and cycles before adding an edge to the existing waiter chain. */
-    for (struct thread *p = current; p; p = p->waiter)
-        if (p == target) return false;
-    if (target->state != EXITED) {
+    for (struct thread *p = current; p; p = joiner_locked(p, now))
+        if (p == target) return OS_JOIN_INVALID;
+    const uint32_t action = os_join_step_v1(deadline, now,
+        target->state == EXITED ? JOIN_ALREADY_EXITED : JOIN_LIVE);
+    if (action == JOIN_EXPIRE) return OS_JOIN_TIMEOUT;
+    if (action == JOIN_WAIT) {
+        current->deadline = deadline;
+        current->joining = target;
+        current->result = OS_PARK_INVALID;
         target->waiter = current;
         dispatch_locked(JOINING, false);
+        /* On timeout another joiner may already have freed target. */
+        if (current->result == OS_PARK_TIMEOUT) return OS_JOIN_TIMEOUT;
     }
     if (target->state != EXITED) os_panic("premature join wakeup");
     require_no_mutexes(target);
@@ -572,15 +610,19 @@ static bool join_locked(os_thread_id id) {
         if (!os_slab_free_locked_v1(g)) os_panic("invalid thread group release");
     }
     ++reclaimed;
-    return true;
+    return OS_JOIN_RECLAIMED;
+}
+
+enum os_join_result_v1 os_thread_join_until_v1(os_thread_id id, uint64_t deadline) {
+    if (!os_thread_current_v1() || current->slice.depth) return OS_JOIN_INVALID;
+    os_interrupts_disable();
+    const enum os_join_result_v1 result = join_locked(id, deadline);
+    os_arch_interrupts_enable_v1();
+    return result;
 }
 
 bool os_thread_join(os_thread_id id) {
-    if (!os_thread_current_v1() || current->slice.depth) return false;
-    os_interrupts_disable();
-    bool ok = join_locked(id);
-    os_arch_interrupts_enable_v1();
-    return ok;
+    return os_thread_join_until_v1(id, UINT64_MAX) == OS_JOIN_RECLAIMED;
 }
 
 uint64_t os_scheduler_walk(os_thread_visit visit, void *context) {

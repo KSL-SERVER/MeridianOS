@@ -106,6 +106,15 @@ bool os_thread_wake_v1(os_thread_id id, const void *queue, bool cancel);
 void os_scheduler_tick_v1(void);
 
 bool os_thread_join(os_thread_id id);
+/* Join one worker by absolute os_ticks() deadline (UINT64_MAX: forever).
+ * A worker already exited and unclaimed at entry is reaped immediately,
+ * even with a past deadline. After blocking, a tie goes to timeout.
+ * Only RECLAIMED ends the caller's obligation to provide live arguments.
+ * A timeout drops this wait, not the target: another thread may join it
+ * even before this caller resumes. BUSY denotes a competing joiner;
+ * INVALID covers bad context, stale/system IDs and join cycles. */
+enum os_join_result_v1 { OS_JOIN_INVALID, OS_JOIN_RECLAIMED, OS_JOIN_TIMEOUT, OS_JOIN_BUSY };
+enum os_join_result_v1 os_thread_join_until_v1(os_thread_id id, uint64_t deadline);
 void os_thread_yield(void);
 void os_thread_sleep(uint32_t ticks);
 _Noreturn void os_thread_exit(void);

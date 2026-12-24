@@ -27,6 +27,25 @@ pub extern "C" fn os_sched_pick_v1(ready: u32, current: u32) -> u32 {
     (if later == 0 { ready } else { later }).trailing_zeros()
 }
 
+// Only an initial observation of an already exited worker has precedence
+// over expiry. Once registered, a join must win at departure, not when the
+// waiter next runs. MAX denotes the old unbounded operation even at MAX.
+const JOIN_DEPARTING: u32 = 1;
+const JOIN_ALREADY_EXITED: u32 = 2;
+const JOIN_WAIT: u32 = 0;
+const JOIN_EXPIRE: u32 = 1;
+const JOIN_CLAIM: u32 = 2;
+
+#[no_mangle]
+pub extern "C" fn os_join_step_v1(deadline: u64, now: u64, event: u32) -> u32 {
+    match event {
+        JOIN_ALREADY_EXITED => JOIN_CLAIM,
+        _ if deadline != u64::MAX && now >= deadline => JOIN_EXPIRE,
+        JOIN_DEPARTING => JOIN_CLAIM,
+        _ => JOIN_WAIT,
+    }
+}
+
 const TICK: u32 = 0;
 const HOLD: u32 = 1;
 const RELEASE: u32 = 2;
