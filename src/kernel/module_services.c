@@ -875,7 +875,12 @@ extern int32_t os_vfs_open_ext4_impl_v1(uint64_t, uint32_t, const char *, uint32
 
 _Static_assert((int)OS_EXT4_FILE_MAX == (int)OS_VFS_BYTES_MAX_V1 && OS_EXT4_PATH_MAX == 256,
                "ext4 VFS ABI limits");
+#endif
+#endif
 
+/* Live directory checks share status codes with VFS but need neither
+ * Shell filesystem backend nor a registered VFS module. */
+#if OS_EXT4_PROBE && (OS_EXT4_DIR_DIAG || OS_SHELL_RAMFS || OS_SHELL_FAT32)
 static int32_t ext4_vfs_status(enum os_partuuid_status_v1 partition, enum os_ext4_status_v1 fs) {
     switch (partition) {
     case OS_PARTUUID_OK: break;
@@ -988,7 +993,10 @@ int32_t os_storage_ext4_dir_diag_v1(const char *partuuid, const uint8_t uuid[16]
     return result;
 }
 #endif
+#endif
 
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+#if OS_EXT4_PROBE
 static int32_t ext4_snapshot(const uint8_t *key, uint32_t key_len, const uint8_t *path,
                             uint32_t path_len, struct os_file_snapshot_v1 *out, struct os_vfs_unix_meta_v1 *meta) {
     struct os_module_ref_v1 ref;
