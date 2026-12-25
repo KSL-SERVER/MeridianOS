@@ -69,8 +69,15 @@ void os_early_proc_ipc_admit_v1(uint64_t id) {
     if (!channel.peer[id - 1]) os_log("EARLY-IPC: identity unavailable; ledger only for this sample\n");
 }
 
-void os_early_proc_ipc_exit_v1(uint64_t id, struct os_early_result_v1 result) {
+/* IDs are boot-wide, not positions in this particular launch. A partial
+ * first admission can leave just ID 2 for the next observer. */
+static unsigned notice_bit(uint64_t id) {
     if (id == 0 || id > 2) os_panic("early IPC invalid exit");
+    return 1u << (id - 1);
+}
+
+void os_early_proc_ipc_exit_v1(uint64_t id, struct os_early_result_v1 result) {
+    const unsigned bit = notice_bit(id);
     const uint64_t peer = channel.peer[id - 1];
     if (!peer) return;
     const uint64_t grant = os_ipc_grant_v1(channel.owner, channel.endpoint, peer,
@@ -87,7 +94,7 @@ void os_early_proc_ipc_exit_v1(uint64_t id, struct os_early_result_v1 result) {
      * the single SEND slot even if grant or send never succeeded. */
     retire(peer);
     channel.peer[id - 1] = 0;
-    if (status == OS_IPC_OK) channel.sent |= 1u << (id - 1);
+    if (status == OS_IPC_OK) channel.sent |= bit;
     else os_log("EARLY-IPC: notification unavailable; ledger only for this sample\n");
 }
 
@@ -99,7 +106,7 @@ static void watch_drain(const uint64_t ids[2]) {
         channel.peer[0] || channel.peer[1])
         os_panic("early IPC sender retirement inconsistent");
     for (size_t i = 0; i < 2 && ids[i]; ++i) {
-        if (!(channel.sent & (1u << i))) continue;
+        if (!(channel.sent & notice_bit(ids[i]))) continue;
         const struct os_ipc_read_v1 got = os_ipc_receive_v1(channel.owner, channel.endpoint,
                                                            channel.receive);
         struct notice note;
