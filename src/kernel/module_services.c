@@ -1831,11 +1831,19 @@ _Static_assert(sizeof(struct os_accounts_module_v1) == 32 &&
                offsetof(struct os_accounts_seed_module_v1, seed_ramfs) == 32 &&
                sizeof(struct os_accounts_seed_module_v1) == 40, "account seed extension v1");
 extern uint32_t os_accounts_seed_ramfs_v1(uint64_t, uint64_t, uint64_t, uint64_t);
-#define ACCOUNTS_TABLE accounts.base
-static const struct os_accounts_seed_module_v1 accounts = {
-    .base = { ABI(os_accounts_seed_module_v1), os_accounts_head_v1, os_accounts_replace_v1,
-              os_accounts_lookup_v1 },
-    .seed_ramfs = os_accounts_seed_ramfs_v1
+_Static_assert(offsetof(struct os_accounts_codec_module_v1, encode_seed) == 40 &&
+               sizeof(struct os_accounts_codec_module_v1) == 48 &&
+               sizeof(struct os_accounts_seed_result_v1) == 16 &&
+               OS_ACCOUNT_SEED_MAX_V1 == 1024, "account seed codec v1");
+extern struct os_accounts_seed_result_v1 os_accounts_seed_encode_v1(uint64_t, uint8_t *, uint32_t);
+#define ACCOUNTS_TABLE accounts.seed.base
+static const struct os_accounts_codec_module_v1 accounts = {
+    .seed = {
+        .base = { ABI(os_accounts_codec_module_v1), os_accounts_head_v1, os_accounts_replace_v1,
+                  os_accounts_lookup_v1 },
+        .seed_ramfs = os_accounts_seed_ramfs_v1
+    },
+    .encode_seed = os_accounts_seed_encode_v1
 };
 #else
 #define ACCOUNTS_TABLE accounts

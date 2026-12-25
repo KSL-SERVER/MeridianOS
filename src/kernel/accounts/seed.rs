@@ -1,5 +1,5 @@
-// Decoder for explicitly selected, inert RAMFS catalogue data. No access
-// to the live directory here: only the original replace operation commits.
+// Codec for inert RAMFS catalogue data. Only the original replace
+// operation commits; the encoder just reads one live generation.
 use super::{Rows, INVALID, LIMIT, NAME, OK, VERSION};
 
 const FORMAT: u32 = 0x102;
@@ -74,4 +74,111 @@ pub(super) unsafe extern "C" fn os_accounts_seed_decode_v1(
     if len > MAX_BYTES { return LIMIT; }
     let text = unsafe { core::slice::from_raw_parts(bytes, len as usize) };
     decode(text, unsafe { &mut *out }).err().unwrap_or(OK)
+}
+
+// The caller supplies the only staging buffer. No references to the
+// catalogue or its physical row order escape the service call.
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct Encoded { generation: u64, status: u32, len: u32 }
+const _: () = assert!(core::mem::size_of::<Encoded>() == 16);
+
+// Bound the complete v1 text, including full-width IDs, names and LF.
+const _: () = assert!(b"MRDP:1\nend\n".len()
+    + super::GROUPS * (b"group:4294967294:\n".len() + NAME - 1)
+    + super::USERS * (b"user:4294967294:4294967294:\n".len() + NAME - 1) <= MAX_BYTES as usize);
+
+struct Writer<'a>(core::slice::IterMut<'a, u8>);
+
+impl Writer<'_> {
+    fn put(&mut self, b: u8) -> Result<(), u32> {
+        *self.0.next().ok_or(LIMIT)? = b;
+        Ok(())
+    }
+
+    fn text(&mut self, bytes: &[u8]) -> Result<(), u32> {
+        for &b in bytes { self.put(b)?; }
+        Ok(())
+    }
+
+    fn id(&mut self, mut n: u32) -> Result<(), u32> {
+        let mut digits = [0u8; 10];
+        for digit in digits.iter_mut().rev() {
+            *digit = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 { break; }
+        }
+        for b in digits { if b != 0 { self.put(b)?; } }
+        self.put(b':')
+    }
+
+    fn name(&mut self, bytes: &[u8; NAME]) -> Result<(), u32> {
+        for &b in bytes {
+            if b == 0 { return self.put(b'\n'); }
+            self.put(b)?;
+        }
+        Err(INVALID)
+    }
+}
+
+// Each namespace has at most eight validated rows with unique, nonzero
+// IDs. Picking the next ID avoids a copy or an in-place sort of live data.
+fn by_id<T>(rows: &[T], id: impl Fn(&T) -> u32,
+            mut emit: impl FnMut(&T) -> Result<(), u32>) -> Result<(), u32> {
+    let mut last = 0;
+    for _ in rows {
+        let row = rows.iter().filter(|r| id(r) > last).min_by_key(|r| id(r)).ok_or(INVALID)?;
+        emit(row)?;
+        last = id(row);
+    }
+    Ok(())
+}
+
+fn encode(rows: &Rows, dst: &mut [u8]) -> Result<u32, u32> {
+    // The existing decoder requires a user, even for an otherwise valid catalogue.
+    if rows.accounts == 0 { return Err(super::NOT_FOUND); }
+    let capacity = dst.len();
+    let mut w = Writer(dst.iter_mut());
+    w.text(b"MRDP:1\n")?;
+    let groups = rows.group.get(..rows.groups as usize).ok_or(LIMIT)?;
+    by_id(groups, |g| g.gid, |g| {
+        w.text(b"group:")?;
+        w.id(g.gid)?;
+        w.name(&g.name)
+    })?;
+    let users = rows.users.get(..rows.accounts as usize).ok_or(LIMIT)?;
+    by_id(users, |u| u.uid, |u| {
+        w.text(b"user:")?;
+        w.id(u.uid)?;
+        w.id(u.primary_gid)?;
+        w.name(&u.name)
+    })?;
+    w.text(b"end\n")?;
+    Ok((capacity - w.0.len()) as u32)
+}
+
+/// # Safety
+/// The trusted serialized caller holds the module reference and supplies
+/// a writable, exclusive kernel span disjoint from all provider storage.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn os_accounts_seed_encode_v1(
+    expected: u64, bytes: *mut u8, capacity: u32,
+) -> Encoded {
+    if bytes.is_null() || capacity == 0 || capacity > MAX_BYTES {
+        return Encoded { status: INVALID, ..Encoded::default() };
+    }
+    unsafe { core::ptr::write_bytes(bytes, 0, capacity as usize); }
+    let dst = unsafe { core::slice::from_raw_parts_mut(bytes, capacity as usize) };
+    let result = unsafe { super::service(|s| {
+        if expected == 0 { return Err(INVALID); }
+        if expected != s.generation { return Err(super::STALE); }
+        encode(&s.rows, dst)
+    }) };
+    match result {
+        Ok(len) => Encoded { generation: expected, status: OK, len },
+        Err(status) => {
+            dst.fill(0);
+            Encoded { status, ..Encoded::default() }
+        }
+    }
 }

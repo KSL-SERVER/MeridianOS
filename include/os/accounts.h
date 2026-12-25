@@ -92,4 +92,24 @@ struct os_accounts_seed_module_v1 {
                            uint64_t file_identity, uint64_t file_revision);
 };
 
+/* Optional private ACCOUNT_SEED tail. Check the larger table size and
+ * encode_seed before use. The same trusted BSP caller holds a module
+ * reference and provides exclusive, writable kernel storage, disjoint
+ * from the provider and any other borrowed data. Never pass user memory.
+ *
+ * Encode one exact nonzero generation in the above sample syntax: groups
+ * by increasing GID, then users by increasing UID. No generation in text.
+ * On success use only the first len bytes; the unused tail is zero.
+ * No users (including groups only): NOT_FOUND. Short buffer: LIMIT.
+ * Null or capacity outside 1..1024: INVALID without writing. On every
+ * failure generation and len are zero and any valid output span is zero.
+ * This never updates the catalogue or a file and grants no authority. */
+enum { OS_ACCOUNT_SEED_MAX_V1 = 1024 };
+struct os_accounts_seed_result_v1 { uint64_t generation; uint32_t status, len; };
+struct os_accounts_codec_module_v1 {
+    struct os_accounts_seed_module_v1 seed;
+    struct os_accounts_seed_result_v1 (*encode_seed)(uint64_t expected_generation,
+                                                      uint8_t *bytes, uint32_t capacity);
+};
+
 #endif
