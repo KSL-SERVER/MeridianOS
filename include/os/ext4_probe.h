@@ -91,8 +91,11 @@ struct os_ext4_module_v1 {
         enum os_ext4_status_v1 *status, struct os_dir_capture_v1 *out);
     /* Optional ordinary-data read. Same trusted buffer and volume contract
      * as bulk, but admits two initialized extents in the inode leaf for a
-     * two-block file. The optional explicit VFS data snapshot can consume
-     * this tail; the prior bulk, root, VFS and ELF paths do not. */
+     * two-block file. VFS_EXT4_DATA=1 also re-reads the checked leaf inode
+     * after the data; different bytes return IDENTITY. This does not pin
+     * the pathname or provide a stable view of the file contents.
+     * Only the explicit VFS data snapshot consumes this tail; the prior
+     * bulk, root, VFS and ELF paths do not. */
     enum os_partuuid_status_v1 (*read_public_extent_data)(const char *key, uint32_t length,
         const struct os_ext4_path_v1 *path, const uint8_t expected_uuid[16],
         enum os_ext4_status_v1 *status, struct os_ext4_file_info_v1 *info,

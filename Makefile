@@ -1143,7 +1143,7 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: pr
 endif
 $(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
 ifeq ($(VFS_EXT4_DATA),1)
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_vfs_ext4_data
+$(BUILD)/obj/src/kernel/vfs_read.rs.obj $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: private RUST_MODULE_FLAGS += --cfg os_vfs_ext4_data
 endif
 ifeq ($(RAMFS_RENAME),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_rename
@@ -1170,7 +1170,7 @@ $(BUILD)/obj/src/kernel/module_services.c.obj $(LIVE)/module_services.obj: priva
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_pages
 endif
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: $(SHELL_CONFIG)
-$(BUILD)/obj/src/kernel/ext4_probe.rs.obj: src/kernel/vfs_read_abi.rs
+$(BUILD)/obj/src/kernel/ext4_probe.rs.obj: $(SHELL_CONFIG) src/kernel/vfs_read_abi.rs
 
 $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/early_plan.rs
 $(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs src/kernel/user_copy.rs
@@ -1258,7 +1258,8 @@ endif
 ifneq ($(filter 1,$(EXT4_RSC_CHECK) $(EXT4_DIR_DIAG)),)
 $(LIVE)/ext4_probe.obj: src/kernel/ext4_probe.rs src/kernel/ext4_rsc.rs src/kernel/ext4_dir_self.rs src/kernel/vfs_read_abi.rs rust-toolchain.toml Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(RUSTC) $(RUST_KERNEL_FLAGS) $(if $(filter 1,$(EXT4_RSC_CHECK)),--cfg os_ext4_rsc_check) \
+	$(RUSTC) $(RUST_KERNEL_FLAGS) $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) \
+	    $(if $(filter 1,$(EXT4_RSC_CHECK)),--cfg os_ext4_rsc_check) \
 	    $(if $(filter 1,$(EXT4_DIR_DIAG)),--cfg os_ext4_dir_diag) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
 LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/ext4_probe.rs.obj,$(LIVE)/ext4_probe.obj,$(LIVE_OBJECTS))
 endif

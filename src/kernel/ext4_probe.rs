@@ -495,7 +495,21 @@ fn list_public(volume: &mut Volume<'_>, path: Parts<'_>, expected: Guid,
 
 fn read_child(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
               number: u32, out: Target<'_>) -> Check<()> {
+    #[cfg(not(os_vfs_ext4_data))]
     let child = child_inode(volume, sb, number, false, out.limit, out.data_extents)?;
+    #[cfg(os_vfs_ext4_data)]
+    let (child, leaf) = {
+        let index = inode_block(sb, number)?;
+        let table = volume.block(0, index)?;
+        let child = inode(table, sb, number, false, out.limit, out.data_extents)?;
+        // The next block read invalidates this loan. Only the explicit
+        // data provider retains the checked inode for a second look.
+        let leaf = if out.data_extents {
+            let offset = ((number - 1) % 16) as usize * 256;
+            Some((index, offset, field::<256>(table, offset)?))
+        } else { None };
+        (child, leaf)
+    };
     if child.mode & 0xe00 != 0 || child.mode & 4 == 0 { return Err(NotPublic); }
     let blocks = [child.block, child.second];
     let plan = blocks.get(..child.blocks as usize).ok_or(Corrupt)?;
@@ -510,6 +524,11 @@ fn read_child(volume: &mut Volume<'_>, sb: &Super, gd: &Group, route: &Route,
         target = rest;
     }
     if !target.is_empty() { return Err(Corrupt); }
+    #[cfg(os_vfs_ext4_data)]
+    if let Some((index, offset, before)) = leaf {
+        let again = volume.block(0, index)?.get(offset..offset + 256).ok_or(Corrupt)?;
+        if before.iter().zip(again).any(|(a, b)| a != b) { return Err(Identity); }
+    }
     *out.info = FileInfo { uuid: sb.uuid, inode: number, uid: child.uid, gid: child.gid,
                            mode: child.mode, size: child.size };
     Ok(())
