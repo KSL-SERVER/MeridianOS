@@ -25,6 +25,8 @@ struct os_sched_result {
     char trace[7];
     uint64_t reclaimed, idle_runs, ticks;
 };
+/* A guarded caller or failed pair admission returns false with zero
+ * output. A partial pair never runs or contributes to the join count. */
 bool os_scheduler_demo(struct os_sched_result *result);
 
 typedef void (*os_thread_entry)(void *argument);

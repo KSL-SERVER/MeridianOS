@@ -165,6 +165,8 @@ static void require_no_mutexes(const struct thread *t) {
     }
 }
 
+/* Cold allocation path: never executed during a context switch. */
+__attribute__((cold))
 static struct thread *prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
                               uint32_t priority, uint32_t stack_pages) {
     // The scheduler owns the BSP with IRQs masked, including during join.
@@ -500,6 +502,8 @@ static os_thread_id create_locked(const char *name, os_thread_entry entry, void 
     return 0;
 }
 
+/* Keep validation and the IRQ boundary shared by all public constructors. */
+__attribute__((noinline))
 static os_thread_id create(const char *name, os_thread_entry entry, void *arg,
                            uint32_t priority, uint32_t stack_pages) {
     if (!os_thread_current_v1() || !name || !*name || !entry ||
@@ -657,6 +661,23 @@ _Noreturn void os_thread_exit(void) {
     os_panic("exited thread resumed");
 }
 
+/* Only a joined worker or a private creation rolled back before IRQs
+ * were restored: the stack is inactive and no new waiter can observe it. */
+static void release_worker_locked(struct thread *target) {
+    const unsigned group = target->slot / GROUP_SLOTS, index = target->slot % GROUP_SLOTS;
+    struct thread_group *g = groups[group];
+    const struct os_kvmem_v1 stack = target->stack;
+    g->slots[index] = NULL;
+    g->occupied &= ~(UINT32_C(1) << index);
+    if (!os_kstack_free_locked_v1(stack) || !os_slab_free_locked_v1(target))
+        os_panic("invalid thread resource ownership");
+    worker_stack_pages -= (unsigned)stack.pages;
+    if (group && !g->occupied) {
+        groups[group] = NULL;
+        if (!os_slab_free_locked_v1(g)) os_panic("invalid thread group release");
+    }
+}
+
 static enum os_join_result_v1 join_locked(os_thread_id id, uint64_t deadline) {
     struct thread *target = lookup(id);
     if (!target || target == current || target->slot < FIRST_WORKER) return OS_JOIN_INVALID;
@@ -681,20 +702,7 @@ static enum os_join_result_v1 join_locked(os_thread_id id, uint64_t deadline) {
     if (target->state != EXITED) os_panic("premature join wakeup");
     require_no_mutexes(target);
     check_stack(target);
-    /* No thread can still be running on this stack. Invalidate the ID and
-     * release the slot for subsequent creation, never from exit itself. */
-    const unsigned group = target->slot / GROUP_SLOTS, index = target->slot % GROUP_SLOTS;
-    struct thread_group *g = groups[group];
-    const struct os_kvmem_v1 stack = target->stack;
-    g->slots[index] = NULL;
-    g->occupied &= ~(UINT32_C(1) << index);
-    if (!os_kstack_free_locked_v1(stack) || !os_slab_free_locked_v1(target))
-        os_panic("invalid thread resource ownership");
-    worker_stack_pages -= (unsigned)stack.pages;
-    if (group && !g->occupied) {
-        groups[group] = NULL;
-        if (!os_slab_free_locked_v1(g)) os_panic("invalid thread group release");
-    }
+    release_worker_locked(target);
     ++reclaimed;
     return OS_JOIN_RECLAIMED;
 }
@@ -749,12 +757,22 @@ bool os_scheduler_demo(struct os_sched_result *result) {
     *result = (struct os_sched_result){0};
     struct demo demo = {.result = result};
     const uint64_t before = reclaimed;
-    os_thread_id a = os_thread_create("A", record_turns, &demo);
-    os_thread_id b = os_thread_create("B", record_turns, &demo);
-    bool joined_a = os_thread_join(a);
-    bool joined_b = os_thread_join(b);
+    if (current->slice.depth) return false;
+    /* Commit this pair together. Neither ID can escape to a dispatcher
+     * or a lookup caller before both workers are ready. */
+    os_interrupts_disable();
+    const os_thread_id a = create_locked("A", record_turns, &demo, 0, OS_STACK_MIN_PAGES_V1);
+    const os_thread_id b = a ? create_locked("B", record_turns, &demo, 0, OS_STACK_MIN_PAGES_V1) : 0;
+    if (a && !b) {
+        release_worker_locked(lookup(a));
+        next_id = a; /* No ID was published; neither was reclaimed. */
+    }
+    os_arch_interrupts_enable_v1();
+    if (!b) return false;
     /* Never return while a worker could still reference this stack frame. */
-    if ((a && !joined_a) || (b && !joined_b)) os_panic("scheduler demo join failed");
+    const bool joined_a = os_thread_join(a);
+    const bool joined_b = os_thread_join(b);
+    if (!joined_a || !joined_b) os_panic("scheduler demo join failed");
     result->reclaimed = reclaimed - before;
     const uint64_t idle_before = systems[IDLE].dispatches;
     const uint64_t start = os_ticks();
