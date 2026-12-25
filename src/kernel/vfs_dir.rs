@@ -124,7 +124,7 @@ pub unsafe extern "C" fn os_vfs_open_dir_path_impl_v1(
             vfs_trial::revoke_on_failure(&mut state.trial, rc);
             return rc;
         }
-        match legacy_route(state, path) {
+        match legacy_route(path) {
             Ok((backend, path)) => legacy_capture(state, owner, backend, path, out),
             Err(IS_DIR) => UNSUPPORTED, // /mnt is a synthetic routing anchor
             Err(rc) => rc,

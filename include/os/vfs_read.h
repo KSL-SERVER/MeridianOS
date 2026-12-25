@@ -143,9 +143,10 @@ struct os_vfs_module_v1 {
      * mount_data(1) checks readiness only; it does not start the backend,
      * attach a disk, write, or create a directory. Failed enable leaves the
      * route disabled. mount_data(0) disables the route. VFS stop resets it.
-     * Routing changes do not invalidate existing immutable snapshots.
-     * The route never pins the backend; once enabled it targets only that
-     * service and returns errors if it becomes unavailable. */
+     * Successful FAT32 stop also disables the route; a refused stop does
+     * not. Remounting always requires another explicit enable. Routing
+     * changes do not invalidate existing immutable snapshots. The route
+     * never pins the backend and does not replace its health checks. */
     int32_t (*open_path)(uint64_t owner, uint32_t flags, const char *path,
                          uint32_t len, struct os_vfs_opened_v1 *out);
     int32_t (*mount_data)(uint32_t enable);

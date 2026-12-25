@@ -836,9 +836,11 @@ static bool fat_init(void *ctx, const struct os_module_iface_v1 *const *deps, si
     const struct storage_module_v1 *blk = (const struct storage_module_v1 *)deps[1];
     return blk->data && os_fat32_mount_v1(blk->data());
 }
+extern void os_vfs_data_stopped_v1(void);
 static void fat_fini(void *ctx) {
     (void)ctx;
     os_fat32_unmount_v1();
+    os_vfs_data_stopped_v1();
 }
 #endif
 

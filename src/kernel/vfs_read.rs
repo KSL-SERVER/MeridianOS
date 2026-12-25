@@ -141,7 +141,6 @@ impl Slot {
 
 struct State {
     issued: u64,
-    data_mounted: bool,
     trial: Trial,
     binding: Binding,
     dirs: [vfs_dir::Slot; vfs_dir::HANDLES],
@@ -159,7 +158,7 @@ struct Cell(UnsafeCell<State>);
 // serialized context as the module registry and filesystem backends.
 unsafe impl Sync for Cell {}
 static STATE: Cell = Cell(UnsafeCell::new(State {
-    issued: 0, data_mounted: false, trial: Trial::EMPTY, binding: Binding::EMPTY,
+    issued: 0, trial: Trial::EMPTY, binding: Binding::EMPTY,
     slots: [const { Slot::EMPTY }; HANDLES],
     #[cfg(os_vfs_ext4_data)]
     data: [0; EXT4_DATA_MAX],
@@ -170,6 +169,15 @@ static STATE: Cell = Cell(UnsafeCell::new(State {
     watch: vfs_ramfs_watch::Watches::EMPTY,
 }));
 static LOCK: AtomicBool = AtomicBool::new(false);
+// Not a provider reference or a memory-publication flag. Enable, lookup and
+// provider stop share the serialized BSP contract. The registry can clear
+// this latch without taking the VFS lock or altering any retained snapshot.
+static DATA_MOUNTED: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn os_vfs_data_stopped_v1() {
+    DATA_MOUNTED.store(false, Ordering::Relaxed);
+}
 
 fn try_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
     if LOCK.swap(true, Ordering::Acquire) { return None; }
@@ -217,7 +225,7 @@ pub extern "C" fn os_vfs_reset_v1() {
     // Registry callbacks are serialized with all VFS callers. Keep the
     // issuance counter across stops; fail closed rather than wrap.
     let _ = with_state(|state| {
-        state.data_mounted = false;
+        DATA_MOUNTED.store(false, Ordering::Relaxed);
         state.trial = Trial::EMPTY;
         // An explicit binding is a namespace policy, not a descriptor.
         // Leave it latched but dead after stop/restart until explicit unbind.
@@ -381,12 +389,10 @@ pub extern "C" fn os_vfs_mount_data_v1(enable: u32) -> i32 {
     if enable > 1 { return INVALID; }
     with_state(|state| {
         if state.binding.active() { return BUSY; }
-        if enable == 0 {
-            state.data_mounted = false;
-            return OK;
-        }
-        let status = if unsafe { os_vfs_root_ready_v1() } { probe_data() } else { UNAVAILABLE };
-        state.data_mounted = status == OK;
+        let status = if enable == 0 { OK }
+            else if unsafe { os_vfs_root_ready_v1() } { probe_data() }
+            else { UNAVAILABLE };
+        DATA_MOUNTED.store(enable != 0 && status == OK, Ordering::Relaxed);
         status
     })
 }
@@ -415,7 +421,7 @@ pub unsafe extern "C" fn os_vfs_open_path_impl_v1(
         if state.binding.active() {
             return vfs_trial::open_bound(state, owner, path, out, read);
         }
-        match legacy_route(state, path) {
+        match legacy_route(path) {
             Ok((DATA, [b'/'])) => match probe_data() { OK => IS_DIR, rc => rc },
             Ok((backend, target)) => snapshot_open(state, owner, backend, target, out),
             Err(rc) => rc,
@@ -423,14 +429,17 @@ pub unsafe extern "C" fn os_vfs_open_path_impl_v1(
     })
 }
 
-fn legacy_route<'a>(state: &State, path: &'a [u8]) -> Result<(u32, &'a [u8]), i32> {
+fn legacy_route(path: &[u8]) -> Result<(u32, &[u8]), i32> {
     if !unsafe { os_vfs_root_ready_v1() } { return Err(UNAVAILABLE); }
-    if matches!(path, [b'/', b'm', b'n', b't']) { return Err(IS_DIR); }
+    if path == b"/mnt" { return Err(IS_DIR); }
     if let Some(suffix) = path.strip_prefix(DATA_PATH) {
-        if suffix.is_empty() || suffix.first() == Some(&b'/') {
-            if !state.data_mounted { return Err(UNAVAILABLE); }
-            return Ok((DATA, if suffix.is_empty() { b"/" } else { suffix }));
-        }
+        let target = match suffix {
+            [] => b"/",
+            [b'/', ..] => suffix,
+            _ => return Ok((RAMFS, path)),
+        };
+        return if DATA_MOUNTED.load(Ordering::Relaxed) { Ok((DATA, target)) }
+               else { Err(UNAVAILABLE) };
     }
     Ok((RAMFS, path))
 }
@@ -470,7 +479,7 @@ unsafe fn write_file_path(mode: u32, path: *const u8, len: u32,
         // Even a revoked or stopped binding protects the namespace.
         // Mutations must not inspect media or resurrect the RAMFS root.
         if state.binding.active() { return READ_ONLY; }
-        match legacy_route(state, path) {
+        match legacy_route(path) {
             Ok((RAMFS, target)) => {
                 #[cfg(os_ramfs_conditional)]
                 if let Some(want) = _expected {
