@@ -359,7 +359,7 @@ S3-USER 负责 Ring 3、ELF 装载与内核 syscall 边界。S3-RUNTIME 提供�
 - [ ] 覆盖跨进程授权、满队列、重复服务、服务崩溃、消息长度异常和资源清理。
 - 验收：见文末验收一节。
 
-可选 IPC_RECV_WORKER 只将一条可信内核 RECV 授权绑到一个确切存活的协作 worker，旧接收入口也核对实际调用线程，未加入用户态或内存视图投递。
+可选 IPC_RECV_WORKER 支持将可信内核 RECV、SEND 授权分别绑到确切存活的协作 worker，收发和对应的读写事件订阅均核对实际调用线程，未加入用户态或内存视图投递。
 默认关闭的 `IPC_CLOCK_QUERY=1` 提供维护 TTY 的单次只读 `ipc-clock begin|status|cancel`：同一 VT 在事件集合中同时核对可读就绪和匹配的异步完成记录，再显式取回既有单调时钟的真实工作线程 FIFO 回复；另一 VT 无法收取或取消。不改变原 uptime、不构成通用服务或跨进程 IPC。
 
 ### S3-EVENT：统一等待与异步 I/O（3A-2 起，待完成）

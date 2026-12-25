@@ -33,8 +33,19 @@ const _: () = assert!(size_of::<Token>() == 16 && size_of::<Message>() == 72 &&
 const ZERO: Message = Message { bytes: 0, reserved: 0, data: [0; BYTES] };
 
 #[derive(Clone, Copy)]
-struct Grant { principal: u64, token: u64 }
-const NO_GRANT: Grant = Grant { principal: 0, token: 0 };
+struct Grant {
+    principal: u64,
+    token: u64,
+    // Part of the grant, not the FIFO: revoke and retirement clear
+    // the binding in the same assignment as the token and identity.
+    #[cfg(os_ipc_recv_worker)]
+    worker: u64,
+}
+const NO_GRANT: Grant = Grant {
+    principal: 0, token: 0,
+    #[cfg(os_ipc_recv_worker)]
+    worker: 0,
+};
 
 #[cfg(os_ipc_events)]
 const EVENT_READABLE: u32 = 1;
@@ -95,8 +106,6 @@ struct Endpoint {
     owner: u64,
     sender: Grant,
     receiver: Grant,
-    #[cfg(os_ipc_recv_worker)]
-    receiver_worker: u64,
     head: usize,
     count: usize,
     queue: [Message; DEPTH],
@@ -111,8 +120,6 @@ impl Endpoint {
     const fn empty() -> Self {
         Self {
             token: 0, owner: 0, sender: NO_GRANT, receiver: NO_GRANT,
-            #[cfg(os_ipc_recv_worker)]
-            receiver_worker: 0,
             head: 0, count: 0, queue: [ZERO; DEPTH],
             #[cfg(os_ipc_events)]
             watch: NO_WATCH,
@@ -132,8 +139,6 @@ impl Endpoint {
     fn retire_receiver(&mut self) {
         self.clear();
         self.receiver = NO_GRANT;
-        #[cfg(os_ipc_recv_worker)]
-        { self.receiver_worker = 0; }
         #[cfg(os_ipc_events)]
         self.publish(EVENT_CLOSED);
         #[cfg(os_ipc_writable)]
@@ -267,9 +272,9 @@ impl Store {
         if grant == 0 || live.token != grant { return Err(STALE); }
         if live.principal != who { return Err(DENIED); }
         #[cfg(os_ipc_recv_worker)]
-        if direction == 2 && ep.receiver_worker != 0 {
-            if !unsafe { os_scheduler_coop_worker_live_v1(ep.receiver_worker) } { return Err(STALE); }
-            if ep.receiver_worker != unsafe { os_thread_current_v1() } { return Err(DENIED); }
+        if live.worker != 0 {
+            if !unsafe { os_scheduler_coop_worker_live_v1(live.worker) } { return Err(STALE); }
+            if live.worker != unsafe { os_thread_current_v1() } { return Err(DENIED); }
         }
         Ok(ep)
     }
@@ -327,7 +332,22 @@ pub extern "C" fn os_ipc_grant_v1(owner: u64, endpoint: u64, peer: u64, dir: u32
         let id = s.issued.checked_add(1).ok_or(LIMIT)?;
         let entry = s.owned(owner, endpoint)?.grant(dir)?;
         if entry.token != 0 { return Err(BUSY); }
-        *entry = Grant { principal: peer, token: id };
+        *entry = Grant { principal: peer, token: id, ..NO_GRANT };
+        s.issued = id;
+        Ok(id)
+    }))
+}
+
+#[cfg(os_ipc_recv_worker)]
+fn grant_worker(owner: u64, endpoint: u64, peer: u64, worker: u64, dir: u32) -> Token {
+    token(guarded(|s| {
+        s.live(peer)?;
+        let id = s.issued.checked_add(1).ok_or(LIMIT)?;
+        let entry = s.owned(owner, endpoint)?.grant(dir)?;
+        if entry.token != 0 { return Err(BUSY); }
+        if worker == 0 { return Err(INVALID); }
+        if !unsafe { os_scheduler_coop_worker_live_v1(worker) } { return Err(STALE); }
+        *entry = Grant { principal: peer, token: id, worker };
         s.issued = id;
         Ok(id)
     }))
@@ -337,18 +357,14 @@ pub extern "C" fn os_ipc_grant_v1(owner: u64, endpoint: u64, peer: u64, dir: u32
 #[no_mangle]
 pub extern "C" fn os_ipc_grant_worker_recv_v1(owner: u64, endpoint: u64, peer: u64,
                                               worker: u64) -> Token {
-    token(guarded(|s| {
-        s.live(peer)?;
-        let id = s.issued.checked_add(1).ok_or(LIMIT)?;
-        let ep = s.owned(owner, endpoint)?;
-        if ep.receiver.token != 0 { return Err(BUSY); }
-        if worker == 0 { return Err(INVALID); }
-        if !unsafe { os_scheduler_coop_worker_live_v1(worker) } { return Err(STALE); }
-        ep.receiver = Grant { principal: peer, token: id };
-        ep.receiver_worker = worker;
-        s.issued = id;
-        Ok(id)
-    }))
+    grant_worker(owner, endpoint, peer, worker, 2)
+}
+
+#[cfg(os_ipc_recv_worker)]
+#[no_mangle]
+pub extern "C" fn os_ipc_grant_worker_send_v1(owner: u64, endpoint: u64, peer: u64,
+                                              worker: u64) -> Token {
+    grant_worker(owner, endpoint, peer, worker, 1)
 }
 
 #[no_mangle]

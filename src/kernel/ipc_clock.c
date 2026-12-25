@@ -271,16 +271,20 @@ uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
         if (!ipc_token(&job.party[i],os_ipc_register_v1())) goto failed;
     for (unsigned i=0; i<2; ++i) {
         if (!ipc_token(&job.fifo[i],os_ipc_open_v1(job.party[0])) ||
-            !event_token(&job.set[i],os_event_open_v1(job.party[i^1])) ||
-            !ipc_token(&job.send[i],os_ipc_grant_v1(job.party[0],job.fifo[i],job.party[i],OS_IPC_SEND_V1)))
+            !event_token(&job.set[i],os_event_open_v1(job.party[i^1])))
             goto failed;
     }
-    if (!event_token(&job.delivery,os_event_add_v1(job.party[0],job.set[REPLY],job.party[1])) ||
+    if (!ipc_token(&job.send[REQUEST],os_ipc_grant_v1(job.party[0],job.fifo[REQUEST],job.party[0],OS_IPC_SEND_V1)) ||
+        !event_token(&job.delivery,os_event_add_v1(job.party[0],job.set[REPLY],job.party[1])) ||
         !ipc_token(&job.recv[REPLY],os_ipc_grant_v1(job.party[0],job.fifo[REPLY],job.party[0],OS_IPC_RECV_V1)) ||
         !ipc_token(&job.source[REPLY],os_ipc_watch_readable_v1(job.party[0],job.fifo[REPLY],job.recv[REPLY],job.party[0],job.set[REPLY])))
         goto failed;
     job.worker=os_thread_create("ipc-clock",clock_worker,0);
-    if (!job.worker || !ipc_token(&job.recv[REQUEST],os_ipc_grant_worker_recv_v1(job.party[0],job.fifo[REQUEST],job.party[1],job.worker)))
+    /* No ambient reply grant, even during admission. The same worker
+     * must receive the request and send the sample before it exits. */
+    if (!job.worker ||
+        !ipc_token(&job.recv[REQUEST],os_ipc_grant_worker_recv_v1(job.party[0],job.fifo[REQUEST],job.party[1],job.worker)) ||
+        !ipc_token(&job.send[REPLY],os_ipc_grant_worker_send_v1(job.party[0],job.fifo[REPLY],job.party[1],job.worker)))
         goto failed;
 #if OS_SERVICE_RETRY_POLICY
     /* The start acknowledgement means all resources are bound, not that
@@ -310,8 +314,8 @@ void os_ipc_clock_poll_v1(uint32_t vt) {
     else if (atomic_load_explicit(&job.done,memory_order_acquire)) {
         if (!reap() || job.phase==QUARANTINE) return;
         struct os_event_poll_v1 event=events(REPLY,false);
-        /* Receive under the console's independent grant only; the worker's
-         * sender retirement does not clear its committed reply. */
+        /* Exit ends the worker's authority to send, not the lifetime
+         * of its committed reply. The console has an independent RECV. */
         struct os_ipc_read_v1 r={0};
         if (readable(event,REPLY)) r=os_ipc_receive_v1(job.party[0],job.fifo[REPLY],job.recv[REPLY]);
         bool valid=r.status==OS_IPC_OK && r.message.bytes==REPLY_BYTES && decode(r.message.data)==job.generation;

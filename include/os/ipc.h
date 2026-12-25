@@ -43,6 +43,13 @@ struct os_ipc_token_v1 os_ipc_grant_v1(uint64_t owner, uint64_t endpoint,
  * replacement must be created explicitly. Unbound grants are unchanged. */
 struct os_ipc_token_v1 os_ipc_grant_worker_recv_v1(uint64_t owner, uint64_t endpoint,
                                                   uint64_t peer, uint64_t worker);
+/* Same opt-in and worker admission rules, for SEND only. Send and
+ * writable-watch registration check the bound worker. Its exit makes
+ * them STALE, but does not withdraw committed messages, close watches
+ * or free the grant. The owner still explicitly revokes or closes;
+ * revoking SEND closes its write source and preserves queued data. */
+struct os_ipc_token_v1 os_ipc_grant_worker_send_v1(uint64_t owner, uint64_t endpoint,
+                                                  uint64_t peer, uint64_t worker);
 uint32_t os_ipc_revoke_v1(uint64_t owner, uint64_t endpoint, uint32_t direction);
 /* Both grants must be live to send. Revoke/retire of the receiver clears
  * pending data; revoke/retire of the sender preserves committed messages.
