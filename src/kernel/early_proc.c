@@ -8,8 +8,14 @@
 
 _Static_assert(sizeof(struct os_early_prepared_v1) == 16 &&
                sizeof(struct os_early_result_v1) == 16 &&
+               sizeof(struct os_early_wait_v1) == 24 &&
+               offsetof(struct os_early_wait_v1, result) == 8 &&
                sizeof(struct os_early_proc_view_v1) == 40 &&
                offsetof(struct os_early_proc_view_v1, result) == 24, "early process ABI");
+
+static bool same_result(struct os_early_result_v1 a, struct os_early_result_v1 b) {
+    return a.reason == b.reason && a.value == b.value && a.cpl == b.cpl && a.ticks == b.ticks;
+}
 
 #if OS_IPC_ENDPOINTS
 /* A single trusted kernel observer; nothing in this record is mapped into
@@ -103,8 +109,7 @@ static void watch_drain(const uint64_t ids[2]) {
         for (size_t j = 0; j < sizeof note; ++j) dst[j] = got.message.data[j];
         const struct os_early_proc_view_v1 record = os_early_proc_query_v1(ids[i]);
         if (record.state != OS_EARLY_EXITED || note.id != ids[i] ||
-            note.result.reason != record.result.reason || note.result.value != record.result.value ||
-            note.result.cpl != record.result.cpl || note.result.ticks != record.result.ticks)
+            !same_result(note.result, record.result))
             os_panic("early IPC exit summary mismatch");
         os_log("EARLY-IPC: id="); os_log_uint(ids[i]);
         os_log(" exit observed after sender retirement\n");
@@ -192,7 +197,9 @@ void os_early_proc_boot_v1(const struct os_boot_info *boot) {
         const struct os_early_proc_view_v1 r = os_early_proc_query_v1(ids[i]);
         if (r.id != ids[i] || r.state != OS_EARLY_EXITED) os_panic("early process exit record");
         report_exit(r);
-        if (!os_early_proc_reap_v1(ids[i])) os_panic("early process still owns frames");
+        const struct os_early_wait_v1 wait = os_early_proc_try_wait_v1(ids[i]);
+        if (wait.status != OS_EARLY_WAIT_OK) os_panic("early process still owns frames");
+        if (!same_result(wait.result, r.result)) os_panic("early process wait mismatch");
         os_log("EARLY-PROC: id="); os_log_uint(ids[i]); os_log(" reaped; frames released\n");
     }
     if (os_pages_free() != before) os_panic("early process frame accounting");

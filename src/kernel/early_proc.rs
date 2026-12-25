@@ -8,6 +8,10 @@ const CAPACITY: usize = 2;
 const PREPARED: u32 = 1;
 const RUNNING: u32 = 2;
 const EXITED: u32 = 3;
+const WAIT_OK: u32 = 0;
+const WAIT_INVALID: u32 = 1;
+const WAIT_PENDING: u32 = 2;
+const WAIT_RETRY: u32 = 3;
 const CONTEXT: u32 = 1;
 const BAD_IMAGE: u32 = 2;
 const QUOTA: u32 = 3;
@@ -32,13 +36,15 @@ pub struct Prepared { id: u64, status: u32, reserved: u32 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct View { id: u64, root: u64, state: u32, reserved: u32, result: Result }
+#[repr(C)]
+pub struct Wait { status: u32, reserved: u32, result: Result }
 const _: () = assert!(size_of::<Image>() == 16 && size_of::<Space>() == 16 &&
     size_of::<Created>() == 24 && size_of::<Layout>() == 40 && size_of::<Prepared>() == 16 &&
-    size_of::<Result>() == 16 && size_of::<View>() == 40);
+    size_of::<Result>() == 16 && size_of::<View>() == 40 && size_of::<Wait>() == 24);
 
 #[derive(Clone, Copy)]
-struct Record { state: u32, space: Space, root: u64, result: Result }
-const EMPTY: Record = Record { state: 0, space: Space { owner: ptr::null(), token: 0 },
+struct Record { supervisor: u64, state: u32, space: Space, root: u64, result: Result }
+const EMPTY: Record = Record { supervisor: 0, state: 0, space: Space { owner: ptr::null(), token: 0 },
     root: 0, result: Result { reason: 0, value: 0, cpl: 0, ticks: 0 } };
 static OWNERS: [u8; CAPACITY] = [0; CAPACITY];
 static mut RECORDS: [Record; CAPACITY] = [EMPTY; CAPACITY];
@@ -46,6 +52,7 @@ static mut ISSUED: usize = 0;
 
 extern "C" {
     fn os_scheduler_service_context_v1() -> bool;
+    fn os_thread_current_v1() -> u64;
     fn os_boot_get_early_v1(boot: *const c_void, out: *mut Image) -> *const c_char;
     fn os_user_space_create_v1(owner: *const c_void, data: *const u8, bytes: usize) -> Created;
     fn os_user_space_query_v1(space: Space) -> Layout;
@@ -66,10 +73,25 @@ fn slot(id: u64) -> Option<*mut Record> {
     Some(unsafe { ptr::addr_of_mut!(RECORDS).cast::<Record>().add(id as usize - 1) })
 }
 
+// The trusted launcher is the supervisor, not a PID supplied by the
+// sample. The console outlives every child and never blocks on itself.
+unsafe fn supervisor() -> u64 {
+    if os_scheduler_service_context_v1() { os_thread_current_v1() } else { 0 }
+}
+
+unsafe fn owned(id: u64) -> Option<(*mut Record, Record)> {
+    let caller = supervisor();
+    if caller == 0 { return None; }
+    let p = slot(id)?;
+    let r = p.read();
+    (r.supervisor == caller && r.state != 0).then_some((p, r))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn os_early_proc_prepare_v1(boot: *const c_void) -> Prepared {
     let err = |status| Prepared { id: 0, status, reserved: 0 };
-    if !os_scheduler_service_context_v1() { return err(CONTEXT); }
+    let supervisor = supervisor();
+    if supervisor == 0 { return err(CONTEXT); }
     let i = ISSUED;
     let Some(owner) = OWNERS.get(i) else { return err(QUOTA); };
     if boot.is_null() { return err(BAD_IMAGE); }
@@ -82,7 +104,8 @@ pub unsafe extern "C" fn os_early_proc_prepare_v1(boot: *const c_void) -> Prepar
     let id = (i + 1) as u64;
     let Some(p) = slot(id) else { os_panic(c"early process id".as_ptr()); };
     if (*p).state != 0 { os_panic(c"early process record occupied".as_ptr()); }
-    p.write(Record { state: PREPARED, space: c.space, root: layout.root, result: EMPTY.result });
+    p.write(Record { supervisor, state: PREPARED, space: c.space,
+                     root: layout.root, result: EMPTY.result });
     ISSUED = i + 1;
     os_early_proc_ipc_admit_v1(id);
     Prepared { id, status: 0, reserved: 0 }
@@ -118,9 +141,7 @@ unsafe fn run_sample(id: u64, saved: Record) -> Result {
 
 #[no_mangle]
 pub unsafe extern "C" fn os_early_proc_run_v1(id: u64) -> bool {
-    if !os_scheduler_service_context_v1() { return false; }
-    let Some(p) = slot(id) else { return false; };
-    let saved = p.read();
+    let Some((p, saved)) = owned(id) else { return false; };
     if saved.state != PREPARED { return false; }
     p.write(Record { state: RUNNING, ..saved });
     let result = run_sample(id, saved);
@@ -136,19 +157,27 @@ pub unsafe extern "C" fn os_early_proc_run_v1(id: u64) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn os_early_proc_query_v1(id: u64) -> View {
-    if !os_scheduler_service_context_v1() { return View::default(); }
-    let Some(p) = slot(id) else { return View::default(); };
-    let r = p.read();
-    if r.state == 0 { return View::default(); }
+    let Some((_, r)) = owned(id) else { return View::default(); };
     View { id, root: r.root, state: r.state, reserved: 0, result: r.result }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn os_early_proc_reap_v1(id: u64) -> bool {
-    if !os_scheduler_service_context_v1() { return false; }
-    let Some(p) = slot(id) else { return false; };
-    let r = p.read();
-    if r.state != EXITED || !os_user_space_destroy_v1(r.space) { return false; }
+pub unsafe extern "C" fn os_early_proc_try_wait_v1(id: u64) -> Wait {
+    let err = |status| Wait { status, reserved: 0, result: EMPTY.result };
+    let Some((p, r)) = owned(id) else { return err(WAIT_INVALID); };
+    match r.state {
+        PREPARED | RUNNING => return err(WAIT_PENDING),
+        EXITED => (),
+        _ => return err(WAIT_INVALID),
+    }
+    // The inactive-space owner and generation are checked before releasing
+    // any frames. On failure the supervisor retains the whole exit record.
+    if !os_user_space_destroy_v1(r.space) { return err(WAIT_RETRY); }
     p.write(EMPTY);
-    true
+    Wait { status: WAIT_OK, reserved: 0, result: r.result }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_early_proc_reap_v1(id: u64) -> bool {
+    os_early_proc_try_wait_v1(id).status == WAIT_OK
 }
