@@ -139,3 +139,66 @@ pub extern "C" fn os_time_zone_v1(utc_ns: u64, name: Name) -> Offset {
     let add = saving(minutes as i32, standard, rules);
     Offset { status: OK, offset_minutes: standard + add, is_dst: u32::from(add != 0) }
 }
+
+#[repr(C)]
+pub struct Local {
+    year: u32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    nanosecond: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Matches {
+    status: u32,
+    count: u32,
+    first_utc_ns: u64,
+    second_utc_ns: u64,
+}
+
+const _: () = assert!(size_of::<Local>() == 28 && size_of::<Matches>() == 24);
+const GAP: u32 = 4;
+
+#[no_mangle]
+pub extern "C" fn os_time_zone_resolve_v1(local: Local, name: Name) -> Matches {
+    let fail = |status| Matches { status, ..Matches::default() };
+    let Some((standard, rules)) = lookup(&name) else { return fail(INVALID); };
+    if local.year == 0 || local.day == 0 || local.day > month_days(local.year, local.month)
+        || local.hour >= 24 || local.minute >= 60 || local.second >= 60
+        || local.nanosecond >= 1_000_000_000 {
+        return fail(INVALID);
+    }
+    // UTC endpoints can cross a local year boundary in either direction.
+    if !(1999..=2100).contains(&local.year) { return fail(RANGE); }
+    let mut day = FIRST_DAY - 365 + local.day as i32 - 1; // 1999 was not leap.
+    for year in 1999..local.year { day += 365 + i32::from(leap(year)); }
+    for month in 1..local.month { day += month_days(local.year, month) as i32; }
+    let base = day * DAY + local.hour as i32 * 60 + local.minute as i32 - standard;
+    let start = FIRST_DAY * DAY;
+    let end = END_DAY * DAY;
+    // Try the larger saving first so a fold is always in UTC order.
+    let mut add = match rules { Rules::Fixed => 0, Rules::LordHowe => 30, _ => 60 };
+    let mut out = Matches::default();
+    loop {
+        let utc = base - add;
+        if (start..end).contains(&utc) && saving(utc, standard, rules) == add {
+            let ns = (utc as u64 * 60 + u64::from(local.second)) * 1_000_000_000
+                + u64::from(local.nanosecond);
+            if out.count == 0 { out.first_utc_ns = ns; } else { out.second_utc_ns = ns; }
+            out.count += 1;
+        }
+        if add == 0 { break; }
+        add = 0;
+    }
+    if out.count == 0 {
+        // Use actual offsets at the UTC endpoints: January can be daylight time.
+        let first = start + saving(start, standard, rules);
+        let limit = end + saving(end - 1, standard, rules);
+        return fail(if (first..limit).contains(&base) { GAP } else { RANGE });
+    }
+    out
+}
