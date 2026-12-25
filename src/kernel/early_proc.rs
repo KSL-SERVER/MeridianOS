@@ -42,11 +42,14 @@ const _: () = assert!(size_of::<Image>() == 16 && size_of::<Space>() == 16 &&
     size_of::<Created>() == 24 && size_of::<Layout>() == 40 && size_of::<Prepared>() == 16 &&
     size_of::<Result>() == 16 && size_of::<View>() == 40 && size_of::<Wait>() == 24);
 
+// The stable slot itself owns the inactive address space. Copies of the
+// record hold its generation, never an independently replaceable owner.
+// State zero hides a slot during creation and collection. The supervisor
+// stays nonzero while reserved, so a nested prepare cannot take it.
 #[derive(Clone, Copy)]
-struct Record { supervisor: u64, state: u32, space: Space, root: u64, result: Result }
-const EMPTY: Record = Record { supervisor: 0, state: 0, space: Space { owner: ptr::null(), token: 0 },
-    root: 0, result: Result { reason: 0, value: 0, cpl: 0, ticks: 0 } };
-static OWNERS: [u8; CAPACITY] = [0; CAPACITY];
+struct Record { supervisor: u64, state: u32, token: u64, root: u64, result: Result }
+const EMPTY: Record = Record { supervisor: 0, state: 0, token: 0, root: 0,
+    result: Result { reason: 0, value: 0, cpl: 0, ticks: 0 } };
 static mut RECORDS: [Record; CAPACITY] = [EMPTY; CAPACITY];
 static mut ISSUED: usize = 0;
 
@@ -66,11 +69,15 @@ extern "C" {
     fn os_early_proc_ipc_exit_v1(id: u64, result: Result);
 }
 
-// BSP console only, without yielding or asynchronous entry. Foreign calls
-// never borrow the ledger. Only the HAL uses a hardware transition context.
+// BSP console only, without yielding or asynchronous entry. The address
+// space service only compares owner pointers; no borrow crosses a call.
 fn slot(id: u64) -> Option<*mut Record> {
     if id == 0 || id > CAPACITY as u64 { return None; }
     Some(unsafe { ptr::addr_of_mut!(RECORDS).cast::<Record>().add(id as usize - 1) })
+}
+
+fn identity(p: *mut Record, token: u64) -> Space {
+    Space { owner: p.cast_const().cast(), token }
 }
 
 // The trusted launcher is the supervisor, not a PID supplied by the
@@ -92,29 +99,32 @@ pub unsafe extern "C" fn os_early_proc_prepare_v1(boot: *const c_void) -> Prepar
     let err = |status| Prepared { id: 0, status, reserved: 0 };
     let supervisor = supervisor();
     if supervisor == 0 { return err(CONTEXT); }
-    let i = ISSUED;
-    let Some(owner) = OWNERS.get(i) else { return err(QUOTA); };
+    let id = ISSUED as u64 + 1;
+    let Some(p) = slot(id) else { return err(QUOTA); };
+    if (*p).supervisor != 0 { return err(CONTEXT); }
     if boot.is_null() { return err(BAD_IMAGE); }
+    (*p).supervisor = supervisor;
+    let rollback = |status| { p.write(EMPTY); err(status) };
     let mut img = Image { data: ptr::null(), bytes: 0 };
-    if !os_boot_get_early_v1(boot, &mut img).is_null() { return err(BAD_IMAGE); }
-    let c = os_user_space_create_v1((owner as *const u8).cast(), img.data, img.bytes);
-    if c.status != 0 { return err(c.status); }
+    if !os_boot_get_early_v1(boot, &mut img).is_null() { return rollback(BAD_IMAGE); }
+    let c = os_user_space_create_v1(p.cast_const().cast(), img.data, img.bytes);
+    if c.status != 0 { return rollback(c.status); }
+    if c.space.owner != p.cast_const().cast() || c.space.token == 0 {
+        os_panic(c"early process invalid space identity".as_ptr());
+    }
     let layout = os_user_space_query_v1(c.space);
     if layout.root == 0 { os_panic(c"early process lost mapped space".as_ptr()); }
-    let id = (i + 1) as u64;
-    let Some(p) = slot(id) else { os_panic(c"early process id".as_ptr()); };
-    if (*p).state != 0 { os_panic(c"early process record occupied".as_ptr()); }
-    p.write(Record { supervisor, state: PREPARED, space: c.space,
-                     root: layout.root, result: EMPTY.result });
-    ISSUED = i + 1;
     os_early_proc_ipc_admit_v1(id);
+    p.write(Record { supervisor, state: PREPARED, token: c.space.token,
+                     root: layout.root, result: EMPTY.result });
+    ISSUED += 1;
     Prepared { id, status: 0, reserved: 0 }
 }
 
 // Only the baked-in sample uses this private mailbox. Kernel copies occur
 // before entry and after return on the kernel root, never in the trap.
-unsafe fn run_sample(id: u64, saved: Record) -> Result {
-    let layout = os_user_space_query_v1(saved.space);
+unsafe fn run_sample(id: u64, space: Space, root: u64) -> Result {
+    let layout = os_user_space_query_v1(space);
     let Some(va) = layout.stack_top.checked_sub(4097) else {
         os_early_copy_report_v1(id, 2);
         return Result::default();
@@ -123,13 +133,13 @@ unsafe fn run_sample(id: u64, saved: Record) -> Result {
     let b = 42 - a;
     let mut input = Buffer { data: [0; COPY_BYTES] };
     input.data[..4].copy_from_slice(&[a, b, 0, 0xa5]);
-    if layout.root != saved.root || os_user_copy_to_v1(saved.space, va, 4, input) != 0 {
+    if layout.root != root || os_user_copy_to_v1(space, va, 4, input) != 0 {
         os_early_copy_report_v1(id, 2);
         return Result::default();
     }
-    let result = os_x86_early_run_space_v1(saved.space);
+    let result = os_x86_early_run_space_v1(space);
     if result.reason == 1 { // OS_EARLY_EXIT, the existing private exit gate
-        let got = os_user_copy_from_v1(saved.space, va, 4);
+        let got = os_user_copy_from_v1(space, va, 4);
         let ok = got.status == 0 && got.bytes == 4 && result.value == 42 &&
             got.buffer.data[..4] == [42, b, a ^ b, 0xa5];
         os_early_copy_report_v1(id, if ok { 0 } else { 3 });
@@ -144,7 +154,7 @@ pub unsafe extern "C" fn os_early_proc_run_v1(id: u64) -> bool {
     let Some((p, saved)) = owned(id) else { return false; };
     if saved.state != PREPARED { return false; }
     p.write(Record { state: RUNNING, ..saved });
-    let result = run_sample(id, saved);
+    let result = run_sample(id, identity(p, saved.token), saved.root);
     // Unavailable hardware or RSP0 stack is a terminal skipped result,
     // distinct from successful status zero. This ID cannot run again.
     // The process never receives the IPC token. Submit and retire only
@@ -172,7 +182,11 @@ pub unsafe extern "C" fn os_early_proc_try_wait_v1(id: u64) -> Wait {
     }
     // The inactive-space owner and generation are checked before releasing
     // any frames. On failure the supervisor retains the whole exit record.
-    if !os_user_space_destroy_v1(r.space) { return err(WAIT_RETRY); }
+    (*p).state = 0;
+    if !os_user_space_destroy_v1(identity(p, r.token)) {
+        (*p).state = EXITED;
+        return err(WAIT_RETRY);
+    }
     p.write(EMPTY);
     Wait { status: WAIT_OK, reserved: 0, result: r.result }
 }
