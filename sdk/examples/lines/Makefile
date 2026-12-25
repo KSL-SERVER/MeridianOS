@@ -12,14 +12,16 @@ LIBS := lib/libmeridian_scope_v1.a lib/libmeridian_arena_v1.a lib/libmeridian_by
 OBJECTS := out/lines.o out/input.o out/lifetime.o out/fold.o
 
 .DELETE_ON_ERROR:
-.PHONY: all library
+.PHONY: all library tail
 all: out/normalize.o
 library: out/libexample_lines_v1.a
+tail: out/lines-tail.o
 
 out:
 	mkdir -p out
 
-out/lines.o out/input.o: out/%.o: %.c $(HEADERS) $(TARGET)/clang.rsp Makefile | out
+out/tail.o: arguments.h include/meridian/start_pack.h
+out/lines.o out/input.o out/tail.o: out/%.o: %.c $(HEADERS) $(TARGET)/clang.rsp Makefile | out
 	$(CLANG) @"$(TARGET)/clang.rsp" -std=c17 -Iinclude -c $< -o $@
 
 out/lifetime.o: lifetime.cpp $(HEADERS) $(TARGET)/clang.rsp $(TARGET)/cxx.rsp Makefile | out
@@ -28,8 +30,13 @@ out/lifetime.o: lifetime.cpp $(HEADERS) $(TARGET)/clang.rsp $(TARGET)/cxx.rsp Ma
 out/fold.o: fold.rs rust/bytes_v1.rs $(TARGET)/rustc.rsp Makefile | out
 	$(RUSTC) @"$(TARGET)/rustc.rsp" $< -o $@
 
-out/normalize.o: $(OBJECTS) $(LIBS) $(TARGET)/component.ld Makefile
-	$(LD_LLD) -m elf_x86_64 -r -static -T "$(TARGET)/component.ld" $(OBJECTS) $(LIBS) -o $@
+out/arguments.o: arguments.rs rust/bytes_v1.rs rust/start_data_v1.rs rust/start_pack_v1.rs \
+                 $(TARGET)/rustc.rsp Makefile | out
+	$(RUSTC) @"$(TARGET)/rustc.rsp" $< -o $@
+
+out/lines-tail.o: out/tail.o out/arguments.o
+out/normalize.o out/lines-tail.o: $(OBJECTS) $(LIBS) $(TARGET)/component.ld Makefile
+	$(LD_LLD) -m elf_x86_64 -r -static -T "$(TARGET)/component.ld" $(filter %.o,$^) $(LIBS) -o $@
 	@missing=$$($(NM) -u "$@") || exit 1; \
 	    if test -n "$$missing"; then printf '%s\n' "$$missing" >&2; exit 1; fi
 

@@ -38,6 +38,23 @@ nm -u normalize.o
 
 这只是静态组件的交叉编译目录。它不提供启动对象、系统调用、完整 libc、C++ 标准库、Rust 工具链或 Meridian OS 用户态运行环境。
 
+## 可选的 CLI 参数规划
+
+使用上一节的四个对象、目录和变量，可以再从同一份 sysroot 构建[参数规划与行尾转换示例](examples/lines/README.md#可选的-cli-参数规划)。只处理调用方提供的数据，不运行工具或访问文件。
+
+```sh
+cp "$EXAMPLE/arguments.h" "$EXAMPLE/arguments.rs" "$EXAMPLE/tail.c" .
+cp "$SHARE/rust/start_data_v1.rs" "$SHARE/rust/start_pack_v1.rs" rust/
+clang @"$TARGET/clang.rsp" -std=c17 --sysroot="$SYSROOT" \
+    -nostdlibinc -isystem=/usr/include -c tail.c -o tail.o
+rustc @"$TARGET/rustc.rsp" arguments.rs -o arguments.o
+ld.lld -m elf_x86_64 --sysroot="$SYSROOT" -L=/usr/lib -r -static \
+    -T "$TARGET/component.ld" lines.o input.o lifetime.o fold.o tail.o arguments.o \
+    -lmeridian_scope_v1 -lmeridian_arena_v1 -lmeridian_bytes_v1 -o lines-tail.o
+readelf -h lines-tail.o
+nm -u lines-tail.o
+```
+
 ## 静态 ELF 布局预览
 
 以下可选步骤只检查结构，不执行产物。用上一节的目录、源码和 `fold.o`，另行编译 C 和 C++。示例中的函数指针与字符串地址可能产生 32 位绝对重定位，不能直接把原来的 `normalize.o` 链接到 512 GiB。加 `-fpie` 是为了使用位置无关引用，最终布局仍是固定地址的 `ET_EXEC`。

@@ -856,9 +856,10 @@ $(SDK_BYTES_ARCHIVE): $(SDK_BYTES_OBJECTS)
 	mv -f "$@.tmp" "$@"
 
 # Standalone three-language project. Staging needs no Rust installation;
-# the copied project's own Makefile produces one relocatable ELF object.
+# the copied project builds standalone relocatable components.
 SDK_LINES := $(BUILD)/sdk-lines
-SDK_LINES_INPUTS := README.md lines.h lines.c input.c lifetime.cpp fold.rs
+SDK_LINES_INPUTS := README.md lines.h lines.c input.c lifetime.cpp fold.rs \
+                    arguments.h arguments.rs tail.c
 .PHONY: sdk-lines
 sdk-lines: sdk sdk-scope sdk-arena
 	@mkdir -p "$(SDK_LINES)/include/meridian" "$(SDK_LINES)/lib" "$(SDK_LINES)/rust" "$(SDK_LINES)/$(SDK_COMPONENT_DIR)"

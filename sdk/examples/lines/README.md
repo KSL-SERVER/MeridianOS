@@ -33,7 +33,7 @@ struct example_lines_result_v1 convert(unsigned char out[4])
 - 临时区容量为 1 到 65,536，至少覆盖输入字节数。空输入可用空源及零容量的空目标，仍需有效临时区。目标只需容纳转换后的实际长度。每次调用独立管理自己的临时区，不留全局状态。
 - C17 的 `lines.c` 先检查参数，再调 C++17 的 `lifetime.cpp`。后者通过 scope 先建立 arena，再预留暂存区。Rust `no_std` 的 `fold.rs` 在暂存区转换，全部输入和实际输出长度通过检查后才调用字节库一次性复制。清理时先将已预留的暂存区填零，再重置 arena；不会擦写余下的临时区。这不是敏感数据清除保证。
 - 本例只用显式调用、普通栈对象、core、原始指针和版本化 C ABI。C++ 不用标准库、异常、RTTI、静态构造或退出钩子。Rust 不使用 std、分配器、展开或跨语言 panic。所有回调必须正常返回。
-- 本模板对外提供 `example_lines_v1` 和下述 `example_lines_input_v1`。其他 `example_lines_*_v1` 符号和内部结构只在模板内使用，不是 Meridian OS 的系统 ABI。字节、arena 和 scope 各自保持现有 v1 约定；`abi.h` 仍只登记原字节库的能力。
+- 默认组件对外提供 `example_lines_v1` 和下述 `example_lines_input_v1`。其他 `example_lines_*_v1` 符号和内部结构只在模板内使用，不是 Meridian OS 的系统 ABI。字节、arena 和 scope 各自保持现有 v1 约定；`abi.h` 仍只登记原字节库的能力。
 
 ## 与其他静态组件共用 SDK
 
@@ -80,6 +80,35 @@ struct example_lines_result_v1 from_input(int use_default, unsigned char out[3])
 实际调用时可用 `<meridian/start_pack.h>` 的 `meridian_start_pack_v1` 代替手填字节。沿用上文的 `make library` 链接顺序，把该函数的调用放在 `caller.c` 中。只有返回 `MERIDIAN_START_PACK_OK_V1` 时，才把目标区和返回的 `size` 交给 `example_lines_input_v1`；不要把整个缓冲区容量当作块长。
 
 块损坏、版本不合、多于一个参数或无正文来源均返回 `INVALID`，不进 scope，不写目标和临时区。通过后走原有转换与清理路径。需要区分格式错误与缺项时，直接用头文件中的两个查询函数。
+
+## 可选的 CLI 参数规划
+
+在工程副本运行 `make tail`，得到独立的 `out/lines-tail.o`。它包含原行尾转换组件，链接时不再添加 `out/normalize.o` 或三个 SDK 库。默认 `make` 和 `make library` 不带这个扩展。示例中的 `arguments.h` 只约定模板内部的 v1 接口，不是系统 ABI。
+
+调用方已经选好工具，只传**不含工具名**的参数部分。下面把显式的 `TEXT` 值作为正文的一部分，记录追加目标，实际输出始终是调用方的内存。
+
+```c
+#include "arguments.h"
+
+static const uint8_t tail[] = "\"<$TEXT>\" >> /notes/a.txt";
+
+struct example_lines_tail_result_v1 convert_tail(
+    unsigned char out[5], struct example_args_workspace_v1 *work)
+{
+    const uint8_t text[] = "TEXT=A\r\nB";
+    const struct meridian_start_field_v1 vars[] = {{text, sizeof text - 1}};
+    return example_lines_tail_v1(tail, sizeof tail - 1, vars, 1, out, 5, work);
+}
+```
+
+成功时 `parse_status` 和 `text.scope.status` 均为零，`text.written` 为 5，输出 `<A\nB>`（中间是一个 LF）。`target.mode` 为 `EXAMPLE_TARGET_APPEND_V1`，`offset` 和 `length` 是原参数行中路径的字节偏移和长度，不带终止符。使用路径字节期间须保留原行，本例用静态只读数组。
+
+- 用空格或 Tab 分隔参数。相邻片段拼成同一参数，空引号也占一个参数。单引号内逐字保留；双引号内和引号外，反斜杠使下一个字节成为字面值，`$NAME`、`${NAME}` 只从调用方显式传入的 `NAME=value` 表取值，`$$` 表示一个 `$`。未定义值视为空字节串，不丢弃参数。展开所得空格、引号、运算符、换行和 `$` 都是数据，不再分词或展开。普通 `NAME=value` 参数不修改表。
+- 行尾可单独放一个 `>` 或 `>>`（覆盖或追加），后接空白和一个无引号、无展开的绝对路径。路径分量只能含 ASCII 字母、数字、点、下划线和连字符，不允许空分量、`.` 或 `..`。只检查拼写，不解析挂载或权限，不打开文件。不支持管道、命令替换或多条命令；引号外未转义的竖线、`&`、`;`、`<`、反引号和不合规则的 `>` 均拒绝。
+- 参数行最多 4096 字节，不含终止符，不接受除 Tab 外的 ASCII 控制字节。正文不检查编码。显式变量遵守 `start_pack.h`（按名称严格排序，名称 1–64 字节）。参数和变量各最多 64 项，含所有长度字段的最终块最多 4096 字节。
+- `example_args_v1` 可单独为其他工具生成 `start_data.h` 数据块。`status` 为 `EXAMPLE_ARGS_OK_V1` 时使用 `workspace->block` 的前 `size` 字节，含参数和原变量表。`INVALID` 表示顶层指针与长度不匹配或工作区为空，`SYNTAX` 表示词法或目标错误，`LIMIT` 表示行、计数或合并结果超限，`VARIABLES` 表示传入表无法单独打包。失败时长度和目标字段为零，清空有效工作区。
+- `example_lines_tail_v1` 在解析成功后调用 `example_lines_input_v1`。仍只接受一个正文，零个时取 `LINES_TEXT`。解析错误、缺少正文或出现多个参数都不进入 scope；目标缓冲区过短沿用下表的 `WORK_FAILED`。解析、输入或容量错误均不写正文。未重定向或转换失败时目标三个字段为零。
+- 工作区为调用方提供的 8192 字节独占空间，无需预置内容，转换入口返回前清空。它和输出区须彼此独立，均不得与只读输入或变量表重叠。参数行、变量数组和输出区仅在对应长度为零时可用空指针。不会访问宿主环境、维护 TTY、文件系统或进程，也不提供用户态 Shell。
 
 ## 错误与清理
 
