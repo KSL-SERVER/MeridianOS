@@ -346,8 +346,14 @@ bool os_slab_frame_free_v1(uintptr_t base) { return release(base, HEAP); }
 
 bool os_frame_test_v1(void) {
     uint64_t before = available;
-    uint64_t a = os_page_alloc(), b = os_page_alloc();
-    if (!a || !b || a == b || os_page_free(a + 1))
+    uint64_t a = os_page_alloc();
+    if (!a) return false;
+    uint64_t b = os_page_alloc();
+    if (!b) {
+        (void)os_page_free(a);
+        return false;
+    }
+    if (a == b || os_page_free(a + 1))
         return false;
     volatile uint64_t *x = (volatile uint64_t *)(uintptr_t)a;
     volatile uint64_t *y = (volatile uint64_t *)(uintptr_t)b;
