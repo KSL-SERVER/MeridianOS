@@ -876,7 +876,7 @@ sdk-sysroot: sdk sdk-scope sdk-arena
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_ROOT_USR)/lib/"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_ROOT_PC)) "$(SDK_ROOT_USR)/lib/pkgconfig/"
 	cp -p $(SDK_BYTES_RUST) "$(SDK_SCOPE_RUST_FFI)" $(SDK_ARENA_RUST) "$(SDK_ROOT_SHARE)/rust/"
-	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES)) "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)/"
+	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES) layout.ld) "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)/"
 	cp -p $(addprefix sdk/examples/lines/,$(SDK_LINES_INPUTS)) "$(SDK_ROOT_SHARE)/examples/lines/"
 	cp -p sdk/SYSROOT.md sdk/BUILDING.md sdk/SCOPE.md sdk/ARENA.md "$(SDK_ROOT_SHARE)/"
 

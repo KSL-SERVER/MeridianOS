@@ -160,7 +160,7 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 ## 可移动的静态组件 sysroot
 
-`make sdk-sysroot` 把字节、scope 与 arena 的现有头文件、静态归档、Rust 绑定和交叉编译参数汇集到 `build/sdk-sysroot/usr/`。只复制整个 `build/sdk-sysroot/`，即可用 Clang 和 ld.lld 的 `--sysroot` 在仓库外构建[随包的三语言组件](sdk/SYSROOT.md)。制作时与 `sdk-lines` 一样不需要 Rust；使用时仍需自备目标 `core`。可选用 [pkgconf 查询各库的 ABI 主版本](sdk/SYSROOT.md#可选的版本查询)，制作和手动链接不依赖 pkgconf。这不是 Rust 工具链 sysroot，不含宿主库、完整 libc 或程序入口，不进入默认构建和系统镜像。
+`make sdk-sysroot` 把字节、scope 与 arena 的现有头文件、静态归档、Rust 绑定和交叉编译参数汇集到 `build/sdk-sysroot/usr/`。只复制整个 `build/sdk-sysroot/`，即可用 Clang 和 ld.lld 的 `--sysroot` 在仓库外构建[随包的三语言组件](sdk/SYSROOT.md)。制作时与 `sdk-lines` 一样不需要 Rust；使用时仍需自备目标 `core`。可选用 [pkgconf 查询各库的 ABI 主版本](sdk/SYSROOT.md#可选的版本查询)，制作和手动链接不依赖 pkgconf。还可在仓库外生成[静态 ELF 布局预览](sdk/SYSROOT.md#静态-elf-布局预览)，检查三语言组件在高地址链接后的两个装载段。这不是 Rust 工具链 sysroot，不含宿主库、完整 libc 或进程入口，不进入默认构建和系统镜像。
 
 ## 可复制的三语言 SDK 工程模板
 

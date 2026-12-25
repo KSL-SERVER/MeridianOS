@@ -36,7 +36,37 @@ nm -u normalize.o
 - C17 入口 `example_lines_v1` 检查输入，也可用 `example_lines_input_v1` 从[只读数据块](BUILDING.md#参数与环境的只读数据块)选择一个正文参数或 `LINES_TEXT` 默认值。C++17 用 scope 和 arena 管理初始化、暂存区和清理，Rust `no_std` 将 CRLF 和独立 CR 转为 LF。含 NUL 或目标过短时不写目标，[调用约定和错误处理](examples/lines/README.md#在已运行的代码里调用)与独立的 `sdk-lines` 工程相同；该工程的 Makefile 不在这里分发，使用上面的命令即可。这些示例符号不是系统 ABI。
 - 结果应是 x86-64 ELF64 的 `REL` 对象，入口值和程序头数量均为 0。`-r` 单独不能保证引用已解析；必须确认 `nm -u` 成功且无输出。若缺头、库或绑定，先核对复制目录，不能用宿主版本填补。
 
-这只是静态组件的交叉编译目录。它不提供可执行程序布局、启动对象、系统调用、完整 libc、C++ 标准库、Rust 工具链或 Meridian OS 用户态运行环境。
+这只是静态组件的交叉编译目录。它不提供启动对象、系统调用、完整 libc、C++ 标准库、Rust 工具链或 Meridian OS 用户态运行环境。
+
+## 静态 ELF 布局预览
+
+以下可选步骤只检查结构，不执行产物。用上一节的目录、源码和 `fold.o`，另行编译 C 和 C++。示例中的函数指针与字符串地址可能产生 32 位绝对重定位，不能直接把原来的 `normalize.o` 链接到 512 GiB。加 `-fpie` 是为了使用位置无关引用，最终布局仍是固定地址的 `ET_EXEC`。
+
+```sh
+(
+    set -e
+    clang @"$TARGET/clang.rsp" -std=c17 -fpie --sysroot="$SYSROOT" \
+        -nostdlibinc -isystem=/usr/include -c lines.c -o lines.pic.o
+    clang @"$TARGET/clang.rsp" -std=c17 -fpie --sysroot="$SYSROOT" \
+        -nostdlibinc -isystem=/usr/include -c input.c -o input.pic.o
+    clang++ @"$TARGET/clang.rsp" @"$TARGET/cxx.rsp" -fpie --sysroot="$SYSROOT" \
+        -nostdlibinc -isystem=/usr/include -c lifetime.cpp -o lifetime.pic.o
+    ld.lld -m elf_x86_64 --sysroot="$SYSROOT" -L=/usr/lib -r -static \
+        -T "$TARGET/component.ld" lines.pic.o input.pic.o lifetime.pic.o fold.o \
+        -lmeridian_scope_v1 -lmeridian_arena_v1 -lmeridian_bytes_v1 -o layout-input.o
+    missing=$(nm -u layout-input.o)
+    test -z "$missing"
+    ld.lld -m elf_x86_64 -static --orphan-handling=error --fatal-warnings \
+        --defsym=MERIDIAN_LAYOUT_ENTRY=example_lines_v1 \
+        -T "$TARGET/layout.ld" layout-input.o -o lines.layout
+    chmod a-x lines.layout
+    readelf -W -h -l lines.layout
+)
+```
+
+- `layout.ld` 按现有静态 ELF 子集直接生成文件头与两个 `PT_LOAD`。只读段从 `0x8000000000` 开始，含头、常量和已静态解析的 GOT；代码段另起一页，只读可执行。文件最多 64 KiB，段按 4096 字节对齐，物理地址为 0，无节表、解释器或运行时重定位。
+- 已用 ld.lld 19 验证。保留严格的孤立节检查，不支持可写静态数据、BSS、TLS、隐式构造和析构。只用于已知的自有组件，不验证任意对象的来源或行为。失败时不要沿用旧输出。
+- `MERIDIAN_LAYOUT_ENTRY` 只为格式检查选择一个代码地址，也可选模板中的 C++ `example_lines_run_v1` 或 Rust `example_lines_fold_v1`。这些函数需要调用者传参，不是进程入口。**不要运行该文件或用它替换早期镜像。**
 
 ## 可选的版本查询
 
