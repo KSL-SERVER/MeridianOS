@@ -5,6 +5,7 @@
 - include/meridian/abi.h：编译期布局版本、目标和已提供的库能力；只有字节库 V1。
 - include/meridian/bytes.h：六个带版本后缀的 C ABI 函数和有效缓冲区约定，兼容 C++ 的 C linkage。
 - include/meridian/start_data.h 与 share/meridian/rust/start_data_v1.rs：参数和具名值的只读查询，使用同一字节库。
+- include/meridian/decimal.h 与 share/meridian/rust/decimal_v1.rs：带长度的十进制值解析，使用同一字节库。
 - lib/libmeridian_bytes_v1.a：x86-64 ELF64、SysV AMD64 调用约定的静态归档，无运行时依赖。
 - share/meridian/rust/bytes_v1.rs：同一 C ABI 的 Rust 声明，不需要 Cargo 依赖，不自行决定链接器或宿主 sysroot。
 - share/meridian/targets/x86_64/：Clang、Clang++ 和 Rust 的编译参数文件及可重定位组件的 LLD 配置。
@@ -122,3 +123,27 @@ struct meridian_decimal_u64_v1 n = meridian_parse_u64_dec_v1(count, sizeof count
 ```
 
 Rust 可调用 `decimal::parse_u64(b"064")` 或 `decimal::parse_i64(b"-0")`。该接口读取 1 到 64 字节的完整输入，不要求结尾 NUL；NUL 本身不是数字。只接受 ASCII `0`–`9`，有符号接口另接受一个开头的 `-`。前导零与有符号负零合法；拒绝 `+`、空白、后缀和任何非 ASCII 数字。指针为 NULL、空输入或过长返回 `INVALID`，不读缓冲区；其余输入由调用方保证整个范围可读。语法不符总是 `SYNTAX`，即使先前数字已经溢出；语法正确但超出目标整数范围返回 `RANGE`。失败时 `value` 为零，`reserved` 始终为零。没有分配、全局错误状态、区域设置或系统调用；未提供 POSIX `strto*` 接口或应用入口。
+
+下面的 Rust `no_std` 调用示例从显式数据块读取 `COUNT=064` 时得到 `Ok(64)`。块损坏的 `START_MALFORMED_V1` 和数字语法错误的 `DECIMAL_SYNTAX_V1` 都是 `2`。用 `?` 前先标明错误来源，不把两种错误合成同一个 `u32`。
+
+```rust
+#![no_std]
+pub mod start_data {
+    include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/start_data_v1.rs"));
+}
+pub mod decimal {
+    include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/decimal_v1.rs"));
+}
+
+pub enum CountError {
+    Input(u32),
+    Number(u32),
+}
+
+pub fn count(data: &[u8]) -> Result<u64, CountError> {
+    let text = start_data::environment(data, b"COUNT").map_err(CountError::Input)?;
+    decimal::parse_u64(text).map_err(CountError::Number)
+}
+```
+
+`CountError` 只用于示例调用方，不跨 C ABI，也不涉及启动进程或读取宿主环境。

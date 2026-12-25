@@ -1,4 +1,4 @@
-//! Counted ASCII decimal conversion, independent of the OS runtime.
+// Counted ASCII decimal conversion, independent of the OS runtime.
 pub const DECIMAL_ABI_V1: u32 = 1;
 pub const DECIMAL_MAX_V1: usize = 64;
 pub const DECIMAL_OK_V1: u32 = 0;
