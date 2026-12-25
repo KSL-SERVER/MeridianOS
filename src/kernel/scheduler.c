@@ -165,39 +165,45 @@ static void require_no_mutexes(const struct thread *t) {
     }
 }
 
-/* Cold allocation path: never executed during a context switch. */
+/* IRQs masked. The caller owns the record, and any stack acquired here,
+ * until publication. Preparation never consumes a thread ID or a slot. */
 __attribute__((cold))
-static struct thread *prepare(unsigned slot, const char *name, os_thread_entry entry, void *arg,
-                              uint32_t priority, uint32_t stack_pages) {
-    // The scheduler owns the BSP with IRQs masked, including during join.
-    struct thread *t = slot < FIRST_WORKER ? &systems[slot] :
-                       os_slab_alloc_locked_v1(sizeof *t);
-    if (!t) return NULL;
-    struct os_kvmem_v1 stack = {0};
+static bool prepare(struct thread *t, unsigned slot, const char *name, os_thread_entry entry,
+                    void *arg, uint32_t priority, uint32_t stack_pages) {
+    *t = (struct thread){.slot = slot, .state = READY, .entry = entry, .argument = arg};
     if (slot != CONSOLE) {
-        stack = os_kstack_alloc_locked_v1(stack_pages);
-        if (!stack.base) {
-            if (slot >= FIRST_WORKER && !os_slab_free_locked_v1(t))
-                os_panic("invalid thread allocation");
-            return NULL;
-        }
+        t->stack = os_kstack_alloc_locked_v1(stack_pages);
+        if (!t->stack.base) return false;
+        *(uint64_t *)t->stack.base = sentinel;
+        t->context = os_arch_context_init((void *)(t->stack.base + t->stack.pages * OS_PAGE_SIZE));
     }
-    *t = (struct thread){.id = next_id++, .slot = slot, .stack = stack, .state = READY,
-                         .entry = entry, .argument = arg};
     if (!os_slice_init_v1(&t->slice, priority)) os_panic("invalid scheduler priority");
     for (size_t i = 0; i + 1 < sizeof t->name && name[i]; ++i)
         t->name[i] = name[i];
-    if (slot != CONSOLE) {
-        *(uint64_t *)stack.base = sentinel;
-        t->context = os_arch_context_init((void *)(stack.base + stack.pages * OS_PAGE_SIZE));
-    }
-    return t;
+    return true;
 }
 
-static void publish(struct thread_group *g, struct thread *t) {
+/* No callbacks, allocation or fallible steps in the commit. */
+__attribute__((noinline))
+static os_thread_id publish(struct thread_group *g, struct thread *t) {
     const unsigned index = t->slot % GROUP_SLOTS;
+    t->id = next_id++;
     g->slots[index] = t;
     g->occupied |= UINT32_C(1) << index;
+    if (t->slot >= FIRST_WORKER) worker_stack_pages += (unsigned)t->stack.pages;
+    groups[t->slot / GROUP_SLOTS] = g;
+    return t->id;
+}
+
+/* Only private or already detached worker resources, in reverse order.
+ * Neither boot record nor any still-published group may be passed here. */
+__attribute__((cold))
+static void discard_locked(struct thread *t, struct thread_group *empty) {
+    if (t && ((t->stack.base && !os_kstack_free_locked_v1(t->stack)) ||
+              !os_slab_free_locked_v1(t)))
+        os_panic("invalid thread resource ownership");
+    if (empty && !os_slab_free_locked_v1(empty))
+        os_panic("invalid thread group release");
 }
 
 static bool expire_locked(struct thread *t, uint64_t now) {
@@ -461,13 +467,12 @@ void os_scheduler_init(void) {
     if (current || !os_arch_interrupts_enabled())
         os_panic("invalid scheduler initialization");
     os_interrupts_disable();
-    struct thread *console = prepare(CONSOLE, "console", NULL, NULL, 0, 0);
-    struct thread *idle_thread = prepare(IDLE, "idle", idle, NULL, 0, OS_STACK_MIN_PAGES_V1);
-    if (!console || !idle_thread)
+    if (!prepare(&systems[CONSOLE], CONSOLE, "console", NULL, NULL, 0, 0) ||
+        !prepare(&systems[IDLE], IDLE, "idle", idle, NULL, 0, OS_STACK_MIN_PAGES_V1))
         os_panic("cannot allocate idle thread stack");
-    publish(&initial_group, console);
-    publish(&initial_group, idle_thread);
-    current = console;
+    publish(&initial_group, &systems[CONSOLE]);
+    publish(&initial_group, &systems[IDLE]);
+    current = &systems[CONSOLE];
     current->state = RUNNING;
     current->dispatches = 1;
     os_arch_interrupts_enable_v1();
@@ -488,16 +493,12 @@ static os_thread_id create_locked(const char *name, os_thread_entry entry, void 
         const uint32_t free = ~g->occupied;
         if (!free) continue;
         const unsigned slot = i * GROUP_SLOTS + (unsigned)__builtin_ctz(free);
-        struct thread *t = prepare(slot, name, entry, arg, priority, stack_pages);
-        if (!t) {
-            if (fresh && !os_slab_free_locked_v1(g))
-                os_panic("invalid thread group rollback");
+        struct thread *t = os_slab_alloc_locked_v1(sizeof *t);
+        if (!t || !prepare(t, slot, name, entry, arg, priority, stack_pages)) {
+            discard_locked(t, fresh ? g : NULL);
             return 0;
         }
-        publish(g, t);
-        if (fresh) groups[i] = g;
-        worker_stack_pages += stack_pages;
-        return t->id;
+        return publish(g, t);
     }
     return 0;
 }
@@ -666,16 +667,12 @@ _Noreturn void os_thread_exit(void) {
 static void release_worker_locked(struct thread *target) {
     const unsigned group = target->slot / GROUP_SLOTS, index = target->slot % GROUP_SLOTS;
     struct thread_group *g = groups[group];
-    const struct os_kvmem_v1 stack = target->stack;
     g->slots[index] = NULL;
     g->occupied &= ~(UINT32_C(1) << index);
-    if (!os_kstack_free_locked_v1(stack) || !os_slab_free_locked_v1(target))
-        os_panic("invalid thread resource ownership");
-    worker_stack_pages -= (unsigned)stack.pages;
-    if (group && !g->occupied) {
-        groups[group] = NULL;
-        if (!os_slab_free_locked_v1(g)) os_panic("invalid thread group release");
-    }
+    worker_stack_pages -= (unsigned)target->stack.pages;
+    const bool empty = group && !g->occupied;
+    if (empty) groups[group] = NULL;
+    discard_locked(target, empty ? g : NULL);
 }
 
 static enum os_join_result_v1 join_locked(os_thread_id id, uint64_t deadline) {
