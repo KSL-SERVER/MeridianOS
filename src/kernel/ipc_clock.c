@@ -12,8 +12,8 @@
 
 /* BSP only. The caller never parks or borrows an iface across a dispatch.
  * Worker id/private grants and event ids are never serialized or shown.
- * The worker's only mutable shared fields are these scheduling flags; the
- * requested value travels solely via the reply FIFO. */
+ * Readiness to receive uses a flag; exit belongs to the scheduler.
+ * The requested value travels solely via the reply FIFO. */
 enum { FREE, ACTIVE, DRAIN, READY, QUARANTINE };
 enum { REQUEST = 0, REPLY = 1, REQUEST_BYTES = 8, REPLY_BYTES = 16 };
 /* Finite deadlines measured in existing PIT ticks (not wall time). */
@@ -23,7 +23,7 @@ struct job {
     uint64_t deadline, generation, receipt_deadline, ns, delivery;
     os_thread_id worker;
     uint32_t phase, owner, outcome;
-    _Atomic bool armed, done;
+    _Atomic bool armed;
 };
 static struct job job;
 static uint64_t issued;
@@ -156,11 +156,6 @@ static void clock_worker(void *unused) {
             (void)os_event_complete_v1(job.party[1],job.set[REPLY],job.delivery,
                                        job.generation,delivery);
     }
-    /* The release store is the final operation. This is an os_thread_create
-     * (priority 0) worker, not CPU-preemptible. No call/yield follows this
-     * store before the scheduler's return trampoline marks exact EXITED.
-     * Only then can the cooperative console observe it and join. */
-    atomic_store_explicit(&job.done,true,memory_order_release);
 }
 
 static bool ipc_token(uint64_t *to,struct os_ipc_token_v1 v) {
@@ -201,8 +196,11 @@ static void finish(uint32_t code) {
 
 static bool reap(void) {
     if (job.worker) {
-        if (!atomic_load_explicit(&job.done,memory_order_acquire)) return false;
-        if (!os_thread_join(job.worker)) {
+        /* Deadline zero cannot park the console. Only an already EXITED
+         * worker can be reclaimed; a live one retains no join claim. */
+        const enum os_join_result_v1 r=os_thread_join_until_v1(job.worker,0);
+        if (r==OS_JOIN_TIMEOUT) return false;
+        if (r!=OS_JOIN_RECLAIMED) {
             job.phase=QUARANTINE;job.outcome=OS_IPC_CLOCK_FAILED;job.ns=0;
             return false;
         }
@@ -311,8 +309,7 @@ void os_ipc_clock_poll_v1(uint32_t vt) {
     /* EventSet pending-readiness precedes timeout; this transaction does not.
      * Never take a ready reply at/after its deadline or let it reach a new VT. */
     if (os_ticks()>=job.deadline) finish(OS_IPC_CLOCK_TIMEOUT);
-    else if (atomic_load_explicit(&job.done,memory_order_acquire)) {
-        if (!reap() || job.phase==QUARANTINE) return;
+    else if (reap()) {
         struct os_event_poll_v1 event=events(REPLY,false);
         /* Exit ends the worker's authority to send, not the lifetime
          * of its committed reply. The console has an independent RECV. */
@@ -325,7 +322,8 @@ void os_ipc_clock_poll_v1(uint32_t vt) {
             job.ns=decode(r.message.data+8);
             finish(job.ns==OS_CLOCK_UNAVAILABLE?OS_IPC_CLOCK_UNAVAILABLE:OS_IPC_CLOCK_SAMPLE);
         }
-    } else if (atomic_exchange_explicit(&job.armed,false,memory_order_acq_rel)) {
+    } else if (job.phase==QUARANTINE) return;
+    else if (atomic_exchange_explicit(&job.armed,false,memory_order_acq_rel)) {
         struct os_ipc_message_v1 req={.bytes=REQUEST_BYTES};
         encode(req.data,job.generation);
         if (os_ipc_send_v1(job.party[0],job.fifo[REQUEST],job.send[REQUEST],req)!=OS_IPC_OK)
