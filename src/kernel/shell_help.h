@@ -239,9 +239,9 @@ static const struct help_topic topics[] = {
      TR("One absolute RAMFS file path per terminal; off cancels.",
         "每个终端一个 RAMFS 文件绝对路径，off 关闭。", "每個終端一個 RAMFS 檔案絕對路徑，off 關閉。"),
 #if OS_RAMFS_SHELL_COMMIT
-     TR("Next prompt: VFS updates (e.g. echo -o), write and edit :wq. Not mv or rm.",
-        "下次显示命令行时通知 VFS 更新（如 echo -o）、write 和 edit :wq，不支持 mv、rm。",
-        "下次顯示指令行時通知 VFS 更新（如 echo -o）、write 和 edit :wq，不支持 mv、rm。")},
+     TR("Next prompt: VFS updates, write, edit :wq, and new files from touch or cp. Not mv or rm.",
+        "下次显示命令行时通知 VFS 更新、write、edit :wq 和 touch、cp 新建文件，不支持 mv、rm。",
+        "下次顯示指令行時通知 VFS 更新、write、edit :wq 和 touch、cp 新建檔案，不支持 mv、rm。")},
 #else
      TR("Report VFS changes (e.g. echo -o) at the next prompt. Not write, mv or rm.",
         "下次显示命令行时通知 VFS 更新（如 echo -o），不支持 write、mv、rm 的通知。",

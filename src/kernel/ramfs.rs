@@ -500,7 +500,8 @@ impl Fs {
         if dir == ROOT { Ok(false) } else { Err(Cycle) }
     }
 
-    fn transfer(&mut self, src: Place, cwd: usize, dst: &[u8], mv: bool) -> Result<()> {
+    fn transfer(&mut self, src: Place, cwd: usize, dst: &[u8], mv: bool,
+                #[cfg(os_ramfs_shell_commit)] receipt: &mut ShellCommit) -> Result<()> {
         let id = src.id.ok_or(Missing)?;
         if src.name.is_empty() { return Err(Invalid); }
         if !mv && self.get(id)?.kind == DIR { return Err(IsDir); }
@@ -532,6 +533,8 @@ impl Fs {
             self.publish_file(free, &mut copy)?;
             #[cfg(os_ramfs_times)]
             if let Some(source) = self.nodes.get_mut(id) { source.times.read(); }
+            #[cfg(os_ramfs_shell_commit)]
+            receipt.record(self, free, true);
             Ok(())
         }
     }
@@ -690,7 +693,8 @@ impl Fs {
                 file.times.read();
                 out.write(file.body.bytes());
             }
-            b"cp" | b"mv" => self.transfer(place, cwd, tail, cmd == b"mv")?,
+            b"cp" | b"mv" => self.transfer(place, cwd, tail, cmd == b"mv",
+                #[cfg(os_ramfs_shell_commit)] receipt)?,
             _ => {
                 self.writable(parent, name)?;
                 if let Some(i) = id {
@@ -731,7 +735,7 @@ impl Fs {
                     if entry.kind == FILE {
                         self.publish_file(index, &mut entry)?;
                         #[cfg(os_ramfs_shell_commit)]
-                        if cmd == b"write" { receipt.record(self, index, id.is_none()); }
+                        receipt.record(self, index, id.is_none());
                     } else {
                         *self.get_mut(index)? = entry;
                     }

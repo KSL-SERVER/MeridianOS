@@ -294,8 +294,8 @@ struct os_vfs_module_v1 {
      * RAMFS_DELETE_NOTIFY enabled, remove_ramfs_if_current also notifies.
      * With RAMFS_SHELL_COMMIT, successful RAMFS Shell write and editor
      * :wq also notify for non-reserved paths, including equal-byte saves.
-     * Shell touch/cp/mv/rm, other writers, directory operations, ext4 and
-     * DATA do not notify.
+     * Shell touch/cp notify only for a newly created file. Shell mv/rm,
+     * other writers, directory operations, ext4 and DATA do not notify.
      *
      * READABLE means re-read with a new normal RAMFS snapshot, not that
      * the file necessarily still exists. Events carry no path, contents,
@@ -316,7 +316,7 @@ struct os_vfs_module_v1 {
      * callbacks. The canonical RAMFS directory
      * (including /) must exist at bind; missing, non-directory and reserved
      * paths return INVALID. Only creation of a regular direct child via the
-     * above VFS writes or optional RAMFS_SHELL_COMMIT saves notifies for
+     * above VFS writes or optional RAMFS_SHELL_COMMIT commands notifies for
      * writes. With RAMFS_RENAME also enabled, committed
      * rename_ramfs_noreplace or rename_ramfs_replace notifies either exact direct parent, once
      * when both endpoints share it. Existing-file writes, other parents,
