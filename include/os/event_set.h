@@ -42,7 +42,9 @@ struct os_event_poll_v1 {
  * source before retiring its producer ID. Closing a set or removing a
  * source permanently invalidates its respective tokens and discards its
  * pending events; late publication then returns STALE without side effects.
- * Set close also wakes its current waiter, if still parked. */
+ * Set close also wakes its current waiter, if still parked. If a nested
+ * timer guard cannot be acquired, remove/close return CONTEXT with the
+ * binding and pending work intact; drop outer guards before retrying. */
 struct os_event_token_v1 os_event_open_v1(uint64_t owner);
 uint32_t os_event_close_v1(uint64_t owner, uint64_t set);
 struct os_event_token_v1 os_event_add_v1(uint64_t owner, uint64_t set, uint64_t producer);

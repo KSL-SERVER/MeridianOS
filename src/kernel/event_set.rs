@@ -54,6 +54,7 @@ const PARK_WAKE: u32 = 1;
 const PARK_TIMEOUT: u32 = 2;
 const PARK_CANCEL: u32 = 3;
 
+const TIMER_INVALID: u32 = 0;
 const TIMER_RESCHEDULED: u32 = 1;
 const TIMER_RESCHEDULE_RUNNING: u32 = 2;
 const TIMER_RESCHEDULE_NOT_FOUND: u32 = 3;
@@ -177,14 +178,15 @@ struct Source { producer: u64, timer: u64, ready: Ready, kind: u32 }
 const NO_SOURCE: Source = Source { producer: 0, timer: 0, ready: NOT_READY, kind: 0 };
 
 impl Source {
-    fn release(&mut self) {
-        // Cancellation is best effort if the timer is already running.
-        // The callback only pins the permanent service identity, not this
-        // slot; unlinking the token is enough to suppress late delivery.
-        if self.timer != 0 {
-            unsafe { os_timer_cancel_v1(timer_owner(), self.timer); }
+    fn cancel_timer(&self) -> Result<(), u32> {
+        // With a permanent owner and nonzero token, INVALID can only mean
+        // the timer guard could not nest. Keep the binding for a retry.
+        // A running callback pins the service, not the slot; unlinking
+        // still suffices to suppress delivery if dispatch already won.
+        if self.timer != 0 && unsafe { os_timer_cancel_v1(timer_owner(), self.timer) } == TIMER_INVALID {
+            return Err(CONTEXT);
         }
-        *self = NO_SOURCE;
+        Ok(())
     }
 }
 
@@ -378,7 +380,9 @@ pub extern "C" fn os_event_open_v1(owner: u64) -> Token {
 pub extern "C" fn os_event_close_v1(owner: u64, token: u64) -> u32 {
     status(guarded(owner, |state| {
         let set = state.set(token)?.own(owner)?;
-        for source in &mut set.sources { source.release(); }
+        // The outer BSP guard fixes the nesting depth. If a nested guard
+        // would overflow it fails on the first timer, before any mutation.
+        for source in &set.sources { source.cancel_timer()?; }
         set.wake(true);
         *set = NO_SET;
         #[cfg(os_worker_events)]
@@ -406,7 +410,9 @@ pub extern "C" fn os_event_add_v1(owner: u64, set: u64, producer: u64) -> Token 
 pub extern "C" fn os_event_remove_v1(owner: u64, token: u64, source: u64) -> u32 {
     status(guarded(owner, |state| {
         let set = state.set(token)?.own(owner)?;
-        set.source(source)?.release();
+        let slot = set.source(source)?;
+        slot.cancel_timer()?;
+        *slot = NO_SOURCE;
         set.completions.purge(source);
         #[cfg(os_worker_events)]
         state.detach_worker(token, Some(source));
