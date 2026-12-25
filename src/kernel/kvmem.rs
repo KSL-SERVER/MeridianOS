@@ -43,7 +43,7 @@ impl<const N: usize> Arena<N> {
         let generation = self.issued.checked_add(1)?;
         let bytes = self.stride.checked_mul(pages)?;
         let mut base = self.start + self.guard;
-        for (i, record) in self.records.iter().enumerate() {
+        for (mut i, record) in self.records.iter().enumerate() {
             let limit = if record.base == 0 { self.end } else { record.base - self.guard };
             if base.checked_add(bytes)?.checked_add(self.guard)? <= limit {
                 // All fallible metadata checks precede mapping. Roll back the
@@ -53,7 +53,22 @@ impl<const N: usize> Arena<N> {
                         for q in 0..p {
                             unsafe { os_kvmem_unmap_page_v1(base + q * self.stride) };
                         }
-                        return None;
+                        // One ordinary page can still fit next to a singleton
+                        // sharing its leaf table. Try only its aligned pair.
+                        if self.guard != 0 || pages != 1 || record.pages != 1 {
+                            return None;
+                        }
+                        let buddy = record.base ^ self.stride;
+                        // The left slot is in this gap. For a right slot,
+                        // check the next record and insert after the singleton.
+                        if buddy == base || buddy >= self.end { return None; }
+                        if buddy > record.base {
+                            i += 1;
+                            if self.records.get(i)?.base == buddy { return None; }
+                        }
+                        if !unsafe { os_kvmem_map_page_v1(buddy) } { return None; }
+                        base = buddy;
+                        break;
                     }
                 }
                 let block = Block { base, pages, generation };
@@ -72,6 +87,8 @@ impl<const N: usize> Arena<N> {
         None
     }
 
+    // Share the same release path between stacks and ordinary blocks.
+    #[inline(never)]
     fn release(&mut self, block: Block) -> bool {
         if block.base == 0 { return false; }
         let Some(i) = self.records.iter().position(|entry| *entry == block) else {
