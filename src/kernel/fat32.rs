@@ -510,6 +510,8 @@ impl State {
         // BEFORE releasing clusters; I/O failure can leave orphans for
         // offline repair, never reachable files backed by freed clusters.
         self.detach(slot)?;
+        // A validated zero-cluster file has no chain; detach already flushed.
+        if slot.entry.cluster == 0 { return Ok(true); }
         for i in 1..self.used {
             let &(cluster, selected) = self.check_seen.get(i).ok_or(Invalid)?;
             if selected {
