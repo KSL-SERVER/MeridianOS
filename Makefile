@@ -1180,6 +1180,10 @@ $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retr
 ifeq ($(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY),11)
 # Live contains an installed PE as well as its own copy of these query dependencies.
 $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+endif
+# Both early exit observation and the combined retry/clock profile
+# need compact IPC in the Live PE and its embedded installed copy.
+ifneq ($(filter 1,$(EARLY_RUN))$(filter 11,$(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY)),)
 $(BUILD)/obj/src/kernel/ipc.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/pipe.rs.obj: src/kernel/byte_ring.rs
