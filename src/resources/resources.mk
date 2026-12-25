@@ -140,8 +140,12 @@ mrd_layout_row = test ! -L "$$file" && test -f "$$file" && test -s "$$file" || \
   bytes=$$(wc -c < "$$file"); digest=$$(sha256sum < "$$file"); \
   printf 'file\t/%s\t%s\t0\t0\t%s\t%s\t%s\n' '$(1)' '$(2)' '$(3)' "$$bytes" "$${digest%% *}"
 
+define mrd_layout_marker
+printf '# Meridian OS\troot-layout-preview\t%s\n' "$$version"
+endef
+
 define mrd_layout_header
-printf '# Meridian OS\troot-layout-preview\t%s\n' "$$version"; \
+$(mrd_layout_marker); \
   printf 'kind\tpath\tmode\tuid\tgid\trole\tbytes\tsha256\n'; \
   printf 'dir\t%s\t0755\t0\t0\tsystem\t-\t-\n' / /bin /sbin /lib /boot /etc /etc/meridian \
     /usr /usr/bin /usr/sbin /usr/lib /usr/share /usr/share/meridian /var /mnt /media /opt; \
@@ -210,7 +214,10 @@ mrd_receipt_file = file="$$out/root/$(2)"; \
   size=$$(stat -c %s "$$file"); \
   grep -Fq -- "$$(printf '\t%s\t%s\t' '$(4)' "$$size")" "$$report" || \
     { echo 'root-stage-check: wrong size for $(2)' >&2; exit 1; }; \
-  $(call mrd_layout_row,$(2),$(3),$(4))
+  row=$$(set -eu; $(call mrd_layout_row,$(2),$(3),$(4))); \
+  grep -Fxq -- "$$row" "$$report" || \
+    { echo 'root-stage-check: file differs: $(2)' >&2; exit 1; }; \
+  printf '%s\n' "$$row"
 
 # The four mandatory regular files imply exactly six parent directories
 # within the wrapper. No valid path descends below depth five. The fixed
@@ -240,6 +247,8 @@ root-stage-check:
 	    { echo 'root-stage-check: invalid preview' >&2; exit 1; }; \
 	  actual=$$(sha256sum < "$$report"); test "$${actual%% *}" = "$$key" || \
 	    { echo 'root-stage-check: preview digest mismatch' >&2; exit 1; }; \
+	  IFS= read -r marker < "$$report" && test "$$marker" = "$$($(mrd_layout_marker))" || \
+	    { echo 'root-stage-check: preview version mismatch' >&2; exit 1; }; \
 	  expected=$$(set -eu; $(mrd_layout_header); $(call mrd_layout_files,mrd_receipt_file,)); \
 	  printf '%s\n' "$$expected" | cmp -s - "$$report" || \
 	    { echo 'root-stage-check: version, layout or contents differ' >&2; exit 1; }; \

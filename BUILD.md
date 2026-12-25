@@ -115,7 +115,7 @@ build/live-resources/mrd-resource check < "$stage/root/usr/share/meridian/MERIDI
 VERSION=dev ROOT_STAGE_SHA256="$trusted_sha256" make root-stage-check
 ```
 
-单独运行，固定 `BUILD=build`。为保留输入的前导空白供严格检查，这两个值只接受放在 `make` 前的环境赋值，不能作为 Make 参数。版本不从 Git 推断，介质用的 `REPRODUCIBLE` 不适用。只需 GNU Make、常规 Shell 与 GNU `find`、`stat`、`wc`、`sha256sum`、`grep`、`cmp`；不编译、不下载、不读取生成的依赖文件，也不调用 `root-stage`。文件缺失或不一致时返回非零，不补建或改写文件。检查范围和限制见[目标根卷布局](docs/design.md#目标根卷布局)。
+单独运行，固定 `BUILD=build`。为保留输入的前导空白供严格检查，这两个值只接受放在 `make` 前的环境赋值，不能作为 Make 参数。版本不从 Git 推断，介质用的 `REPRODUCIBLE` 不适用。只需 GNU Make、常规 Shell 与 GNU `find`、`stat`、`wc`、`sha256sum`、`grep`、`cmp`；不编译、不下载、不读取生成的依赖文件，也不调用 `root-stage`。预览摘要通过后先比对版本，版本不符时不读取三份资料的正文。随后逐项核对，内容差异按固定相对路径报告；最后仍逐字节比较完整预览。文件缺失或不一致时返回非零，不补建或改写文件。检查范围和限制见[目标根卷布局](docs/design.md#目标根卷布局)。
 
 ### 核对资料分区上的 TTY 资源副本
 
