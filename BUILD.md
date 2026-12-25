@@ -141,14 +141,14 @@ VERSION=dev ROOT_STAGE_SHA256="$trusted_sha256" make root-stage-check
 
 ```sh
 make sdk                       # 可另用 BUILD=build-sdk
-# 产物：build/sdk/include/meridian/{abi,bytes,decimal,start_data}.h、build/sdk/lib/libmeridian_bytes_v1.a
+# 产物：build/sdk/include/meridian/{abi,bytes,decimal,start_data,start_pack}.h、build/sdk/lib/libmeridian_bytes_v1.a
 ```
 
 需要在别的项目或机器上使用时，运行 `make sdk-dist`，仅复制 `build/sdk-dist/`。相对路径为 `include/meridian/`、`lib/` 和 `share/meridian/`；目录没有构建缓存、固定位置或仓库依赖，可整体移动。C ABI 布局版本、目标和能力可通过 `<meridian/abi.h>` 的编译期常量查询；这些标识仅针对预览 SDK，不声明系统调用 ABI 或 Linux/Posix 兼容。`share/meridian/targets/x86_64/` 提供 C、C++ 与 Rust 的交叉编译参数和可重定位组件链接配置，命令见随包的 [SDK 构建说明](sdk/BUILDING.md#x86-64-静态组件)。Rust 裸目标需已有对应 `core`；宿主 ELF 测试不能代替裸目标验证。
 
 库提供不重叠字节复制、字节填充、无符号字节比较、有上限的 NUL 查找，另有允许重叠的移动与[限长字符串复制](sdk/BUILDING.md#重叠移动与限长字符串复制)。字符串复制先确认源端终止符和目标容量，失败不写目标，不补齐尾部。调用者负责有效缓冲区及长度；零长度不访问缓冲区。版本后缀和头中宏标识本次预览合同，不是稳定的系统 ABI。归档无系统调用、分配器、I/O 或额外运行库依赖；不会被默认构建或加入 PE、ISO、USB 或 NASM 早期样本，**未在 MeridianOS 用户态运行**。同一工具版本下可从洁净检出重复得到相同归档。
 
-同一归档的独立成员还可以从[只读数据块](sdk/BUILDING.md#参数与环境的只读数据块)取参数和具名值，供三语言行尾转换模板使用。[有界十进制解析](sdk/BUILDING.md#有界十进制解析)可将这类带长度的值转换为 64 位整数。只读调用方显式传入的字节，不读取宿主环境，不定义进程入口。
+同一归档的独立成员可[从显式切片生成数据块](sdk/BUILDING.md#从切片生成数据块)，也可从[只读数据块](sdk/BUILDING.md#参数与环境的只读数据块)取参数和具名值，供三语言行尾转换模板使用。[有界十进制解析](sdk/BUILDING.md#有界十进制解析)可将这类带长度的值转换为 64 位整数。这些操作不读取宿主环境，不定义进程入口。
 
 ## 可选 SDK 显式清理库
 

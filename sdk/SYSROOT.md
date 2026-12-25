@@ -70,7 +70,7 @@ nm -u normalize.o
 
 ## 可选的版本查询
 
-`usr/lib/pkgconfig/` 提供三个独立的库描述。每个包的 `Version` 是对应头文件声明的预览 C ABI 主版本，不是系统版本或软件发布号。`meridian-bytes` 还提供扩展版本 `text_abi`、`start_data_abi` 和 `decimal_abi`。这只是构建时查询，不核对二进制内容，也不探测运行中的系统。
+`usr/lib/pkgconfig/` 提供三个独立的库描述。每个包的 `Version` 是对应头文件声明的预览 C ABI 主版本，不是系统版本或软件发布号。`meridian-bytes` 还提供扩展版本 `text_abi`、`start_data_abi`、`start_pack_abi` 和 `decimal_abi`。这只是构建时查询，不核对二进制内容，也不探测运行中的系统。
 
 已安装 pkgconf 的宿主可在上例编译之前执行以下命令（使用 1.8.1 验证）。沿用上面的绝对路径 `SYSROOT`，在同一工作目录中操作：
 
@@ -88,6 +88,6 @@ nm -u normalize.o
 )
 ```
 
-`--env-only` 把模块查找限定到上面指定的目录。三个主版本和三个扩展版本当前均为 1；示例明确要求 `start_data_abi` 为 1，以拒绝同主版本却缺少只读数据块接口的旧包。使用十进制解析的工程也应校验 `pkgconf --env-only --variable=decimal_abi meridian-bytes` 返回 1。若要求 `meridian-bytes >= 2`，查询应失败。失败时停止，不能沿用旧的响应文件。
+`--env-only` 把模块查找限定到上面指定的目录。三个主版本和四个扩展版本当前均为 1；示例明确要求 `start_data_abi` 为 1，以拒绝同主版本却缺少只读数据块接口的旧包。需要生成数据块时，另检查 `pkgconf --env-only --variable=start_pack_abi meridian-bytes` 返回 1。使用十进制解析的工程也应校验 `pkgconf --env-only --variable=decimal_abi meridian-bytes` 返回 1。若要求 `meridian-bytes >= 2`，查询应失败。失败时停止，不能沿用旧的响应文件。
 
 查询成功后，C 和 C++ 命令把 `-isystem=/usr/include` 换成 `@sdk-includes.rsp`。链接时移除 `-L=/usr/lib`，把对象之后的三个 `-l` 参数一起换成 `@sdk-libs.rsp`。两处都要保留 `--sysroot="$SYSROOT"`，目标路径由 Clang 和 ld.lld 解析，不在宿主直接查找 `/usr`。Rust 的编译方式和最后的 `nm -u` 检查不变。

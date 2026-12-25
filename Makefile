@@ -248,11 +248,15 @@ SDK_TARGET := x86_64-unknown-none-elf
 SDK_ABI_HEADER := $(SDK)/include/meridian/abi.h
 SDK_BYTES_HEADER := $(SDK)/include/meridian/bytes.h
 SDK_START_DATA_HEADER := $(SDK)/include/meridian/start_data.h
+SDK_START_PACK_HEADER := $(SDK)/include/meridian/start_pack.h
 SDK_DECIMAL_HEADER := $(SDK)/include/meridian/decimal.h
-SDK_BYTES_HEADERS := $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_START_DATA_HEADER) $(SDK_DECIMAL_HEADER)
-SDK_BYTES_RUST := sdk/rust/bytes_v1.rs sdk/rust/start_data_v1.rs sdk/rust/decimal_v1.rs
+SDK_BYTES_HEADERS := $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) $(SDK_START_DATA_HEADER) $(SDK_DECIMAL_HEADER) \
+                     $(SDK_START_PACK_HEADER)
+SDK_BYTES_RUST := sdk/rust/bytes_v1.rs sdk/rust/start_data_v1.rs sdk/rust/decimal_v1.rs \
+                  sdk/rust/start_pack_v1.rs
 SDK_BYTES_ARCHIVE := $(SDK)/lib/libmeridian_bytes_v1.a
-SDK_BYTES_OBJECTS := $(SDK)/obj/bytes.o $(SDK)/obj/byte_text.o $(SDK)/obj/start_data.o $(SDK)/obj/decimal.o
+SDK_BYTES_OBJECTS := $(SDK)/obj/bytes.o $(SDK)/obj/byte_text.o $(SDK)/obj/start_data.o $(SDK)/obj/decimal.o \
+                     $(SDK)/obj/start_pack.o
 SDK_SCOPE := $(BUILD)/sdk-scope
 SDK_SCOPE_HEADER := $(SDK_SCOPE)/include/meridian/scope.h
 SDK_SCOPE_RUST_FFI := $(SDK_SCOPE)/share/meridian/rust/scope_v1.rs
@@ -837,6 +841,7 @@ $(SDK_DIST)/share/meridian/rust/%.rs: sdk/rust/%.rs
 	cp "$<" "$@"
 
 $(SDK)/obj/start_data.o: $(SDK_START_DATA_HEADER)
+$(SDK)/obj/start_pack.o: $(SDK_START_PACK_HEADER) $(SDK_START_DATA_HEADER)
 $(SDK)/obj/decimal.o: $(SDK_DECIMAL_HEADER)
 $(SDK_BYTES_OBJECTS): $(SDK)/obj/%.o: sdk/src/%.c $(SDK_ABI_HEADER) $(SDK_BYTES_HEADER) Makefile
 	@mkdir -p "$(@D)"

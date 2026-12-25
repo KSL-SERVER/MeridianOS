@@ -5,6 +5,7 @@
 - include/meridian/abi.h：编译期布局版本、目标和已提供的库能力；只有字节库 V1。
 - include/meridian/bytes.h：六个带版本后缀的 C ABI 函数和有效缓冲区约定，兼容 C++ 的 C linkage。
 - include/meridian/start_data.h 与 share/meridian/rust/start_data_v1.rs：参数和具名值的只读查询，使用同一字节库。
+- include/meridian/start_pack.h 与 share/meridian/rust/start_pack_v1.rs：从显式字节切片生成同一格式的数据块。
 - include/meridian/decimal.h 与 share/meridian/rust/decimal_v1.rs：带长度的十进制值解析，使用同一字节库。
 - lib/libmeridian_bytes_v1.a：x86-64 ELF64、SysV AMD64 调用约定的静态归档，无运行时依赖。
 - share/meridian/rust/bytes_v1.rs：同一 C ABI 的 Rust 声明，不需要 Cargo 依赖，不自行决定链接器或宿主 sysroot。
@@ -111,6 +112,36 @@ pub unsafe extern "C" fn compact_v1(buf: *mut u8, used: usize, prefix: usize) ->
 3. 有效块中无此项返回 `MISSING`；命中返回 `OK`。空参数或空值是命中。
 
 Rust `no_std` 可用 `pub mod start_data { include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/start_data_v1.rs")); }` 引入绑定。除裸声明外，模块还提供 `argument(data, index)` 与 `environment(data, name)`。二者接受字节切片，返回 `Result<&[u8], u32>`，切片只借用原块；错误值同上。
+
+### 从切片生成数据块
+
+用 `<meridian/start_pack.h>` 的 `meridian_start_pack_v1(dst, capacity, args, argc, vars, envc)` 生成上面的 v1 格式。它与查询函数分属不同的归档成员；只读旧块时不会拉入 `start_pack.o`。`MERIDIAN_START_PACK_ABI_V1` 为 1。
+
+`args` 与 `vars` 分别指向参数和完整的 `NAME=value` 数组。每个 `meridian_start_field_v1` 包含字节指针和字节数，不计末尾 NUL。调用方按名称排好序，函数不排序、不覆盖重复项，也不会补全参数或读取宿主环境。输入描述符和正文必须在调用期间可读且不变，彼此可以共享内存，均不得与可写目标区重叠。C 和 C++ 调用方须保证这一点，函数不检测重叠。
+
+计数为 0 时对应数组可传空指针；空参数可用 `{NULL, 0}` 表示，空环境项不合法。先检查顶层指针、计数，再按顺序检查各项，读正文前先核对剩余字节预算，最后检查容量。用返回值的 `status` 区分下列结果，只有成功时才能把 `dst` 和返回的 `size` 传给查询函数。
+
+| status（省略 MERIDIAN_START_PACK_ 与 _V1） | 条件 | size |
+| --- | --- | --- |
+| INVALID | 空指针对应非零容量、计数或长度 | 0 |
+| MALFORMED | 计数或总长越界，正文含 NUL，环境项格式或名称顺序不合 | 0 |
+| SHORT | 输入有效但容量不足，包括以 `NULL, 0` 查询所需容量 | 所需字节数 |
+| OK | 写入完整数据块，不改尾部剩余空间 | 已写字节数 |
+
+容量为 0 时可用空目标指针；即使两个数组都为空，数据块也需要 8 字节。任何失败均不写目标。下面的 Rust `no_std` 示例返回只借用目标区的数据块；可将成功结果交给上面的 `start_data::environment` 或下文的 `count`。
+
+```rust
+#![no_std]
+pub mod start_pack {
+    include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/start_pack_v1.rs"));
+}
+
+pub fn settings(dst: &mut [u8]) -> Result<&[u8], start_pack::StartPackResultV1> {
+    use start_pack::StartFieldV1 as Field;
+    let vars = [Field::new(b"COUNT=064"), Field::new(b"LINES_TEXT=a\r\nb")];
+    start_pack::pack(dst, &[], &vars)
+}
+```
 
 ## 有界十进制解析
 

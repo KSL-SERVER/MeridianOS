@@ -77,6 +77,8 @@ struct example_lines_result_v1 from_input(int use_default, unsigned char out[3])
 }
 ```
 
+实际调用时可用 `<meridian/start_pack.h>` 的 `meridian_start_pack_v1` 代替手填字节。沿用上文的 `make library` 链接顺序，把该函数的调用放在 `caller.c` 中。只有返回 `MERIDIAN_START_PACK_OK_V1` 时，才把目标区和返回的 `size` 交给 `example_lines_input_v1`；不要把整个缓冲区容量当作块长。
+
 块损坏、版本不合、多于一个参数或无正文来源均返回 `INVALID`，不进 scope，不写目标和临时区。通过后走原有转换与清理路径。需要区分格式错误与缺项时，直接用头文件中的两个查询函数。
 
 ## 错误与清理
