@@ -223,6 +223,16 @@ static void settle(void) {
     if (job.outcome!=OS_IPC_CLOCK_CANCELLED && job.outcome!=OS_IPC_CLOCK_SAMPLE)
         (void)retry_event(job.owner,now,OS_RETRY_FAILED_V1,job.outcome);
 #endif
+    /* A replacement that failed before ACTIVE was never admitted. After
+     * normal failure accounting restore the old cancellation, without
+     * extending its lifetime. Uncertain cleanup never reaches this point. */
+    if (job.receipt_deadline) {
+        if (now<job.receipt_deadline) {
+            job.outcome=OS_IPC_CLOCK_CANCELLED;
+            job.phase=READY;
+        } else job.phase=FREE;
+        return;
+    }
     job.receipt_deadline=now<=UINT64_MAX-RECEIPT_TICKS?now+RECEIPT_TICKS:UINT64_MAX;
     job.phase=READY;
 }
@@ -239,8 +249,15 @@ static void expire_receipt(void) {
 uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
     if (!console(vt)) return OS_IPC_CLOCK_UNAVAILABLE;
     expire_receipt();
-    if (job.phase!=FREE)
-        return job.owner==vt?OS_IPC_CLOCK_BUSY:OS_IPC_CLOCK_OTHER_VT;
+    uint64_t cancelled_until=0;
+    if (job.phase!=FREE) {
+        if (job.owner!=vt) return OS_IPC_CLOCK_OTHER_VT;
+        /* Only an explicit same-VT begin can supersede a fully reaped,
+         * valueless cancellation. All other receipts still require take. */
+        if (job.phase!=READY || job.outcome!=OS_IPC_CLOCK_CANCELLED)
+            return OS_IPC_CLOCK_BUSY;
+        cancelled_until=job.receipt_deadline;
+    }
     const uint64_t now=os_ticks();
     if (issued==UINT64_MAX || now>=UINT64_MAX-REQUEST_TICKS)
         return OS_IPC_CLOCK_UNAVAILABLE;
@@ -248,7 +265,7 @@ uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
     uint32_t denied=retry_event(vt,now,OS_RETRY_POLL_V1,0);
     if (denied) return denied;
 #endif
-    job=(struct job){0};
+    job=(struct job){.receipt_deadline=cancelled_until};
     job.owner=vt; job.generation=++issued; job.deadline=now+REQUEST_TICKS;
     for (unsigned i=0; i<2; ++i)
         if (!ipc_token(&job.party[i],os_ipc_register_v1())) goto failed;
@@ -270,6 +287,7 @@ uint32_t os_ipc_clock_begin_v1(uint32_t vt) {
      * a sample exists. An eventual bad reply or deadline is a new failure. */
     if (retry_event(vt,now,OS_RETRY_HEALTHY_V1,0)) goto failed;
 #endif
+    job.receipt_deadline=0; /* Commit the replacement after all admission checks. */
     job.phase=ACTIVE;
     return OS_IPC_CLOCK_PENDING;
 failed:
@@ -277,7 +295,7 @@ failed:
     /* No active worker can run on this console turn. A created but unarmed
      * one observes DRAIN, returns without touching released resources. */
     settle();
-    if (job.phase==READY) job.phase=FREE;
+    if (job.phase==READY && job.outcome!=OS_IPC_CLOCK_CANCELLED) job.phase=FREE;
     return OS_IPC_CLOCK_FAILED;
 }
 

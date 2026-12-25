@@ -7,6 +7,9 @@
  * Index is the already-selected kernel VT, never parsed from commands.
  * Poll performs no TTY output. Status takes a terminal result at most once.
  * No samples are returned by begin/cancel, and errors never carry a sample.
+ * The same VT may replace its fully retired cancellation with an explicit
+ * begin. Admission failure preserves it through the original expiry after
+ * clean rollback. Samples, failures and timeouts cannot be replaced.
  * With SERVICE_RETRY_POLICY=1 a failed, fully retired query also gates
  * explicit retries on that VT. BUSY can mean cooldown or full restart
  * budget even when take reports IDLE. A denial schedules nothing. */
