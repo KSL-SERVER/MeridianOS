@@ -36,7 +36,26 @@ struct os_installed_candidates_v1 {
 const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expected,
                                      struct os_installed_candidates_v1 *out);
 
+/* BSP only, immediately after successful discovery. The record is read
+ * again from the protected PE. Only an observation of the fixed files
+ * on controlled read-only media; never a mount, I/O or execution grant. */
+const char *os_boot_check_system_v1(const struct os_boot_info *info,
+                                   const struct os_installed_candidates_v1 *selected);
+
 /* Private synchronous callbacks; borrow references for this call only. */
+typedef const char *(*os_installed_check_v1)(const char *key, uint32_t length,
+    const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1]);
+const char *os_storage_check_system_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+                                      const struct os_installed_candidates_v1 *selected);
+const char *os_ext4_check_system_v1(const struct os_partition_view_v1 *view,
+                                   const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1]);
+const char *os_installed_confirm_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+    const struct os_installed_candidates_v1 *selected,
+    bool (*inventory)(struct os_installed_inventory_v1 *),
+    enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t,
+        enum os_ext4_status_v1 *, struct os_ext4_report_v1 *),
+    os_installed_check_v1 check);
+bool os_installed_sha256_v1(const uint8_t *data, uint32_t length, uint8_t out[32]);
 bool os_disk_installed_inventory_v1(struct os_installed_inventory_v1 *out);
 const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected,
     bool (*inventory)(struct os_installed_inventory_v1 *),

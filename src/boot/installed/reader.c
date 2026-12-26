@@ -1,6 +1,9 @@
 #include <os/boot.h>
 #include <os/early.h>
 #include <os/installed_root.h>
+#if OS_EXT4_PROBE
+#include <os/installed_selection.h>
+#endif
 #include <os/memory.h>
 #include <os_build_version.h>
 #include "../../vendor/bearssl/inner.h"
@@ -43,3 +46,24 @@ const char *os_boot_get_installed_v1(const struct os_boot_info *info,
     return os_installed_decode_v1(__ImageBase, os_installed_root_slot_v1,
                                   version, early.bytes, digest, out);
 }
+
+#if OS_EXT4_PROBE
+const char *os_boot_check_system_v1(const struct os_boot_info *info,
+                                   const struct os_installed_candidates_v1 *selected) {
+    struct os_installed_expect_v1 expected;
+    const char *error = os_boot_get_installed_v1(info, &expected);
+    if (error) return error;
+    // Pass the very same protected span, not a second disk copy or a
+    // synthetic record made from the selected device and its contents.
+    return os_storage_check_system_v1(os_installed_root_slot_v1, selected);
+}
+
+bool os_installed_sha256_v1(const uint8_t *data, uint32_t length, uint8_t out[32]) {
+    if (!data || !length || length > 65536 || !out) return false;
+    br_sha256_context ctx;
+    br_sha256_init(&ctx);
+    br_sha256_update(&ctx, data, length);
+    br_sha256_out(&ctx, out);
+    return true;
+}
+#endif

@@ -26,11 +26,19 @@ MRD_BOOT := $(MRD_INSTALL)/boot
 MRD_BOOT_CODEC := $(MRD_BOOT)/libmeridian_installed_root.rlib
 MRD_BOOT_C := $(addprefix $(MRD_BOOT)/,main.obj reader.obj slot.obj)
 MRD_BOOT_REPLACED := $(BUILD)/obj/src/kernel/main.c.obj
+MRD_BOOT_SYSTEM :=
 ifeq ($(EXT4_PROBE),1)
 # Keep the read-only D-029 transport and its restricted module catalog
 # out of ordinary / Live builds, even when built in the same invocation.
 MRD_BOOT_C += $(MRD_BOOT)/storage.obj $(MRD_BOOT)/modules.obj
-MRD_BOOT_REPLACED += $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/kernel/module_services.c.obj
+MRD_BOOT_REPLACED += $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/kernel/module_services.c.obj \
+                     $(BUILD)/obj/src/kernel/ext4_probe.rs.obj
+MRD_BOOT_SYSTEM := $(MRD_BOOT)/ext4-system.obj
+$(MRD_BOOT_SYSTEM): src/kernel/ext4_probe.rs src/kernel/ext4_system.rs src/kernel/vfs_read_abi.rs \
+                    $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
+	    $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) --cfg os_installed_system \
+	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 $(MRD_BOOT)/storage.obj: src/arch/x86_64/virtio_blk.c
 $(MRD_BOOT)/modules.obj: src/kernel/module_services.c
 $(MRD_BOOT)/modules.obj: private CFLAGS += -Oz
@@ -46,10 +54,12 @@ $(MRD_BOOT_C):
 	@mkdir -p '$(@D)'
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 
-$(MRD_BOOT_CODEC): src/resources/installed_root.rs rust-toolchain.toml $(RES_RULES)
+# Keep the bare deployment codec in one codegen unit so fixed-size
+# slice operations are inlined without importing hosted panic helpers.
+$(MRD_BOOT_CODEC): src/resources/installed_root.rs src/resources/system_manifest.rs rust-toolchain.toml $(SHELL_CONFIG) $(RES_RULES)
 	@mkdir -p '$(@D)'
 	$(RUSTC) $(filter-out --emit=obj,$(RUST_KERNEL_FLAGS)) --target x86_64-unknown-uefi -C no-redzone=yes \
-	    --crate-name meridian_installed_root $< -o $@
+	    $(if $(filter 1,$(EXT4_PROBE)),--cfg mrd_system_manifest_v1 -C codegen-units=1) --crate-name meridian_installed_root $< -o $@
 
 $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selection.rs \
                            src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
@@ -59,7 +69,7 @@ $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selec
 # Only the template replaces the maintenance entry. Link the existing
 # SHA-256 implementation and notice once, with or without RNG.
 MRD_BOOT_OBJS := $(filter-out $(MRD_BOOT_REPLACED),$(OBJECTS)) \
-    $(MRD_BOOT_C) $(MRD_BOOT)/reader.rs.obj $(MRD_BOOT_CODEC) $(filter-out $(OBJECTS),$(MRD_BOOT_HASH))
+    $(MRD_BOOT_C) $(MRD_BOOT_SYSTEM) $(MRD_BOOT)/reader.rs.obj $(MRD_BOOT_CODEC) $(filter-out $(OBJECTS),$(MRD_BOOT_HASH))
 $(MRD_INSTALL)/kernel.base: private override OBJECTS := $(MRD_BOOT_OBJS)
 $(MRD_INSTALL)/kernel.base: $(MRD_BOOT_OBJS) $(SHELL_CONFIG) $(RES_RULES)
 	$(call mrd_link_kernel,$(MRD_INSTALL),/include:os_installed_root_slot_v1)

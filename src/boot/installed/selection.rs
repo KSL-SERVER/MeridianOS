@@ -1,6 +1,6 @@
 // A D-029 location is intentionally not a VFS handle. Only the boot
 // adapter calls this, with the independent result of the resident reader.
-use super::{Expected, Identity};
+use super::{Deployment, Expected, Identity, SIZE};
 use core::{ffi::c_char, mem, ptr};
 
 type Guid = [u8; 16];
@@ -64,7 +64,7 @@ pub struct Report {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Location {
     disk: Drive,
     disk_uuid: Guid,
@@ -161,5 +161,56 @@ pub unsafe extern "C" fn os_installed_select_v1(
         return c"volume inventory not stable".as_ptr();
     }
     unsafe { out.write(Candidates { root, home }); }
+    ptr::null()
+}
+
+type SystemCheck = unsafe extern "C" fn(*const c_char, u32, *const [u8; SIZE]) -> *const c_char;
+
+fn matches_selection(scan: &Inventory, inspect: Inspect, item: &Deployment, selected: &Candidates) -> bool {
+    if !(1..=4).contains(&scan.count) || scan.total != scan.shown || scan.shown > 16 ||
+        locate(&item.root.into(), scan, inspect).as_ref() != Some(&selected.root) {
+        return false;
+    }
+    match item.home {
+        None => selected.home == Location::default(),
+        Some(volume) => locate(&volume.into(), scan, inspect).as_ref() == Some(&selected.home),
+    }
+}
+
+/// # Safety
+/// The boot CPU supplies the freshly validated read-only record and the
+/// successful, independent selection. Trusted callbacks are synchronous,
+/// operate on the same read-only devices and never retain a pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_confirm_v1(
+    record: *const [u8; SIZE], selected: *const Candidates,
+    inventory: Option<Observe>, inspect: Option<Inspect>, check: Option<SystemCheck>,
+) -> *const c_char {
+    if record.is_null() || selected.is_null() || !selected.is_aligned() {
+        return c"missing system inputs".as_ptr();
+    }
+    let (Some(inventory), Some(inspect), Some(check)) = (inventory, inspect, check) else {
+        return c"system providers unavailable".as_ptr();
+    };
+    let (record, selected) = unsafe { (&*record, &*selected) };
+    let Some(item) = Deployment::decode(record) else { return c"system record invalid".as_ptr(); };
+    if item.manifest.bytes != meridian_installed_root::system_manifest::SIZE as u64 {
+        return c"system manifest format unavailable".as_ptr();
+    }
+    let mut before = Inventory::default();
+    if !unsafe { inventory(&mut before) } || !matches_selection(&before, inspect, &item, selected) {
+        return c"system selection not confirmed".as_ptr();
+    }
+    let text = key(&item.root.partuuid);
+    let result = unsafe { check(text.as_ptr().cast(), 36, record) };
+    if !result.is_null() { return result; }
+
+    // Revalidate both filesystems, even when HOME resides on a different
+    // device. Inventory must be the last storage operation of this check.
+    let mut after = Inventory::default();
+    if !matches_selection(&before, inspect, &item, selected) ||
+        !unsafe { inventory(&mut after) } || !before.same(&after) {
+        return c"system volume observation changed".as_ptr();
+    }
     ptr::null()
 }

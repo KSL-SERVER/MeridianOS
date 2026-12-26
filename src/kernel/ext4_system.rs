@@ -1,0 +1,212 @@
+// D-029 deployment only. A single protected read-only partition visit;
+// no pathname arguments, VFS route, file handles or executable mappings.
+use super::{begin, check_block_bitmap, child_inode, lookup, same_name, volume,
+            Block, Check, Corrupt, Guid, Identity, Inode, NotFound, NotPublic, Route,
+            TooSmall, Unsupported, View, Volume};
+use core::{cell::UnsafeCell, ffi::c_char, ptr, sync::atomic::{AtomicBool, Ordering}};
+use meridian_installed_root::{
+    system_manifest::{Manifest, FILE_COUNT, LAYOUT, MANIFEST_MODE, MANIFEST_PATH, SIZE},
+    Deployment, SIZE as RECORD_SIZE,
+};
+
+const LIMIT: usize = 65536;
+const NODES: usize = LAYOUT.len() + 1; // Includes the manifest, not listed within itself.
+const DIRS: usize = LAYOUT.len() - FILE_COUNT;
+// Four fixed metadata blocks, at most 15 peers, one inode table block per
+// node, one block per directory, one manifest and 16 blocks per file.
+const CAP: usize = 4 + 15 + NODES + DIRS + 1 + FILE_COUNT * (LIMIT / 4096);
+const _: () = assert!(SIZE <= 4096 && CAP == 173);
+
+pub(super) struct Pages {
+    keys: [(u32, u32); CAP],
+    blocks: [Block; CAP],
+    used: usize,
+}
+
+impl Pages {
+    fn index(&self, key: (u32, u32)) -> Option<usize> {
+        self.keys.get(..self.used)?.iter().position(|k| *k == key)
+    }
+
+    // The device buffer is valid only until the next read. Never store its
+    // address. A second use of a page always observes the first copy.
+    pub(super) fn borrow<'a>(&mut self, peer: u32, block: u32,
+                             read: impl FnOnce() -> Check<&'a Block>) -> Check<&Block> {
+        let key = (peer, block);
+        if let Some(i) = self.index(key) { return self.blocks.get(i).ok_or(Corrupt); }
+        let dest = self.blocks.get_mut(self.used).ok_or(TooSmall)?;
+        dest.copy_from_slice(read()?);
+        *self.keys.get_mut(self.used).ok_or(TooSmall)? = key;
+        self.used += 1;
+        Ok(dest)
+    }
+
+    // Source has no cache. This includes the superblock, bitmaps, inode
+    // generations, all directory blocks and the peer identity probes.
+    fn confirm(&self, source: &mut Volume<'_>) -> Check<()> {
+        for (&(peer, n), saved) in self.keys.iter().zip(&self.blocks).take(self.used) {
+            let other = source.block(peer, n)?;
+            if saved.iter().zip(other).any(|(a, b)| a != b) { return Err(Identity); }
+        }
+        Ok(())
+    }
+
+    // No data source here. Include only the exact file bytes, never the
+    // remainder of a block or the previous file in the working buffer.
+    fn file<'a>(&self, node: &Node, scratch: &'a mut [u8; LIMIT]) -> Option<&'a [u8]> {
+        let out = scratch.get_mut(..node.inode.size as usize)?;
+        for (index, chunk) in out.chunks_mut(4096).enumerate() {
+            let key = (0, node.inode.block.checked_add(index as u32)?);
+            let saved = self.blocks.get(self.index(key)?)?;
+            chunk.copy_from_slice(saved.get(..chunk.len())?);
+        }
+        Some(out)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    number: u32,
+    inode: Inode,
+    route: Route,
+}
+
+type Tree = [Option<Node>; NODES];
+
+// Resolve the canonical layout parent first, enforcing each directory's
+// ownership and search/read permissions before looking up its children.
+#[inline(never)]
+fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree) -> Check<()> {
+    let (sb, gd, root) = begin(volume, Some(uuid))?;
+    let entries = LAYOUT.iter().map(|e| (e.path, e.mode, e.role.is_none()))
+        .chain(core::iter::once((MANIFEST_PATH, MANIFEST_MODE, false)));
+    for (i, (path, mode, dir)) in entries.enumerate() {
+        let prior = tree.get(..i).ok_or(Corrupt)?;
+        let current = if i == 0 {
+            if !dir || path != "/" { return Err(Unsupported); }
+            Node { number: 2, inode: root, route: Route::root(root.block) }
+        } else {
+            let bytes = path.as_bytes();
+            let at = bytes.iter().rposition(|&b| b == b'/').ok_or(Unsupported)?;
+            // A direct child such as /bin has "/" as its parent.
+            let parent = bytes.get(..at.max(1)).ok_or(Unsupported)?;
+            let leaf = bytes.get(at + 1..).ok_or(Unsupported)?;
+            let position = LAYOUT.iter().take(i).position(|e| e.role.is_none() &&
+                same_name(e.path.as_bytes(), parent)).ok_or(Unsupported)?;
+            let base = prior.get(position).and_then(Option::as_ref).ok_or(Unsupported)?;
+            let mut route = base.route;
+            let (number, kind) = lookup(volume, &sb, &gd, &route, &base.inode,
+                                        Some(leaf))?.ok_or(NotFound)?;
+            if kind != if dir { 2 } else { 1 } { return Err(Unsupported); }
+            // No directories with multiple blocks, symlinks, file hard
+            // links, holes, unwritten extents or external extent trees.
+            let inode = child_inode(volume, &sb, number, dir, LIMIT as u32, false)?;
+            if dir { route.descend(number, inode.block)?; }
+            Node { number, inode, route }
+        };
+        let inode = current.inode;
+        if inode.uid != 0 || inode.gid != 0 || inode.mode != u32::from(mode) {
+            return Err(NotPublic);
+        }
+        if i == LAYOUT.len() && inode.size != SIZE as u32 { return Err(Unsupported); }
+        let end = inode.block.checked_add(inode.blocks).ok_or(Corrupt)?;
+        for seen in prior.iter().flatten() {
+            let other = seen.inode;
+            if seen.number == current.number || (other.block < end &&
+                inode.block < other.block.checked_add(other.blocks).ok_or(Corrupt)?) {
+                return Err(Corrupt);
+            }
+        }
+        if dir {
+            lookup(volume, &sb, &gd, &current.route, &inode, None)?;
+        } else {
+            check_block_bitmap(volume.block(0, 2)?, &sb, &gd, inode.block..end)?;
+        }
+        *tree.get_mut(i).ok_or(Corrupt)? = Some(current);
+    }
+    // No payload is requested until the full metadata plan is accepted.
+    for (i, node) in tree.iter().enumerate() {
+        if LAYOUT.get(i).is_some_and(|e| e.role.is_none()) { continue; }
+        let inode = node.as_ref().ok_or(Corrupt)?.inode;
+        for offset in 0..inode.blocks {
+            volume.block(0, inode.block.checked_add(offset).ok_or(Corrupt)?)?;
+        }
+    }
+    // A real, uncached recheck of every borrowed block follows this pass.
+    Ok(())
+}
+
+extern "C" {
+    fn os_installed_sha256_v1(data: *const u8, length: u32, out: *mut [u8; 32]) -> bool;
+}
+
+fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
+    if !(1..=LIMIT).contains(&bytes.len()) { return None; }
+    let mut out = [0; 32];
+    // SAFETY: the existing BearSSL adapter borrows exactly this valid span
+    // and a separate fixed output for the duration of the synchronous call.
+    unsafe { os_installed_sha256_v1(bytes.as_ptr(), bytes.len() as u32, &mut out) }.then_some(out)
+}
+
+#[inline(never)]
+fn check(pages: &Pages, tree: &Tree, data: &mut [u8; LIMIT], item: &Deployment) -> Option<()> {
+    let manifest = tree.last()?.as_ref()?;
+    let approved = Manifest::decode(pages.file(manifest, data)?, item, digest)?;
+    let mut files = approved.files.iter();
+    for (entry, node) in LAYOUT.iter().zip(tree) {
+        if entry.role.is_none() { continue; }
+        let expected = files.next()?;
+        let bytes = pages.file(node.as_ref()?, data)?;
+        if expected.bytes != bytes.len() as u64 ||
+            digest(bytes)?.iter().zip(&expected.sha256).any(|(a, b)| a != b) { return None; }
+    }
+    files.next().is_none().then_some(())
+}
+
+struct Scratch { pages: Pages, data: [u8; LIMIT] }
+struct Private(UnsafeCell<Scratch>);
+// SAFETY: all access is exclusive under BUSY. Nothing in this static
+// allocation is borrowed by a consumer after the guard is released.
+unsafe impl Sync for Private {}
+static BUSY: AtomicBool = AtomicBool::new(false);
+static PRIVATE: Private = Private(UnsafeCell::new(Scratch {
+    pages: Pages { keys: [(0, 0); CAP], blocks: [[0; 4096]; CAP], used: 0 },
+    data: [0; LIMIT],
+}));
+
+fn observe(source: &mut Volume<'_>, item: &Deployment, scratch: &mut Scratch) -> *const c_char {
+    let mut loan = Volume(source.0, source.1, Some(&mut scratch.pages));
+    let mut tree = [None; NODES];
+    if capture(&mut loan, item.root.fs_uuid, &mut tree).is_err() {
+        return c"system file capture failed".as_ptr();
+    }
+    // From here the saved pages are immutable. Re-reading every page
+    // detects observed changes, not an atomic snapshot of a live disk.
+    if scratch.pages.confirm(source).is_err() { return c"system pages not confirmed".as_ptr(); }
+    if check(&scratch.pages, &tree, &mut scratch.data, item).is_none() {
+        return c"system manifest or files not confirmed".as_ptr();
+    }
+    ptr::null()
+}
+
+/// # Safety
+/// Trusted BSP callback with the protected resident record and a disjoint
+/// synchronous read-only partition loan as for os_ext4_probe_v1. Neither
+/// the caller nor the provider may retain or publish any borrowed pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_check_system_v1(
+    view: *const View, record: *const [u8; RECORD_SIZE],
+) -> *const c_char {
+    let Some(item) = record.as_ref().and_then(|r| Deployment::decode(r)) else {
+        return c"system record invalid".as_ptr();
+    };
+    let Ok(mut source) = volume(view) else { return c"system volume unavailable".as_ptr(); };
+    if item.manifest.bytes != SIZE as u64 || BUSY.swap(true, Ordering::Acquire) {
+        return c"system capture unavailable".as_ptr();
+    }
+    let storage = PRIVATE.0.get();
+    let result = observe(&mut source, &item, &mut *storage);
+    storage.write_bytes(0, 1);
+    BUSY.store(false, Ordering::Release);
+    result
+}

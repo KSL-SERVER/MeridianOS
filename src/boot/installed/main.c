@@ -35,8 +35,14 @@ static void locate(const struct os_boot_info *info, const struct os_installed_ex
         os_log("INSTALLED: "); os_log(error); os_log("\n");
         return;
     }
-    os_log(found.home.disk.identity ? "INSTALLED: root and HOME IDs matched; manifest unverified\n" :
-                                     "INSTALLED: root IDs matched; manifest unverified\n");
+    os_log(found.home.disk.identity ? "INSTALLED: root and HOME IDs matched\n" :
+                                     "INSTALLED: root IDs matched\n");
+    error = os_boot_check_system_v1(info, &found);
+    if (error) {
+        os_log("INSTALLED: "); os_log(error); os_log("; system not verified\n");
+        return;
+    }
+    os_log("INSTALLED: manifest and 8 system files matched; no execution\n");
 }
 #endif
 

@@ -52,7 +52,9 @@ pub struct Manifest {
 }
 
 fn put(field: &mut [u8], item: Artifact, limit: u64) -> Option<()> {
-    if !(1..=limit).contains(&item.bytes) || item.sha256 == [0; 32] { return None; }
+    let field: &mut [u8; 40] = field.try_into().ok()?;
+    // Keep the deployed codec freestanding: no hosted memcmp import.
+    if !(1..=limit).contains(&item.bytes) || item.sha256.iter().all(|&x| x == 0) { return None; }
     field[..8].copy_from_slice(&item.bytes.to_le_bytes());
     field[8..].copy_from_slice(&item.sha256);
     Some(())
@@ -82,7 +84,8 @@ impl Manifest {
             row[2..4].copy_from_slice(&spec.mode.to_le_bytes());
             // UID/GID = 0:0. Reserved fields, directory lengths and digests,
             // and the unused tail of every path are zero.
-            row[56..].get_mut(..spec.path.len())?.copy_from_slice(spec.path.as_bytes());
+            let path = row[56..].get_mut(..spec.path.len())?;
+            for (dest, byte) in path.iter_mut().zip(spec.path.bytes()) { *dest = byte; }
         }
         files.next().is_none().then_some(out)
     }
@@ -98,7 +101,7 @@ impl Manifest {
         let data: &[u8; SIZE] = input.try_into().ok()?;
         expected.encode()?;
         if expected.manifest.bytes != SIZE as u64 ||
-            digest(data)? != expected.manifest.sha256 { return None; }
+            digest(data)?.iter().zip(&expected.manifest.sha256).any(|(a, b)| a != b) { return None; }
 
         // Only the eight length/digest pairs vary independently. Rebuild
         // every other byte from the approved build and the fixed layout.
@@ -115,6 +118,12 @@ impl Manifest {
         let result = Self {
             version: expected.version, kernel: expected.kernel, early: expected.early, files,
         };
-        result.encode()?.iter().zip(data).all(|(a, b)| a == b).then_some(result)
+        result.canonical(data)?.then_some(result)
+    }
+
+    // Keep the two full-size encodings off the caller's boot stack frame.
+    #[inline(never)]
+    fn canonical(&self, data: &[u8; SIZE]) -> Option<bool> {
+        Some(self.encode()?.iter().zip(data).all(|(a, b)| a == b))
     }
 }

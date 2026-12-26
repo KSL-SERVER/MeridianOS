@@ -115,6 +115,6 @@ impl Deployment {
     }
 }
 
-// The packaging profile is opt-in, not part of the boot reader today.
+// Enabled for explicit system packaging and the deployment-only ext4 reader.
 #[cfg(mrd_system_manifest_v1)]
 pub mod system_manifest;

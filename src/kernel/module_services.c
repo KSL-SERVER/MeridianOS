@@ -1947,6 +1947,31 @@ _Static_assert(OS_INSTALL_DISK_LIMIT == 4 && OS_PARTUUID_ROWS == 16 &&
                offsetof(struct os_installed_location_v1, fs_uuid) == 96 &&
                sizeof(struct os_installed_candidates_v1) == 224, "installed selection v1");
 
+// Only the deployment catalog advertises this tail. A full-size
+// reference is required; do not change the ordinary ext4 or VFS API.
+struct installed_ext4_v1 {
+    struct os_ext4_module_v1 base;
+    os_installed_check_v1 check;
+};
+
+struct system_check {
+    const uint8_t *record;
+    const char *error;
+};
+
+static void visit_system(const struct os_partition_view_v1 *view, void *context) {
+    struct system_check *check = context;
+    check->error = os_ext4_check_system_v1(view, check->record);
+}
+
+static const char *check_system(const char *key, uint32_t length,
+                                const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1]) {
+    struct system_check result = {record, "system partition not visited"};
+    if (!probe_storage || probe_storage->inspect(key, length, visit_system, &result) != OS_PARTUUID_OK)
+        return "system partition not confirmed";
+    return result.error;
+}
+
 const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expected,
                                      struct os_installed_candidates_v1 *out) {
     if (!out || (uintptr_t)out % _Alignof(struct os_installed_candidates_v1)) return "invalid selection output";
@@ -1957,16 +1982,16 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
     // deployment stage. No DATA, installer, default root or TTY providers.
     static const struct storage_module_v1 devices = {
         ABI(storage_module_v1), .inspect = os_disk_visit_partition_v1,
-        .inventory = os_disk_installed_inventory_v1,
+        .inventory = os_disk_installed_inventory_v1, .geometry = os_disk_geometry_v1,
     };
-    static const struct os_ext4_module_v1 volumes = {
-        .abi = {OS_MODULE_ABI_V1, offsetof(struct os_ext4_module_v1, read_public_file)},
-        .inspect = inspect_ext4,
+    static const struct installed_ext4_v1 volumes = {
+        .base = {.abi = ABI(installed_ext4_v1), .inspect = inspect_ext4},
+        .check = check_system,
     };
     static const struct os_module_desc_v1 catalog[] = {
         DESC(OS_MOD_STORAGE, OS_MODULE_REQUIRED, 0, 0, devices, 0, 0, 0),
         DESC(OS_MOD_EXT4_PROBE, OS_MODULE_REQUIRED, probe_deps, COUNT(probe_deps),
-             volumes, probe_init, probe_fini, 0),
+             volumes.base, probe_init, probe_fini, 0),
     };
     if (os_modules_boot_v1(catalog, COUNT(catalog), 0, 0) != OS_MODULE_OK)
         return "volume modules unavailable";
@@ -1976,7 +2001,7 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
         return "storage unavailable";
     const char *error = "ext4 unavailable";
     struct os_installed_candidates_v1 result;
-    if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1, volumes.abi.size, &fs) == OS_MODULE_OK) {
+    if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1, volumes.base.abi.size, &fs) == OS_MODULE_OK) {
         const struct storage_module_v1 *d = (const struct storage_module_v1 *)blk.iface;
         const struct os_ext4_module_v1 *v = (const struct os_ext4_module_v1 *)fs.iface;
         error = os_installed_select_v1(expected, d->inventory, v->inspect, &result);
@@ -1984,6 +2009,44 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
     }
     if (os_module_release_v1(blk.token) != OS_MODULE_OK) error = "storage release failed";
     if (!error) *out = result;
+    return error;
+}
+
+// Capability is a prerequisite, not a fresh identity check. The selector
+// separately brackets the observation with the full device/epoch reports.
+static bool system_read_only(const struct storage_module_v1 *blk,
+                             const struct os_installed_location_v1 *root) {
+    struct os_block_geometry_v1 g;
+    const struct os_installed_drive_v1 *d = &root->disk;
+    const uint32_t ro = OS_BLOCK_CAP_READ_ONLY_V1;
+    return d->transport == OS_INSTALL_DISK_VIRTIO && blk->geometry &&
+           blk->geometry(root->partition.ordinal, &g) == OS_BLOCK_GEOMETRY_OK &&
+           g.source == OS_BLOCK_FROM_VIRTIO_LEGACY_V1 && g.ordinal == root->partition.ordinal &&
+           g.bus == d->bus && g.device == d->device && g.function == d->function && g.port == d->port &&
+           g.reported_units == d->sectors && (g.known & g.capabilities & ro) != 0;
+}
+
+const char *os_storage_check_system_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+                                      const struct os_installed_candidates_v1 *selected) {
+    if (!record || !selected || (uintptr_t)selected % _Alignof(struct os_installed_candidates_v1) ||
+        !os_scheduler_service_context_v1()) return "system check unavailable";
+    struct os_module_ref_v1 blk, fs;
+    if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
+                             sizeof(struct storage_module_v1), &blk) != OS_MODULE_OK)
+        return "storage unavailable";
+    const struct storage_module_v1 *d = (const struct storage_module_v1 *)blk.iface;
+    const char *error = "read-only system media required";
+    if (system_read_only(d, &selected->root) &&
+        (!selected->home.disk.identity || system_read_only(d, &selected->home))) {
+        error = "ext4 system reader unavailable";
+        if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+                                 sizeof(struct installed_ext4_v1), &fs) == OS_MODULE_OK) {
+            const struct installed_ext4_v1 *v = (const struct installed_ext4_v1 *)fs.iface;
+            error = os_installed_confirm_v1(record, selected, d->inventory, v->base.inspect, v->check);
+            if (os_module_release_v1(fs.token) != OS_MODULE_OK) error = "ext4 release failed";
+        }
+    }
+    if (os_module_release_v1(blk.token) != OS_MODULE_OK) error = "storage release failed";
     return error;
 }
 #endif

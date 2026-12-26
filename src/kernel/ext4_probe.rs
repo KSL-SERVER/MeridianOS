@@ -8,6 +8,8 @@ use core::ffi::c_void;
 mod vfs_read_abi;
 #[cfg(os_ext4_rsc_check)]
 mod ext4_rsc;
+#[cfg(os_installed_system)]
+mod ext4_system;
 use vfs_read_abi::{DirCapture, DIR_FULL};
 
 type Read = unsafe extern "C" fn(*mut c_void, u32, u32) -> *const u8;
@@ -64,7 +66,8 @@ pub enum Status { Ok, Invalid, Unsupported, Dirty, Corrupt, Duplicate, Io, NotFo
 use Status::{Corrupt, Dirty, Duplicate, Identity, Invalid, Io, NotFound, NotPublic,
              TooSmall, Unsupported, NotDir, DirFull};
 
-struct Volume<'a>(&'a View, Read);
+struct Volume<'a>(&'a View, Read,
+    #[cfg(os_installed_system)] Option<&'a mut ext4_system::Pages>);
 impl Volume<'_> {
     fn block(&mut self, peer: u32, block: u32) -> Check<&Block> {
         if peer > self.0.peers || (peer != 0 && block != 0) || block >= self.0.sectors / 8 {
@@ -72,7 +75,12 @@ impl Volume<'_> {
         }
         // SAFETY: the transport also checks the selected partition's bounds.
         // The next read requires a new exclusive borrow of the volume.
-        unsafe { (self.1)(self.0.context, peer, block).cast::<Block>().as_ref().ok_or(Io) }
+        let read = || unsafe { (self.1)(self.0.context, peer, block).cast::<Block>().as_ref().ok_or(Io) };
+        #[cfg(os_installed_system)]
+        if let Some(pages) = self.2.as_deref_mut() {
+            return pages.borrow(peer, block, read);
+        }
+        read()
     }
 }
 
@@ -254,6 +262,7 @@ const ENTRIES: usize = 64;
 
 // The bounded path records both identities. Do not allow cycles or reuse a
 // directory's resident block as another directory or as file data.
+#[cfg_attr(os_installed_system, derive(Clone, Copy))]
 struct Route {
     ids: [u32; COMPONENTS],
     blocks: [u32; COMPONENTS],
@@ -608,7 +617,7 @@ unsafe fn volume<'a>(view: *const View) -> Check<Volume<'a>> {
     if view.is_null() || !view.is_aligned() { return Err(Invalid); }
     let v = &*view;
     if v.context.is_null() || v.peers >= 16 { return Err(Invalid); }
-    Ok(Volume(v, v.read.ok_or(Invalid)?))
+    Ok(Volume(v, v.read.ok_or(Invalid)?, #[cfg(os_installed_system)] None))
 }
 
 /// # Safety
