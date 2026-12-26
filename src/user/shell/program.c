@@ -88,6 +88,9 @@ static void report(void *context, uint64_t error, const struct msh_command_v1 *c
 {
     (void)context;
     if (cmd->problem) diagnostic(error, cmd->problem);
+#ifdef MRD_INSTALLED_OUTPUT
+    else if (cmd->finish_error) diagnostic(error, MSH_WRITE_V1);
+#endif
 }
 
 uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
@@ -96,7 +99,12 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
     meridian_memset_v1(&ops, 0, sizeof ops);
     ops.call = stream_call;
     ops.report = report;
+#ifdef MRD_INSTALLED_OUTPUT
+    ops.context = &session;
+    uint32_t rc = msh_start_output_v1(&session, &ops, entry, bytes);
+#else
     uint32_t rc = msh_start_streams_v1(&session, &ops, entry, bytes);
+#endif
     if (rc) return rc; /* No checked error stream yet. */
 
     const uint64_t error = session.streams.error;
@@ -117,6 +125,9 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
         if (info.status || (info.value & 0x1ff) != 0x1ff || local.status || !local.value ||
             local.value == session.streams.input || local.value == session.streams.output ||
             local.value == session.streams.error) return 125;
+#ifdef MRD_INSTALLED_OUTPUT
+        if (local.value == session.streams.send || local.value == session.streams.recv) return 125;
+#endif
         session.command_image = local.value;
         interactive = 1;
     }

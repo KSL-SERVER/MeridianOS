@@ -43,6 +43,10 @@ struct msh_session_v1 {
 #ifdef MRD_INSTALLED_COMMAND
     /* One session-owned reference, not the per-command image above. */
     uint64_t command_image;
+#ifdef MRD_INSTALLED_OUTPUT
+    uint64_t output_sequence;
+    uint32_t output_stopped;
+#endif
 #endif
     uint32_t last, envc, used, overflow, eof, ready;
     uint8_t env[MERIDIAN_START_BYTES_V1];
@@ -74,6 +78,13 @@ enum {
 };
 uint32_t msh_start_streams_v1(struct msh_session_v1 *session, const struct msh_ops_v1 *ops,
                               const struct meridian_native_entry_v1 *entry, uint32_t bytes);
+#ifdef MRD_INSTALLED_OUTPUT
+/* Explicit control pair or no output rights. Never fall back on errors. */
+uint32_t msh_start_output_v1(struct msh_session_v1 *, const struct msh_ops_v1 *,
+                             const struct meridian_native_entry_v1 *, uint32_t);
+struct meridian_native_reply_v1 msh_output_stage_v1(void *, const uint8_t *, size_t, uint32_t);
+uint64_t msh_output_finish_v1(void *, uint64_t, int);
+#endif
 /* Each call uses at most read_budget one-byte READs. On a pending operation
  * resume this exact session; never reopen, respawn, or substitute a stream. */
 struct msh_stop_v1 msh_run_v1(struct msh_session_v1 *session, uint32_t read_budget);

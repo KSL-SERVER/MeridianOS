@@ -40,6 +40,16 @@ override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh-command/mrdsh
 else ifneq ($(INSTALLED_COMMAND),0)
 $(error INSTALLED_COMMAND must be 0 or 1)
 endif
+INSTALLED_OUTPUT ?= 0
+ifeq ($(INSTALLED_OUTPUT),1)
+ifneq ($(INSTALLED_COMMAND)$(INSTALLED_AUTHORITY),11)
+$(error INSTALLED_OUTPUT=1 requires INSTALLED_COMMAND=1 INSTALLED_AUTHORITY=1)
+endif
+override MRD_COMMAND_RUST += --cfg os_installed_output
+override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh-output/mrdsh
+else ifneq ($(INSTALLED_OUTPUT),0)
+$(error INSTALLED_OUTPUT must be 0 or 1)
+endif
 MRD_INSTALL := $(BUILD)/installed-root
 INSTALLED_AUTHORITY ?= 0
 ifeq ($(INSTALLED_AUTHORITY),1)
@@ -63,6 +73,30 @@ endif
 .PHONY: installed-root-tool installed-root-base installed-root-programs
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
 installed-root-base: $(MRD_INSTALL)/kernel.base
+
+# Private library set only. Build in a different directory from the
+# read-only D-029 transport: never add a writer to MRD_BOOT_SYSTEM.
+.PHONY: installed-home-pair-libs
+ifeq ($(INSTALLED_OUTPUT),1)
+override MRD_HOME_LIBS := $(MRD_INSTALL)/home-pair
+override MRD_HOME_RUST := $(filter-out --emit=obj,$(RUST_KERNEL_FLAGS)) \
+    --target x86_64-unknown-uefi -C no-redzone=yes -C codegen-units=1
+installed-home-pair-libs:
+	@mkdir -p '$(MRD_HOME_LIBS)'
+	$(RUSTC) $(MRD_HOME_RUST) --crate-name meridian_installed_root --cfg mrd_system_manifest_v1 \
+	    src/resources/installed_root.rs -o $(MRD_HOME_LIBS)/libmeridian_installed_root.rlib
+	$(RUSTC) $(MRD_HOME_RUST) --crate-name meridian_home --cfg os_home_callbacks \
+	    --cfg os_ext4_ordered --cfg os_ext4_home_create --cfg os_ext4_first_slot --cfg os_ext4_home_output \
+	    src/kernel/ext4_probe.rs -o $(MRD_HOME_LIBS)/libmeridian_home.rlib
+	$(RUSTC) $(MRD_HOME_RUST) --crate-name meridian_provider \
+	    --cfg os_home_provider --cfg os_home_pair --cfg os_home_callbacks \
+	    --extern meridian_installed_root=$(MRD_HOME_LIBS)/libmeridian_installed_root.rlib \
+	    --extern meridian_home=$(MRD_HOME_LIBS)/libmeridian_home.rlib \
+	    src/kernel/partuuid.rs -o $(MRD_HOME_LIBS)/libmeridian_provider.rlib
+else
+installed-home-pair-libs:
+	@echo 'installed-home-pair-libs requires the INSTALLED_OUTPUT=1 profile' >&2; exit 1
+endif
 
 # Dedicated deployment only. A pre-approved target binds the root
 # identifiers and board before the PE is built, not from candidate media.
@@ -184,6 +218,7 @@ MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone
 $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/kernel/process_init_calls.rs \
                        $(if $(filter 1,$(NATIVE_STREAMS)),src/kernel/installed_session.rs) \
                        $(if $(filter 1,$(INSTALLED_COMMAND)),src/kernel/installed_command.rs) \
+                       $(if $(filter 1,$(INSTALLED_OUTPUT)),src/kernel/installed_output.rs src/kernel/installed_output.h) \
                        src/kernel/installed_children.rs src/kernel/installed_child_io.rs \
                        src/kernel/installed_storage_ipc.rs src/kernel/installed_authority.rs \
                        src/kernel/installed_providers.rs src/kernel/installed_supervisor.rs \

@@ -120,6 +120,10 @@ impl Ledger {
         if slot.own == Owner::NONE { return; }
         if slot.own != Owner::of(r) { invariant(); }
         let id = slot.original.session;
+        #[cfg(os_installed_output)]
+        if r.command {
+            pty::installed::output::detached(&mut self.installed.output, *slot, r.reason, r.value);
+        }
         if slot.own == slot.leader { self.revoke(id); } else { *slot = EMPTY; }
         #[cfg(os_native_streams)]
         self.cleanup(id);

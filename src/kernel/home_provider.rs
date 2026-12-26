@@ -127,6 +127,9 @@ impl Cursor {
 pub struct Provider<L, D> { ledger: L, disk: D, cursor: Cursor }
 
 impl<L: Ledger, D: Device> Provider<L, D> {
+    #[cfg(os_home_callbacks)]
+    pub(super) fn events(&mut self) -> &mut L { &mut self.ledger }
+
     pub const fn new(ledger: L, disk: D) -> Self {
         Self { ledger, disk, cursor: Cursor { lease: 0, serial: 0, now: 0, quarantined: false } }
     }
@@ -135,24 +138,28 @@ impl<L: Ledger, D: Device> Provider<L, D> {
     /// Release the media lock before lending out the stream.
     pub fn stage<'p, 's>(&'p mut self, storage: &'s mut Storage, work: &mut Workspace)
                         -> Result<Stream<'p, 's, L, D>, Error> {
-        if self.cursor.quarantined { return Err(DENIED); }
+        let mut slot = None;
+        self.stage_into(storage, work, &mut slot)?;
+        slot.ok_or(DENIED)
+    }
+
+    // Separate grant construction from the nested storage and live task
+    // checks. The station's stream never has to move through a task stack.
+    #[inline(never)]
+    fn reserve<'p, 's>(&'p mut self, slot: &mut Option<Stream<'p, 's, L, D>>) -> Result<(), Error> {
+        if slot.is_some() || self.cursor.quarantined { return Err(DENIED); }
         let grant = self.ledger.reserve().ok_or(DENIED)?;
-        let mut s = Stream { provider: self, grant, writer: None,
-            state: State::Open, outcome: Outcome::Aborted };
-        let g = &s.grant;
-        let Self { ledger, disk, cursor } = &mut *s.provider;
-        if g.fence.lease <= cursor.lease { return Err(DENIED); }
-        cursor.lease = g.fence.lease;
-        if !g.valid() { return Err(DENIED); }
-        let action = cursor.next(g, ledger)?.action;
-        if action != Action::Open(g.session.leader) { return Err(DENIED); }
-        {
-            let mut port = Port::take(g, action, ledger, cursor, disk.lock().ok_or(DENIED)?, work)?;
-            let w = output::stage(&mut port, &g.fence.output(), g.target, storage, work)?;
-            if !port.stable() { return Err(DENIED); }
-            s.writer = Some(w);
-        }
-        Ok(s)
+        *slot = Some(Stream { provider: self, grant, writer: None,
+            state: State::Open, outcome: Outcome::Aborted });
+        Ok(())
+    }
+
+    pub(super) fn stage_into<'p, 's>(&'p mut self, storage: &'s mut Storage, work: &mut Workspace,
+                                     slot: &mut Option<Stream<'p, 's, L, D>>) -> Result<(), Error> {
+        self.reserve(slot)?;
+        let result = slot.as_mut().ok_or(DENIED)?.open(storage, work);
+        if result.is_err() { *slot = None; }
+        result
     }
 }
 
@@ -172,7 +179,26 @@ impl<L: Ledger, D: Device> Drop for Stream<'_, '_, L, D> {
     }
 }
 
-impl<L: Ledger, D: Device> Stream<'_, '_, L, D> {
+impl<'s, L: Ledger, D: Device> Stream<'_, 's, L, D> {
+    #[inline(never)]
+    fn open(&mut self, storage: &'s mut Storage, work: &mut Workspace) -> Result<(), Error> {
+        let g = &self.grant;
+        let Provider { ledger, disk, cursor } = &mut *self.provider;
+        if g.fence.lease <= cursor.lease { return Err(DENIED); }
+        cursor.lease = g.fence.lease;
+        if !g.valid() { return Err(DENIED); }
+        let action = cursor.next(g, ledger)?.action;
+        if action != Action::Open(g.session.leader) { return Err(DENIED); }
+        let mut port = Port::take(g, action, ledger, cursor, disk.lock().ok_or(DENIED)?, work)?;
+        let writer = output::stage(&mut port, &g.fence.output(), g.target, storage, work)?;
+        if !port.stable() { return Err(DENIED); }
+        self.writer = Some(writer);
+        Ok(())
+    }
+
+    #[cfg(os_home_callbacks)]
+    pub(super) fn events(&mut self) -> &mut L { &mut self.provider.ledger }
+
     /// Consume one fresh ledger event. Return copied bytes, or zero
     /// for delegation or collection. No authority from an exit code alone.
     pub fn advance(&mut self) -> Result<usize, Error> {
@@ -204,6 +230,10 @@ impl<L: Ledger, D: Device> Stream<'_, '_, L, D> {
     /// A Close is a request, not publication authority. Reacquire the
     /// original fence, re-read both anchors and obtain a final approval.
     pub fn finish(mut self, work: &mut Workspace) -> Result<Receipt, Error> {
+        self.finish_once(work)
+    }
+
+    pub(super) fn finish_once(&mut self, work: &mut Workspace) -> Result<Receipt, Error> {
         let writer = self.writer.take().ok_or(DENIED)?;
         let done = match self.state {
             State::Builtin => None, State::Collected(e) => Some(e), _ => return Err(DENIED),

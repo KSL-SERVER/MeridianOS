@@ -56,3 +56,24 @@ $(MRDSH_CMD)/mrdsh: $(MRDSH_CMD_OBJS) $(MRDSH_LINK) $(MRDSH_RULES)
 	    -T "$(MRDSH_LINK)" $(MRDSH_CMD_OBJS) -o "$@.tmp"
 	chmod 0444 "$@.tmp"
 	mv -f "$@.tmp" "$@"
+
+# The HOME broker variant is separately pinned. No control directions
+# are invented by the program or by either of the earlier build profiles.
+MRDSH_OUT := $(BUILD)/native-mrdsh-output
+MRDSH_OUT_C := $(addprefix $(MRDSH_OUT)/,program.o loop.o output.o)
+MRDSH_OUT_OBJS := $(MRDSH)/entry.o $(MRDSH_OUT_C) \
+    $(filter-out $(MRDSH)/program.o $(MRDSH)/loop.o,$(MRDSH_C)) $(MRDSH)/parse.o
+.PHONY: native-mrdsh-output
+native-mrdsh-output: $(MRDSH_OUT)/mrdsh
+$(MRDSH_OUT)/program.o: src/user/shell/program.c src/user/shell/program.h
+$(MRDSH_OUT)/loop.o: src/user/shell/loop.c
+$(MRDSH_OUT)/output.o: src/user/shell/output.c
+$(MRDSH_OUT_C): src/user/shell/shell.h $(SDK_BYTES_HEADERS) $(MSH_TARGET)/clang.rsp $(MRDSH_RULES)
+	@mkdir -p "$(@D)"
+	$(CLANG) @"$(MSH_TARGET)/clang.rsp" -std=c17 -Oz -mno-red-zone -fpie -I"$(SDK)/include" \
+	    -DMRD_INSTALLED_COMMAND=1 -DMRD_INSTALLED_OUTPUT=1 -c "$(filter %.c,$^)" -o "$@"
+$(MRDSH_OUT)/mrdsh: $(MRDSH_OUT_OBJS) $(MRDSH_LINK) $(MRDSH_RULES)
+	$(LD_LLD) -m elf_x86_64 -static --orphan-handling=error --fatal-warnings \
+	    -T "$(MRDSH_LINK)" $(MRDSH_OUT_OBJS) -o "$@.tmp"
+	chmod 0444 "$@.tmp"
+	mv -f "$@.tmp" "$@"

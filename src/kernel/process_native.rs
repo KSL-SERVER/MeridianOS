@@ -193,6 +193,13 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     {
         use crate::native_sessions::pty::installed::command as program;
         if command && !program::active(&mut g) { return error(wire::DENIED); }
+        #[cfg(os_installed_output)]
+        {
+            use crate::native_sessions::pty::installed::output;
+            if (shell || command) && output::owns(&mut g, shell, &plan) {
+                return output::dispatch(g, &plan);
+            }
+        }
         if shell {
             if let Some(reply) = program::dispatch(&mut g, &plan) { return reply; }
         }
@@ -220,6 +227,9 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
             }
             #[cfg(os_native_streams)]
             let base = base | super::native_sessions::pty::operations(&mut g);
+            #[cfg(os_installed_output)]
+            let base = if shell { base | super::native_sessions::pty::installed::output::operations(&mut g) }
+                else { base };
             base
         }
         #[cfg(os_native_streams)]

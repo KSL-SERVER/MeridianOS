@@ -6,6 +6,10 @@
 // The partition visitor owns the sole staging buffer. No raw device I/O.
 #[cfg(all(os_ext4_home_create, any(not(os_ext4_ordered), os_ext4_dir_diag, os_vfs_ext4_data)))]
 compile_error!("offline HOME creation requires the isolated ordered library");
+// The callback adapter uses a separate transaction rlib next to the
+// installed reader. Never export a second copy of its public inspectors.
+#[cfg(all(os_home_callbacks, not(all(os_ext4_home_output, os_ext4_first_slot))))]
+compile_error!("private HOME callbacks require both output and catalogue");
 use core::ffi::c_void;
 #[allow(dead_code)]
 mod vfs_read_abi;
@@ -664,14 +668,14 @@ unsafe fn file_path<'a>(path: *const u8, length: u32, max_components: usize) -> 
 
 /// # Safety
 /// The path is a live, initialized kernel span of length bytes.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_public_path_v1(path: *const u8, length: u32) -> bool {
     file_path(path, length, 1).is_ok()
 }
 
 /// # Safety
 /// The path is a live, initialized kernel span of length bytes.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_nested_path_v1(path: *const u8, length: u32) -> bool {
     file_path(path, length, COMPONENTS).is_ok()
 }
@@ -683,14 +687,14 @@ unsafe fn dir_path<'a>(path: *const u8, length: u32) -> Check<Parts<'a>> {
 
 /// # Safety
 /// The path is a live, initialized kernel span of length bytes.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_dir_path_v1(path: *const u8, length: u32) -> bool {
     dir_path(path, length).is_ok()
 }
 
 /// # Safety
 /// Same synchronous loan and disjoint kernel spans as the file provider.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_list_public_dir_v1(view: *const View, path: *const u8,
     length: u32, expected: *const Guid, out: *mut DirCapture) -> Status {
     if out.is_null() || !out.is_aligned() { return Invalid; }
@@ -714,7 +718,7 @@ unsafe fn volume<'a>(view: *const View) -> Check<Volume<'a>> {
 /// # Safety
 /// The view and report are distinct live kernel objects. The provider lends
 /// one initialized immutable 4096-byte block at a time, or NULL on I/O error.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_probe_v1(view: *const View, out: *mut Report) -> Status {
     if out.is_null() || !out.is_aligned() { return Invalid; }
     out.write_bytes(0, 1);
@@ -727,7 +731,7 @@ pub unsafe extern "C" fn os_ext4_probe_v1(view: *const View, out: *mut Report) -
 /// # Safety
 /// Same loan rule as os_ext4_probe_v1. The explicit byte slice, view and
 /// report are distinct live kernel objects, not raw user pointers.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_read_public_file_v1(view: *const View, path: *const u8,
                                                     length: u32, out: *mut FileReport) -> Status {
     read_path(view, path, length, out, 1)
@@ -735,7 +739,7 @@ pub unsafe extern "C" fn os_ext4_read_public_file_v1(view: *const View, path: *c
 
 /// # Safety
 /// Same synchronous loan and disjoint kernel buffer rules as the flat path.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_read_public_path_v1(view: *const View, path: *const u8,
                                                     length: u32, out: *mut FileReport) -> Status {
     read_path(view, path, length, out, COMPONENTS)
@@ -760,7 +764,7 @@ unsafe fn read_path(view: *const View, path: *const u8, length: u32,
 /// Same synchronous, disjoint kernel buffer rules as the flat path. The
 /// result buffer is private to the caller and is not observable until
 /// the platform finishes the partition visitor and its final checks.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_read_public_bulk_v1(view: *const View, path: *const u8,
     length: u32, expected: *const Guid, info: *mut FileInfo, bytes: *mut u8, capacity: u32) -> Status {
     read_large(view, path, length, expected, info, bytes, capacity, false)
@@ -768,7 +772,7 @@ pub unsafe extern "C" fn os_ext4_read_public_bulk_v1(view: *const View, path: *c
 
 /// # Safety
 /// Same disjoint and exclusive spans as the ordinary bulk entry.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_read_public_extent_data_v1(view: *const View, path: *const u8,
     length: u32, expected: *const Guid, info: *mut FileInfo, bytes: *mut u8, capacity: u32) -> Status {
     read_large(view, path, length, expected, info, bytes, capacity, true)

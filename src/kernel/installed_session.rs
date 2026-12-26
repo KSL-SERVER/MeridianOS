@@ -10,6 +10,9 @@ use core::{ffi::c_void, mem::size_of, ptr};
 #[cfg(os_installed_command)]
 #[path = "installed_command.rs"]
 pub(crate) mod command;
+#[cfg(os_installed_output)]
+#[path = "installed_output.rs"]
+pub(crate) mod output;
 
 const SHELL: u32 = 1; // MRDSYS fixed role
 const LINE_ECHO: u32 = 2; // fresh ordinary PTY, never the secure input buffer
@@ -58,6 +61,8 @@ extern "C" {
 pub(in crate::native_sessions) struct State {
     #[cfg(os_installed_command)]
     image: command::Image,
+    #[cfg(os_installed_output)]
+    pub(in crate::native_sessions) output: output::State,
     source: Option<Source>, service: u64, sequence: u64,
     pending: Option<Claim>, staged: Option<Space>, live: Option<Binding>,
 }
@@ -65,15 +70,26 @@ impl State {
     pub(in crate::native_sessions) const EMPTY: Self = Self {
         #[cfg(os_installed_command)]
         image: command::Image::EMPTY,
+        #[cfg(os_installed_output)]
+        output: output::State::EMPTY,
         source: None, service: 0, sequence: 0, pending: None, staged: None, live: None,
     };
     pub(in crate::native_sessions) fn registered(&self) -> bool { self.source.is_some() }
+
+    #[cfg(os_installed_output)]
+    pub(super) fn disconnect(&mut self, id: u64) {
+        if self.live.is_some_and(|b| b.login.grant.session == id) {
+            self.output.revoke();
+        }
+    }
 
     pub(in crate::native_sessions) fn revoke(&mut self, id: u64) {
         if self.live.is_some_and(|b| b.login.grant.session == id) {
             let (Some(binding), Some(source)) = (self.live.take(), self.source) else { invariant(); };
             #[cfg(os_installed_command)]
             self.image.clear();
+            #[cfg(os_installed_output)]
+            self.output.revoke();
             source.cancel(&binding.login);
         }
     }
@@ -84,18 +100,30 @@ impl Source {
         let Some(release) = self.release else { invariant(); };
         unsafe { release(login); }
     }
-    fn matches(self, g: &mut Guard, expected: &Binding) -> bool {
+    // Finish comparing the complete callback result before re-entering
+    // the service chain. A HOME read may already be deep in the VFS.
+    #[inline(never)]
+    fn confirms(self, expected: &Binding) -> bool {
         let Some(current) = self.current else { return false; };
         let actual = unsafe { current() };
-        let (a, b) = (&actual.login, &expected.login);
-        if actual.leader != expected.leader || actual.pty != expected.pty ||
-            a.init != b.init || a.logind != b.logind || a.input != b.input ||
-            a.output != b.output || a.error != b.error || a.root != b.root || a.home != b.home ||
-            a.terminal != b.terminal || a.request != b.request || a.claim != b.claim ||
-            a.account != b.account || a.password != b.password || a.deadline != b.deadline ||
-            !a.grant.same(&b.grant) { return false; }
+        actual.same(expected)
+    }
+
+    fn matches(self, g: &mut Guard, expected: &Binding) -> bool {
+        if !self.confirms(expected) { return false; }
         let Some(ready) = ready_login(g.store()) else { return false; };
-        a.belongs_to(ready)
+        expected.login.belongs_to(ready)
+    }
+}
+impl Binding {
+    fn same(&self, other: &Self) -> bool {
+        let (a, b) = (&self.login, &other.login);
+        self.leader == other.leader && self.pty == other.pty &&
+            a.init == b.init && a.logind == b.logind && a.input == b.input &&
+            a.output == b.output && a.error == b.error && a.root == b.root && a.home == b.home &&
+            a.terminal == b.terminal && a.request == b.request && a.claim == b.claim &&
+            a.account == b.account && a.password == b.password && a.deadline == b.deadline &&
+            a.grant.same(&b.grant)
     }
 }
 
@@ -280,7 +308,10 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
     #[cfg(not(os_installed_command))]
     let block = ARGS;
     let args = process_native::Input::plain(block.as_ptr(), block.len() as u32);
-    let native_bytes = g.store().scratch.stage_bound(staging, pid, args, streams.handles())?;
+    let handles = streams.handles();
+    #[cfg(os_installed_output)]
+    let handles = output::pair(g, &login, handles)?;
+    let native_bytes = g.store().scratch.stage_bound(staging, pid, args, handles)?;
     let peer = crate::os_ipc_register_v1();
     if peer.status != OK { return Err(IDENTITY); }
     if peer.token == 0 || peer.reserved != 0 { invariant(); }
@@ -308,6 +339,8 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
     let Some(member) = store.sessions.slots.get_mut(i) else { invariant(); };
     if member.own != Owner::NONE { invariant(); }
     *member = Member { own, leader: own, original: login.grant, mask: 0, streams };
+    #[cfg(os_installed_output)]
+    store.sessions.installed.output.bind(handles);
     store.sessions.installed.live = Some(binding);
     let Some(slot) = store.slots.get_mut(i) else { invariant(); };
     *slot = record;

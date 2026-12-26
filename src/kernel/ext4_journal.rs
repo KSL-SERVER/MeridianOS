@@ -123,6 +123,7 @@ fn inspect(volume: &mut Volume<'_>, expected: Guid) -> Check<JournalReport> {
 /// # Safety
 /// Same trusted, disjoint, aligned synchronous kernel spans and one-block
 /// read loan as os_ext4_probe_v1. No output before transport revalidation.
+#[cfg(not(os_home_callbacks))]
 #[no_mangle]
 pub unsafe extern "C" fn os_ext4_observe_journal_v1(view: *const View, expected: *const Guid,
                                                      out: *mut JournalReport) -> Status {

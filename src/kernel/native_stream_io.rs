@@ -27,6 +27,8 @@ pub unsafe extern "C" fn os_user_space_native_stream_v1(
     // commit a short prefix. The lease is sealed before task publication.
     let span = match guarded(|s| {
         let slot = s.find(handle, Access::Current(task)).map_err(|_| BAD_LEASE)?;
+        #[cfg(os_installed_output)]
+        if slot.home_output { return Err(BAD_LEASE); }
         let lease = slot.streams;
         if !lease.valid() || lease.session != x.session || lease.generation != x.slave.generation ||
             lease.writing(x.local) != Some(x.writing != 0) { return Err(BAD_LEASE); }
@@ -122,6 +124,23 @@ pub unsafe extern "C" fn os_user_space_command_seal_v1(
     parent: Handle, leader: u64, output: u64, handle: Handle, owner: *const core::ffi::c_void,
     reaper: *const core::ffi::c_void, task: u64, streams: pty::Lease,
 ) -> bool {
+    seal_command(parent, leader, output, handle, owner, reaper, task, streams, false)
+}
+
+#[cfg(os_installed_output)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_home_command_seal_v1(
+    parent: Handle, leader: u64, output: u64, handle: Handle, owner: *const core::ffi::c_void,
+    reaper: *const core::ffi::c_void, task: u64, streams: pty::Lease,
+) -> bool {
+    seal_command(parent, leader, output, handle, owner, reaper, task, streams, true)
+}
+
+#[cfg(os_installed_command)]
+unsafe fn seal_command(
+    parent: Handle, leader: u64, output: u64, handle: Handle, owner: *const core::ffi::c_void,
+    reaper: *const core::ffi::c_void, task: u64, streams: pty::Lease, _home: bool,
+) -> bool {
     extern "C" {
         fn os_scheduler_command_reserved_v1(leader: u64, task: u64, handle: Handle) -> bool;
     }
@@ -142,6 +161,8 @@ pub unsafe extern "C" fn os_user_space_command_seal_v1(
     slot.reaper = reaper;
     slot.admitted = true;
     slot.streams = streams;
+    #[cfg(os_installed_output)]
+    { slot.home_output = _home; }
     true
 }
 
@@ -161,4 +182,28 @@ pub unsafe extern "C" fn os_user_space_command_live_v1(
         slot.streams.session == streams.session && slot.streams.generation == streams.generation &&
         i | e | streams.local[0] | streams.local[2] == 0 &&
         (streams.local[1] == 0 || streams.local[1] == o)
+}
+
+// Deliver one private MHO1 receipt, never a general current-space copy.
+// Only the sealed shell at this exact session and PTY generation. Check
+// the entire declared destination, copy 24 bytes, preserve its tail.
+#[cfg(os_installed_output)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_shell_reply_v1(
+    handle: Handle, task: u64, session: u64, pty: u64, address: u64, reply: *const [u8; 24],
+) -> bool {
+    let Some(reply) = reply.as_ref() else { return false; };
+    if task == 0 || !os_thread_can_park_v1() { return false; }
+    let Ok(span) = guarded(|s| {
+        let slot = s.find(handle, Access::Current(task))?;
+        if !slot.admitted || slot.installed != 1 || !slot.streams.valid() ||
+            slot.streams.session != session || slot.streams.generation != pty {
+            return Err(BAD_LEASE);
+        }
+        slot.map.copy_span(address, 64, true)
+    }) else { return false; };
+    let mut data = [0; 64];
+    for (dst, src) in data.iter_mut().zip(reply) { *dst = *src; }
+    span.write_message(&data, 24);
+    true
 }

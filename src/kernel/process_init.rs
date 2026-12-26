@@ -105,7 +105,7 @@ impl Source {
 
 impl Member {
     fn matches(&self, source: Source) -> bool {
-        source.inspect(self.identity.owner, self.identity.epoch).is_some_and(|other|
+        source.inspect(self.identity.owner, self.identity.epoch).as_ref().is_some_and(|other|
             other.identity == self.identity && other.local.iter().zip(&self.local).all(|(a,b)| a == b) &&
             other.objects.iter().zip(&self.objects).all(|(a,b)| a == b))
     }

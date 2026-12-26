@@ -182,6 +182,13 @@ fn mapped(s: &Store, grant: Grant) -> Option<Space> {
 // prerequisite revokes later workers too, never the reverse.
 pub(super) fn live(s: &mut Store, n: usize) -> Option<Grant> {
     let m = parent(s)?;
+    check_workers(s, &m, n)
+}
+
+// The parent re-reads the full slot table. Finish that check before
+// making any copies of the worker or the issuer's current grant.
+#[inline(never)]
+fn check_workers(s: &mut Store, m: &Member, n: usize) -> Option<Grant> {
     let current = s.first.workers.source?.current?;
     for j in 0..=n {
         let grant = (*s.first.workers.jobs.get(j)?)?;

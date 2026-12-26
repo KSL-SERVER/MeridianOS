@@ -22,6 +22,9 @@ extern "C" {
     fn os_scheduler_command_finish_v1(leader: u64, task: u64, space: Space, commit: bool);
     fn os_user_space_command_seal_v1(parent: Space, leader: u64, output: u64, space: Space,
         owner: *const c_void, reaper: *const c_void, task: u64, streams: Lease) -> bool;
+    #[cfg(os_installed_output)]
+    fn os_user_space_home_command_seal_v1(parent: Space, leader: u64, output: u64, space: Space,
+        owner: *const c_void, reaper: *const c_void, task: u64, streams: Lease) -> bool;
     fn os_user_space_command_live_v1(space: Space, task: u64, streams: Lease) -> bool;
     fn os_user_copy_from_v1(space: Space, address: u64, bytes: usize) -> user_copy::Read;
 }
@@ -137,6 +140,8 @@ pub(crate) fn dispatch(g: &mut Guard, plan: &Plan) -> Option<wire::Reply> {
         wire::INFO => {
             let mut mask = 15 | (1 << wire::WAIT) | super::super::operations(g);
             if issued { mask |= (1 << wire::SPAWN) | (1 << wire::CLOSE); }
+            #[cfg(os_installed_output)]
+            { mask |= super::output::operations(g); }
             Ok(mask)
         }
         wire::CLOSE if same => {
@@ -178,18 +183,27 @@ fn spawn(g: &mut Guard, m: Member, parent: Space, plan: &Plan) -> Result<u64, u3
     if g.store().slots.iter().any(|r| r.command && r.parent == m.own.pid) {
         return Err(wire::LIMIT);
     }
-    // Exact parent stdout only. Never inherit stdin, stderr, a service
-    // handle, the image itself or either IPC direction.
+    // Exactly one authorized output. Never inherit stdin, stderr, a
+    // service handle, the image itself or either IPC direction.
     let mut inherit = [0; size_of::<wire::Handles>()];
     read(parent, plan.inherit, &mut inherit)?;
+    #[cfg(os_installed_output)]
+    let (local, redirected) = {
+        let mut word = [0; 8];
+        for (dst, src) in word.iter_mut().zip(inherit.iter().skip(8)) { *dst = *src; }
+        let local = u64::from_le_bytes(word);
+        (local, super::output::target(g, m, local)?)
+    };
+    #[cfg(not(os_installed_output))]
+    let local = m.streams.local[1];
     let mut wanted = [0; 40];
-    for (b, n) in wanted.iter_mut().skip(8).zip(m.streams.local[1].to_le_bytes()) { *b = n; }
+    for (b, n) in wanted.iter_mut().skip(8).zip(local.to_le_bytes()) { *b = n; }
     if inherit.iter().zip(&wanted).any(|(a,b)| a != b) { return Err(wire::DENIED); }
     let args = unsafe { &mut *START.0.get() }.get_mut(..plan.bytes as usize).ok_or(wire::INVALID)?;
     let result = read(parent, plan.address, args).and_then(|()| {
         let streams = Lease::issue(g, m.original.session, m.streams.generation, OUT)
             .map_err(|_| wire::LIMIT)?;
-        unsafe { publish(g, m, parent, args, streams) }
+        unsafe { publish(g, m, parent, args, streams, #[cfg(os_installed_output)] redirected) }
     });
     for byte in args { unsafe { ptr::write_volatile(byte, 0); } }
     result
@@ -199,7 +213,8 @@ fn spawn(g: &mut Guard, m: Member, parent: Space, plan: &Plan) -> Result<u64, u3
 // after sealing may fail. Failure erases the entire staged map and retires
 // the independent IPC principal; no PID, grant or zombie remains.
 #[inline(never)]
-unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams: Lease)
+unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams: Lease,
+                  #[cfg(os_installed_output)] redirected: bool)
     -> Result<u64, u32> {
     let store = g.store();
     let pid = store.issued.checked_add(1).ok_or(wire::LIMIT)?;
@@ -230,9 +245,21 @@ unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams:
         retire(peer.token);
         return cancel(wire::LIMIT);
     }
-    if !leader(g).is_some_and(|(v,_)| v.own == m.own && v.streams.local.iter().zip(&m.streams.local).all(|(a,b)| a == b)) ||
-        !terminal(g, m) || !os_user_space_command_seal_v1(parent, m.own.task, m.streams.local[1], stage,
+    let valid = leader(g).is_some_and(|(v,_)| v.own == m.own &&
+        v.streams.local.iter().zip(&m.streams.local).all(|(a,b)| a == b)) && terminal(g, m);
+    type Seal = unsafe extern "C" fn(Space, u64, u64, Space,
+        *const c_void, *const c_void, u64, Lease) -> bool;
+    let seal: Seal = os_user_space_command_seal_v1;
+    #[cfg(os_installed_output)]
+    let (valid, seal): (bool, Seal) = if redirected {
+        let child = super::Subject { pid, task, space: target.token, principal: peer.token };
+        (valid && super::output::delegate(g, m, child, streams.local[1]),
+            os_user_space_home_command_seal_v1)
+    } else { (valid, seal) };
+    if !valid || !seal(parent, m.own.task, m.streams.local[1], stage,
             target.owner, reaper(i), task, streams) {
+        #[cfg(os_installed_output)]
+        if redirected { super::output::cancelled(g); }
         os_scheduler_command_finish_v1(m.own.task, task, target, false);
         retire(peer.token);
         return cancel(wire::DENIED);
@@ -267,6 +294,8 @@ fn wait(g: &mut Guard, plan: &Plan) -> Result<u64, u32> {
             if !crate::release(i, r) { return Err(wire::RETRY); }
             let result = (u64::from(reason) << 32) | u64::from(r.value);
             *r = crate::EMPTY;
+            #[cfg(os_installed_output)]
+            super::output::collected(g, m, plan.subject, result);
             return Ok(result);
         }
         if plan.deadline == 0 { return Err(wire::AGAIN); }

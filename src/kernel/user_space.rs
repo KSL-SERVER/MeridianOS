@@ -73,6 +73,8 @@ struct Slot {
     channel: native_delivery::Lease, // one active direction, never a transport grant
     #[cfg(os_native_streams)]
     streams: native_stream::Lease,
+    #[cfg(os_installed_output)]
+    home_output: bool, // never a PTY capability, even after a failed transfer
 }
 enum Access {
     Staging, Read,
@@ -109,6 +111,8 @@ static BSP: Bsp = Bsp(UnsafeCell::new(Store {
         channel: native_delivery::Lease::NONE,
         #[cfg(os_native_streams)]
         streams: native_stream::Lease::NONE,
+        #[cfg(os_installed_output)]
+        home_output: false,
     } }; SPACES],
 }));
 
@@ -208,6 +212,8 @@ unsafe fn destroy(handle: Handle, access: Access) -> bool {
         { slot.channel = native_delivery::Lease::NONE; }
         #[cfg(os_native_streams)]
         { slot.streams = native_stream::Lease::NONE; }
+        #[cfg(os_installed_output)]
+        { slot.home_output = false; }
         slot.entry = 0;
         slot.loads = 0;
         slot.handle = NONE;

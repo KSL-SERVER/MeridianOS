@@ -56,9 +56,20 @@ static uint32_t start(Session *s, const struct msh_ops_v1 *ops,
     if (first.status || !first.length || !first.argc || first.argc > MERIDIAN_START_ARGS_V1 ||
         first.envc > MERIDIAN_START_VARS_V1) return MSH_START_ENTRY_V1;
     const struct meridian_native_handles_v1 *h = &entry->handles;
+#ifndef MRD_INSTALLED_OUTPUT
     if (!h->input || !h->output || !h->error || (streams_only &&
         (h->input == h->output || h->input == h->error || h->send || h->recv)))
         return MSH_START_STREAMS_V1;
+#else
+    if (!h->input || !h->output || !h->error || (streams_only &&
+        (h->input == h->output || h->input == h->error)) ||
+        (streams_only == 1 && (h->send || h->recv))) return MSH_START_STREAMS_V1;
+    int output = streams_only == 2 && (h->send || h->recv);
+    if (output && (!h->send || !h->recv || h->send == h->recv ||
+        h->send == h->input || h->send == h->output || h->send == h->error ||
+        h->recv == h->input || h->recv == h->output || h->recv == h->error))
+        return MSH_START_STREAMS_V1;
+#endif
     /* Never start a session that could launch a child but could not wait
      * for it, close the image, or route the streams. Ignore future bits. */
     Reply info = ops->call(ops->context, meridian_native_request_v1(MERIDIAN_NATIVE_INFO_V1,
@@ -67,6 +78,11 @@ static uint32_t start(Session *s, const struct msh_ops_v1 *ops,
     const uint64_t wait = UINT64_C(1) << MERIDIAN_NATIVE_WAIT_V1;
     uint64_t required = (UINT64_C(1) << (MERIDIAN_NATIVE_WRITE_V1 + 1)) - 1;
     if (streams_only) required &= ~(spawn | wait | (UINT64_C(1) << MERIDIAN_NATIVE_CLOSE_V1));
+#ifdef MRD_INSTALLED_OUTPUT
+    if (output) required |= (UINT64_C(1) << MERIDIAN_NATIVE_SEND_V1) |
+                            (UINT64_C(1) << MERIDIAN_NATIVE_RECV_V1) |
+                            (UINT64_C(1) << MERIDIAN_NATIVE_CLOSE_V1);
+#endif
     if (info.status || (info.value & required) != required ||
         ((info.value & spawn) && !(info.value & wait))) return MSH_START_ABI_V1;
     if (streams_only) {
@@ -81,6 +97,12 @@ static uint32_t start(Session *s, const struct msh_ops_v1 *ops,
     s->envc = first.envc;
     s->ops = *ops;
     s->streams = entry->handles;
+#ifdef MRD_INSTALLED_OUTPUT
+    if (output) {
+        s->ops.stage = msh_output_stage_v1;
+        s->ops.finish = msh_output_finish_v1;
+    }
+#endif
     s->ready = 1;
     return MSH_START_OK_V1;
 }
@@ -96,6 +118,15 @@ uint32_t msh_start_streams_v1(Session *s, const struct msh_ops_v1 *ops,
 {
     return start(s, ops, entry, bytes, 1);
 }
+
+#ifdef MRD_INSTALLED_OUTPUT
+uint32_t msh_start_output_v1(Session *s, const struct msh_ops_v1 *ops,
+                             const struct meridian_native_entry_v1 *entry, uint32_t bytes)
+{
+    if (!ops || ops->context != s) return MSH_START_ENTRY_V1;
+    return start(s, ops, entry, bytes, 2);
+}
+#endif
 
 static void fail(Session *s, uint32_t code, uint32_t problem, uint64_t detail)
 {
@@ -395,6 +426,12 @@ static Stop settle(Session *s)
         s->command.code = 1;
     s->last = s->command.code;
     s->ops.report(s->ops.context, s->streams.error, &s->command);
+#ifdef MRD_INSTALLED_OUTPUT
+    if (s->output_stopped) {
+        s->ready = 0;
+        return (Stop){MSH_BAD_SESSION_V1, 125, MERIDIAN_NATIVE_IO_V1};
+    }
+#endif
     return (Stop){MSH_SLICE_V1, s->last, 0};
 }
 

@@ -8,12 +8,21 @@ use core::{cell::UnsafeCell, slice, sync::atomic::{AtomicBool, Ordering}};
 compile_error!("HOME output provider requires a separate partition library");
 #[cfg(all(os_home_provider, not(any(os_gpt_copy_diag, os_installed_system))))]
 pub mod home_provider;
+#[cfg(all(os_home_callbacks, not(os_home_provider)))]
+compile_error!("HOME callbacks require the independent HOME provider");
+#[cfg(all(os_home_callbacks, os_home_provider, not(any(os_gpt_copy_diag, os_installed_system))))]
+pub mod home_callbacks;
 
 #[cfg(os_gpt_copy_diag)]
 mod gpt_copy_diag;
 
 #[cfg(all(os_home_pair, any(not(os_home_provider), os_installed_selection, os_installed_broker)))]
 compile_error!("dual-media HOME requires the isolated HOME provider, never installed selection");
+
+// Watch needs its own strict GPT scanner exported to the driver. The
+// callback library deliberately does not export a C scanner.
+#[cfg(all(os_home_pair_watch, os_home_callbacks))]
+compile_error!("build HOME observation and the callback adapter as separate libraries");
 
 #[cfg(all(os_home_pair_watch, not(os_home_pair)))]
 compile_error!("transport observation requires the isolated dual-media HOME library");
@@ -233,7 +242,7 @@ fn scan(capacities: &[u32], read: Read, key: Option<Guid>, out: &mut Report,
 /// # Safety
 /// Inputs are distinct, live kernel buffers of the stated sizes. The
 /// provider lends only initialized metadata, never a DMA mapping.
-#[no_mangle]
+#[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_partuuid_scan_v1(
     capacities: *const u32, count: u32, read: Option<Read>, key: *const u8, length: u32,
     out: *mut Report,

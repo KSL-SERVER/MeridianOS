@@ -130,6 +130,9 @@ impl Permit {
 impl<L: Ledger, D: Lock> Port<'_, L, D> {
     fn permit(&self) -> Permit { Permit::for_event(&self.grant.session, self.action) }
 
+    // Do not keep the observed and expected permit copies on the stack
+    // during a nested, full process-ledger revalidation.
+    #[inline(never)]
     pub(super) fn bound(&mut self) -> bool {
         let wanted = self.permit();
         self.disk.observed() == Some((&self.grant.fence, wanted))

@@ -76,6 +76,15 @@ impl<L: Ledger, C: Control> Registered<'_, L, C> {
         !self.lost
     }
 
+    // Only expose the event adapter while the station holds its gate.
+    // Never retire a live stream here: Drop still owns its release.
+    #[cfg(os_home_callbacks)]
+    pub(in super::super) fn events(&mut self) -> Option<&mut L> {
+        if self.live() { return Some(&mut self.ledger); }
+        if self.active.is_none() { self.close(); }
+        None
+    }
+
     fn close(&mut self) {
         if self.retired { return; }
         self.retired = true;
