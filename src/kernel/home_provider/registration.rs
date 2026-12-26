@@ -1,0 +1,146 @@
+//! Exclusive registration of a private dual-media HOME provider.
+//! The deployment, storage registrar and ordinary issuer are distinct.
+//! No concrete registrar or boot hook is supplied by this library.
+
+use super::{system_manifest, Action, Deployment, Device, Fence, Grant, Ledger, Observation,
+            Outcome, Permit, Previous, Provider, SIZE};
+
+/// Approved before enrolment, not constructed from either disk or job.
+/// fence.lease is the last consumed number at handover (zero if fresh).
+/// This snapshot is immutable for the entire registration.
+#[derive(PartialEq, Eq)]
+pub struct Site {
+    pub record: [u8; SIZE],
+    pub fence: Fence,
+}
+
+impl Site {
+    fn valid(&self) -> bool {
+        self.fence.lease < u64::MAX && Deployment::decode(&self.record).is_some_and(|r|
+            r.manifest.bytes == system_manifest::SIZE as u64 && self.fence.topology(&r))
+    }
+
+    fn includes(&self, f: &Fence) -> bool {
+        f.lease > self.fence.lease && *f == Fence { lease: f.lease, ..self.fence }
+    }
+}
+
+/// Only the actual, independently approved device owner can implement
+/// this. Acquire exclusive registration of the original pair, NOT a
+/// media lock. On failure leave no registration. No rediscovery or
+/// handover to a different owner; isolation survives retirement.
+pub trait Resident: Device {
+    type Control: Control;
+    fn enroll(&mut self) -> Option<Self::Control>;
+}
+
+/// Nonblocking, non-reentrant control plane of the same device pair.
+/// No media I/O, process table calls, callbacks or user pointers here.
+/// A lost registration cannot become current again. retain pins the
+/// independently issued original Open (not a later Close) or acquires
+/// nothing; held revalidates it, including actual expiry/revocation.
+/// release consumes precisely that pin, including on a mismatch. retire
+/// consumes the registration. Both are infallible and preserve isolation.
+/// The driver must separately check each live action inside its lock.
+pub trait Control {
+    fn enrolled(&self) -> Option<&Site>;
+    fn retain(&mut self) -> bool;
+    fn held(&self) -> Option<(&Fence, Permit)>;
+    fn release(&mut self, outcome: Outcome);
+    fn retire(&mut self);
+}
+
+pub struct Registered<'a, L: Ledger, C: Control> {
+    site: &'a Site, ledger: L, control: C,
+    high: u64, active: Option<Permit>, lost: bool, retired: bool,
+}
+
+/// The returned provider cannot be rebound. Its disk and issuer are
+/// inaccessible to the caller. Dropping it or calling retire closes the
+/// registration exactly once, even if enrolment verification failed.
+pub fn register<'a, L: Ledger, D: Resident>(site: &'a Site, ledger: L, mut disk: D)
+    -> Option<Provider<Registered<'a, L, D::Control>, D>> {
+    if !site.valid() { return None; }
+    let mut gate = Registered { site, ledger, control: disk.enroll()?,
+        high: site.fence.lease, active: None, lost: false, retired: false };
+    if !gate.live() { return None; }
+    Some(Provider::new(gate, disk))
+}
+
+impl<L: Ledger, C: Control> Registered<'_, L, C> {
+    fn live(&mut self) -> bool {
+        if self.retired || self.lost { return false; }
+        self.lost = self.control.enrolled() != Some(self.site) ||
+            self.active.is_some_and(|p| !self.control.held().is_some_and(|(f, permit)|
+                permit == p && f.lease == self.high && self.site.includes(f)));
+        !self.lost
+    }
+
+    fn close(&mut self) {
+        if self.retired { return; }
+        self.retired = true;
+        if self.active.take().is_some() {
+            self.control.release(Outcome::Aborted);
+            self.ledger.release(self.high, Outcome::Aborted);
+        }
+        self.control.retire();
+    }
+}
+
+impl<L: Ledger, C: Control, D: Resident<Control = C>> Provider<Registered<'_, L, C>, D> {
+    /// Exclusive borrow: only after closing/dropping any foreground
+    /// stream. A retired provider cannot acquire another reservation.
+    pub fn retire(&mut self) { self.ledger.close(); }
+}
+
+impl<L: Ledger, C: Control> Drop for Registered<'_, L, C> {
+    fn drop(&mut self) { self.close(); }
+}
+
+impl<L: Ledger, C: Control> Ledger for Registered<'_, L, C> {
+    fn reserve(&mut self) -> Option<Grant> {
+        if self.active.is_some() { return None; }
+        if !self.live() { self.close(); return None; }
+        let g = self.ledger.reserve()?;
+        let lease = g.fence.lease;
+        if lease <= self.high || g.record != self.site.record ||
+            !self.site.includes(&g.fence) || !g.valid() {
+            self.ledger.release(lease, Outcome::Aborted);
+            self.close();
+            return None;
+        }
+        // Never retry an issued number, even if the pin was unavailable.
+        self.high = lease;
+        if !self.control.retain() {
+            self.ledger.release(lease, Outcome::Aborted);
+            if !self.live() { self.close(); }
+            return None;
+        }
+        self.active = Some(Permit::for_event(&g.session, Action::Open(g.session.leader)));
+        if !self.live() { self.close(); return None; }
+        Some(g)
+    }
+
+    fn current(&mut self) -> Option<Observation<'_>> {
+        self.active?;
+        if !self.live() { return None; }
+        // Cursor compares the entire grant and original serial and clock.
+        self.ledger.current()
+    }
+
+    fn approve(&mut self, previous: Option<Previous<'_>>, bytes: &[u8], time: u32) -> bool {
+        self.active.is_some() && self.live() &&
+            self.ledger.approve(previous, bytes, time) && self.live()
+    }
+
+    fn release(&mut self, lease: u64, outcome: Outcome) {
+        // The physical pair is already unlocked. Quarantine, if needed,
+        // was performed while both sides were still held.
+        if self.active.take().is_none() { return; }
+        self.control.release(outcome);
+        self.ledger.release(self.high, outcome);
+        if lease != self.high || outcome == Outcome::Quarantined || !self.live() {
+            self.close();
+        }
+    }
+}

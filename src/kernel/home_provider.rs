@@ -10,6 +10,8 @@ use meridian_home::ordered::{
 use meridian_installed_root::{system_manifest, Deployment, SIZE};
 use core::num::NonZeroU32;
 
+#[cfg(os_home_pair)]
+pub mod registration;
 mod volume;
 pub use volume::{Device, Fence, Lock, Mount, Partition, Scope};
 #[cfg(os_home_pair)]

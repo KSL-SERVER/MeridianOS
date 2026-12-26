@@ -4,7 +4,7 @@ use super::{
     valid, verified, Action, Binding, Deployment, Gate, Guid, Ledger, Mount, Partition, Port,
     Scope, ESP, LINUX,
 };
-use super::super::Endpoint;
+use super::super::{Endpoint, Session};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side { System, Home }
@@ -43,9 +43,15 @@ impl Fence {
     }
 
     pub(in super::super) fn matches(&self, record: &Deployment) -> bool {
+        self.lease != 0 && self.topology(record)
+    }
+
+    // The enrolment snapshot contains the previous lease watermark,
+    // possibly zero. A real reservation must still pass matches().
+    pub(in super::super) fn topology(&self, record: &Deployment) -> bool {
         let Some(h) = self.home else { return false; };
         let (s, d) = (&self.system, &self.data);
-        if self.approval == 0 || self.lease == 0 || self.scope != Scope::SeparateHome ||
+        if self.approval == 0 || self.scope != Scope::SeparateHome ||
             !s.read_only || s.durable_flush || d.read_only || !d.durable_flush ||
             s.route == d.route || s.identity == d.identity ||
             self.root.volume() != record.root || Some(h.volume()) != record.home {
@@ -112,12 +118,15 @@ pub trait Lock {
     fn isolate(&mut self);
 }
 
-impl<L: Ledger, D: Lock> Port<'_, L, D> {
-    fn permit(&self) -> Permit {
-        let s = &self.grant.session;
-        Permit { leader: s.leader, session: s.owner.session.get(), pty: s.pty, account: s.account,
-            credential: s.credential, claim: s.claim, action: self.action }
+impl Permit {
+    pub(in super::super) fn for_event(s: &Session, action: Action) -> Self {
+        Self { leader: s.leader, session: s.owner.session.get(), pty: s.pty, account: s.account,
+            credential: s.credential, claim: s.claim, action }
     }
+}
+
+impl<L: Ledger, D: Lock> Port<'_, L, D> {
+    fn permit(&self) -> Permit { Permit::for_event(&self.grant.session, self.action) }
 
     pub(super) fn bound(&mut self) -> bool {
         let wanted = self.permit();
