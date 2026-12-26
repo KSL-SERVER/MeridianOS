@@ -190,7 +190,7 @@ fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 { try_state(f).unwrap_or
 
 unsafe extern "C" {
     fn os_vfs_root_ready_v1() -> bool;
-    #[cfg(any(os_ramfs_rename, os_ramfs_conditional, os_vfs_ext4_data))]
+    #[cfg(any(os_ramfs_rename, os_ramfs_conditional, os_vfs_ext4_data, os_installed_selection))]
     fn os_scheduler_service_context_v1() -> bool;
     #[cfg(os_vfs_ext4_data)]
     fn os_vfs_provider_ext4_data_v1(
@@ -395,6 +395,43 @@ pub extern "C" fn os_vfs_mount_data_v1(enable: u32) -> i32 {
         DATA_MOUNTED.store(enable != 0 && status == OK, Ordering::Relaxed);
         status
     })
+}
+
+#[cfg(os_installed_selection)]
+unsafe extern "C" {
+    fn os_installed_lookup_v1(path: *const u8, len: u32, file: *mut Snapshot,
+                              meta: *mut UnixMeta, dir: *mut DirCapture) -> i32;
+    fn os_installed_stop_v1();
+}
+
+// The deployment catalog does not expose legacy providers or release a
+// lookup to the regular routing code. Use the same bounded token pool.
+#[cfg(os_installed_selection)]
+fn installed_capture(f: impl FnOnce(&mut State) -> i32) -> i32 {
+    if !unsafe { os_scheduler_service_context_v1() } { return INVALID; }
+    let rc = with_state(f);
+    if rc == IO {
+        // Observed media failure terminates this namespace generation.
+        unsafe { os_installed_stop_v1(); }
+        os_vfs_reset_v1();
+    }
+    rc
+}
+
+#[cfg(os_installed_selection)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_open_installed_v1(
+    owner: u64, flags: u32, path: *const u8, len: u32, out: *mut Opened,
+) -> i32 {
+    if !valid_out(out) { return INVALID; }
+    unsafe { out.write(Opened { token: 0, size: 0, reserved: 0 }); }
+    if owner == 0 { return INVALID; }
+    if matches!(flags, 2 | 3) { return READ_ONLY; }
+    if flags != 1 { return INVALID; }
+    let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
+    if !canonical(path) { return INVALID; }
+    installed_capture(|state| publish_snapshot(&mut state.slots, &mut state.issued, owner, EXT4, out,
+        |file, meta| unsafe { os_installed_lookup_v1(path.as_ptr(), len, file, meta, core::ptr::null_mut()) }))
 }
 
 #[unsafe(no_mangle)]

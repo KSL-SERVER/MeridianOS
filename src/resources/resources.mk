@@ -32,13 +32,19 @@ ifeq ($(EXT4_PROBE),1)
 # out of ordinary / Live builds, even when built in the same invocation.
 MRD_BOOT_C += $(MRD_BOOT)/storage.obj $(MRD_BOOT)/modules.obj
 MRD_BOOT_REPLACED += $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/kernel/module_services.c.obj \
-                     $(BUILD)/obj/src/kernel/ext4_probe.rs.obj
+                     $(BUILD)/obj/src/kernel/ext4_probe.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj
 MRD_BOOT_SYSTEM := $(MRD_BOOT)/ext4-system.obj
-$(MRD_BOOT_SYSTEM): src/kernel/ext4_probe.rs src/kernel/ext4_system.rs src/kernel/vfs_read_abi.rs \
+$(MRD_BOOT)/ext4-system.obj: src/kernel/ext4_probe.rs src/kernel/ext4_system.rs src/kernel/ext4_mount.rs \
+                    src/kernel/installed_io.rs src/kernel/vfs_read_abi.rs \
                     $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
 	    $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) --cfg os_installed_system \
 	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
+MRD_BOOT_SYSTEM += $(MRD_BOOT)/vfs.obj
+$(MRD_BOOT)/vfs.obj: src/kernel/vfs_read.rs $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
+	    $(RUST_MODULE_FLAGS) --cfg os_installed_selection src/kernel/vfs_read.rs -o $@
 $(MRD_BOOT)/storage.obj: src/arch/x86_64/virtio_blk.c
 $(MRD_BOOT)/modules.obj: src/kernel/module_services.c
 $(MRD_BOOT)/modules.obj: private CFLAGS += -Oz
@@ -62,6 +68,7 @@ $(MRD_BOOT_CODEC): src/resources/installed_root.rs src/resources/system_manifest
 	    $(if $(filter 1,$(EXT4_PROBE)),--cfg mrd_system_manifest_v1 -C codegen-units=1) --crate-name meridian_installed_root $< -o $@
 
 $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selection.rs \
+                           src/kernel/installed_view.rs src/kernel/installed_io.rs \
                            src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
 	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@

@@ -62,7 +62,7 @@ sha256sum build/esp/EFI/BOOT/BOOTX64.EFI build/kernel.pdb \
 
 ## 部署交接测试光盘
 
-仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-root-handoff.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。部署入口通过驻留记录校验后，默认[定位预期卷](docs/installed-root-handoff.md#按独立标识定位卷)，再从只读盘[核对系统清单和文件](docs/installed-root-handoff.md#从只读卷核对系统文件)。两步都通过仍会停止，不挂载或执行。仅在隔离环境中接入受控只读测试盘。
+仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-root-handoff.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。部署入口通过驻留记录校验后，默认[定位预期卷](docs/installed-root-handoff.md#按独立标识定位卷)，再从只读盘[核对系统清单和文件](docs/installed-root-handoff.md#从只读卷核对系统文件)。两步都通过后，仅在隔离环境的单个受控传统 Virtio 只读盘上尝试[发布只读 VFS 根及 HOME](docs/installed-root-handoff.md#只读存储视图)。观察目录和文件后停止，不执行程序。
 
 ## Live 只读资源清单 v1
 

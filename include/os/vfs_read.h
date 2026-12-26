@@ -131,7 +131,11 @@ struct os_vfs_module_v1 {
     int32_t (*close)(uint64_t owner, uint64_t token);
 
     /* Optional namespace tail: check abi.size (or acquire sizeof this table).
-     * Root is RAMFS; /mnt and /mnt/data are routing anchors, not allocated
+     * In the dedicated D-029 deployment catalog, open_path/open_dir_path
+     * use only the read-only installed root and its optional HOME. No
+     * explicit backend or DATA mounting is available; observed media loss
+     * revokes that entire namespace and invalidates its snapshot tokens.
+     * In the maintenance catalog the default root is RAMFS; /mnt and /mnt/data are routing anchors, not allocated
      * directories. /mnt/data is unavailable until explicitly enabled on an
      * already-online DATA provider. It never falls back. Other names, e.g.
      * /mnt/data2, are still RAMFS. Case-sensitive route matching.

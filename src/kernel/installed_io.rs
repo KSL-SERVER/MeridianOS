@@ -1,0 +1,39 @@
+// Private ABI between the two deployment-only Rust objects. The C module
+// adapter only transports a synchronous, opaque request to the selected
+// partition visitor. Never retain a request or the device's block pointer.
+use core::ffi::c_void;
+
+pub const PREPARE: u32 = 1;
+pub const CONFIRM: u32 = 2;
+pub const FILE: u32 = 3;
+pub const DIRECTORY: u32 = 4;
+pub const ROOT_A: u32 = 1;
+pub const ROOT_B: u32 = 2;
+pub const HOME: u32 = 3;
+
+const CAP: usize = 512;
+#[repr(C)]
+pub struct Seal {
+    pub count: u32,
+    pub ids: [u32; CAP],
+    pub hashes: [[u8; 32]; CAP],
+}
+
+impl Seal {
+    pub const EMPTY: Self = Self { count: 0, ids: [0; CAP], hashes: [[0; 32]; CAP] };
+}
+
+#[repr(C)]
+pub struct Request {
+    pub action: u32,
+    pub role: u32,
+    pub seal: *mut Seal,
+    pub record: *const [u8; 256],
+    pub path: *const u8,
+    pub length: u32,
+    pub file: *mut c_void,
+    pub meta: *mut c_void,
+    pub dir: *mut c_void,
+}
+
+const _: () = assert!(core::mem::size_of::<Seal>() == 18436 && core::mem::size_of::<Request>() == 64);

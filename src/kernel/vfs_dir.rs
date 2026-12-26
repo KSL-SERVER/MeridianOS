@@ -93,6 +93,21 @@ pub unsafe extern "C" fn os_vfs_open_dir_v1(
     with_state(|state| legacy_capture(state, owner, backend, path, out))
 }
 
+#[cfg(os_installed_selection)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_vfs_open_installed_dir_v1(
+    owner: u64, path: *const u8, len: u32, out: *mut DirOpened,
+) -> i32 {
+    if !valid_out(out) { return INVALID; }
+    unsafe { out.write(DirOpened::EMPTY); }
+    if owner == 0 { return INVALID; }
+    let Some(path) = (unsafe { absolute_path(path, len) }) else { return INVALID; };
+    if !canonical(path) { return INVALID; }
+    installed_capture(|state| capture(state, owner, EXT4, out, |dst| unsafe {
+        os_installed_lookup_v1(path.as_ptr(), len, core::ptr::null_mut(), core::ptr::null_mut(), dst)
+    }))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_vfs_open_dir_path_v1(
     owner: u64, path: *const u8, len: u32, out: *mut DirOpened,

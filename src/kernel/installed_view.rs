@@ -1,0 +1,160 @@
+// One deployment, one BSP, one namespace generation. Only ordinary, public
+// read-only snapshots enter OS_MOD_VFS. There is no boot or execution grant.
+use super::{installed_io::*, key, matches_selection, Candidates, Deployment, Inspect,
+            Inventory, Location, Observe, SIZE};
+use core::{cell::UnsafeCell, ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicBool, Ordering}};
+
+type ReadOnly = unsafe extern "C" fn(*const Location) -> bool;
+type Visit = unsafe extern "C" fn(*const c_char, u32, *const Request) -> i32;
+const IO: i32 = -7;
+const UNAVAILABLE: i32 = -3;
+
+struct Mounted {
+    record: [u8; SIZE],
+    item: Deployment,
+    selected: Candidates,
+    inventory: Inventory,
+    observe: Observe,
+    inspect: Inspect,
+    read_only: ReadOnly,
+    visit: Visit,
+}
+
+struct State {
+    attempted: bool,
+    mounted: Option<Mounted>,
+    seals: [Seal; 2],
+}
+
+struct Storage(UnsafeCell<State>);
+// SAFETY: serialized through BUSY, no borrowed pointers survive a visitor.
+unsafe impl Sync for Storage {}
+static BUSY: AtomicBool = AtomicBool::new(false);
+static STORAGE: Storage = Storage(UnsafeCell::new(State {
+    attempted: false, mounted: None, seals: [Seal::EMPTY, Seal::EMPTY],
+}));
+
+fn exclusive<T>(busy: T, f: impl FnOnce(&mut State) -> T) -> T {
+    if BUSY.swap(true, Ordering::Acquire) { return busy; }
+    let result = f(unsafe { &mut *STORAGE.0.get() });
+    BUSY.store(false, Ordering::Release);
+    result
+}
+
+impl Mounted {
+    fn stable(&self) -> bool {
+        let mut latest = Inventory::default();
+        // This first profile permits one immutable, controlled device.
+        // HOME B must belong to that very device, not an independently
+        // changing target. No ordinal-only lookup or writable downgrade.
+        self.inventory.count == 1 && self.selected.root.partition.ordinal == 1 &&
+            unsafe { (self.read_only)(&self.selected.root) } &&
+            (self.item.home.is_none() ||
+                (self.selected.root.disk == self.selected.home.disk &&
+                 unsafe { (self.read_only)(&self.selected.home) })) &&
+            matches_selection(&self.inventory, self.inspect, &self.item, &self.selected) &&
+            unsafe { (self.observe)(&mut latest) } && self.inventory.same(&latest)
+    }
+
+    fn request(&self, seal: &mut Seal, home: bool, action: u32) -> Request {
+        Request {
+            action, role: if home { HOME } else if self.item.home.is_some() { ROOT_B } else { ROOT_A },
+            seal, record: &self.record, path: ptr::null(), length: 0,
+            file: ptr::null_mut(), meta: ptr::null_mut(), dir: ptr::null_mut(),
+        }
+    }
+
+    fn run(&self, req: &Request) -> i32 {
+        let part = if req.role == HOME { &self.selected.home } else { &self.selected.root };
+        let text = key(&part.partition.id);
+        unsafe { (self.visit)(text.as_ptr().cast(), 36, req) }
+    }
+
+    fn check_both(&self, seals: &mut [Seal; 2], action: u32) -> bool {
+        self.run(&self.request(&mut seals[0], false, action)) == 0 &&
+            (self.item.home.is_none() || self.run(&self.request(&mut seals[1], true, action)) == 0)
+    }
+
+    fn resolve(&self, seals: &mut [Seal; 2], path: &[u8],
+               file: *mut c_void, meta: *mut c_void, dir: *mut c_void) -> i32 {
+        if !self.stable() { return IO; }
+        let (home, local) = if self.item.home.is_none() { (false, path) }
+            else if path == b"/home" { (true, &b"/"[..]) }
+            else if let Some(rest) = path.strip_prefix(b"/home").filter(|p| p.first() == Some(&b'/')) {
+                (true, rest)
+            } else { (false, path) };
+        let mut req = self.request(&mut seals[usize::from(home)], home,
+                                   if dir.is_null() { FILE } else { DIRECTORY });
+        req.path = local.as_ptr();
+        req.length = local.len() as u32;
+        req.file = file;
+        req.meta = meta;
+        req.dir = dir;
+        let rc = self.run(&req);
+        // A normal miss, private name or unsupported file is not a lost
+        // volume. Verify both sets even on those paths before returning.
+        if !matches!(rc, 0 | -1 | -4 | -5 | -6 | -9 | -14 | -15) ||
+            !self.check_both(seals, CONFIRM) || !self.stable() { return IO; }
+        rc
+    }
+}
+
+/// # Safety
+/// Called once through the deployed registry with the protected PE record,
+/// successful discovery and synchronous providers pinned by VFS dependencies.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_publish_v1(
+    record: *const [u8; SIZE], selected: *const Candidates, observe: Option<Observe>,
+    inspect: Option<Inspect>, read_only: Option<ReadOnly>, visit: Option<Visit>,
+) -> *const c_char {
+    exclusive(c"root publication busy".as_ptr(), |state| {
+        if state.attempted { return c"root publication already attempted".as_ptr(); }
+        state.attempted = true;
+        let (Some(observe), Some(inspect), Some(read_only), Some(visit)) =
+            (observe, inspect, read_only, visit) else { return c"root providers unavailable".as_ptr(); };
+        if record.is_null() || selected.is_null() || !selected.is_aligned() {
+            return c"root publication inputs unavailable".as_ptr();
+        }
+        let (record, selected) = unsafe { (*record, *selected) };
+        let Some(item) = Deployment::decode(&record) else { return c"deployment record invalid".as_ptr(); };
+        let mut inventory = Inventory::default();
+        if !unsafe { observe(&mut inventory) } { return c"root inventory unavailable".as_ptr(); }
+        let view = Mounted { record, item, selected, inventory, observe, inspect, read_only, visit };
+        if !view.stable() { return c"root media not confirmed".as_ptr(); }
+        if !view.check_both(&mut state.seals, PREPARE) {
+            return c"immutable ROOT or HOME not prepared".as_ptr();
+        }
+        if !view.check_both(&mut state.seals, CONFIRM) || !view.stable() {
+            return c"root view changed".as_ptr();
+        }
+        state.mounted = Some(view);
+        ptr::null()
+    })
+}
+
+/// # Safety
+/// The VFS lock owns the canonical path and the exclusive output slots
+/// (file and meta together, or dir alone) through the final confirmation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_lookup_v1(
+    path: *const u8, len: u32, file: *mut c_void, meta: *mut c_void, dir: *mut c_void,
+) -> i32 {
+    if path.is_null() || !(1..=127).contains(&len) ||
+        file.is_null() != meta.is_null() || file.is_null() == dir.is_null() { return -1; }
+    let path = unsafe { core::slice::from_raw_parts(path, len as usize) };
+    exclusive(-12, |state| {
+        let Some(view) = &state.mounted else { return UNAVAILABLE; };
+        let rc = view.resolve(&mut state.seals, path, file, meta, dir);
+        if rc == IO { state.mounted = None; }
+        rc
+    })
+}
+
+// Serialized registry stop. Restarting the module cannot rebind the old view.
+#[unsafe(no_mangle)]
+pub extern "C" fn os_installed_stop_v1() {
+    exclusive((), |state| {
+        state.attempted = true;
+        state.mounted = None;
+    });
+}

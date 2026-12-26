@@ -63,4 +63,27 @@ const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected
         enum os_ext4_status_v1 *, struct os_ext4_report_v1 *),
     struct os_installed_candidates_v1 *out);
 
+/* D-029 deployment storage view. Publish once from the independently
+ * checked resident record. Does not start services or authorize programs.
+ * Acquire the OS_MOD_VFS prefix through close_dir for RO path operations. */
+const char *os_boot_publish_root_v1(const struct os_boot_info *info,
+                                   const struct os_installed_candidates_v1 *selected);
+
+/* Private deployment adapters. The C visitor must neither examine nor
+ * retain this request; all loans end with the partition visit. */
+struct os_installed_request_v1;
+typedef int32_t (*os_installed_visit_v1)(const char *, uint32_t,
+                                         const struct os_installed_request_v1 *);
+int32_t os_ext4_mount_visit_v1(const struct os_partition_view_v1 *,
+                               const struct os_installed_request_v1 *);
+const char *os_storage_publish_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+                                  const struct os_installed_candidates_v1 *selected);
+const char *os_installed_publish_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+    const struct os_installed_candidates_v1 *selected,
+    bool (*inventory)(struct os_installed_inventory_v1 *),
+    enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t,
+        enum os_ext4_status_v1 *, struct os_ext4_report_v1 *),
+    bool (*read_only)(const struct os_installed_location_v1 *), os_installed_visit_v1 visit);
+void os_installed_stop_v1(void);
+
 #endif

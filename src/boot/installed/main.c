@@ -7,42 +7,119 @@
 #if OS_EXT4_PROBE
 #include <os/installed_selection.h>
 #include <os/iommu.h>
+#include <os/module_services.h>
 #include <os/pci.h>
 #include <os/scheduler.h>
 #include <os/virtio_blk.h>
 #include "../../kernel/slab.h"
 
+/* Consume the actual mounted namespace, not the partition probe or its
+ * scratch copies. No paths returned by readdir are opened or logged. */
+enum { BOOT_OWNER = 1 };
+static bool directory_count(const struct os_vfs_module_v1 *vfs, const char *path,
+                            uint32_t length, uint32_t *count) {
+    struct os_vfs_dir_opened_v1 dir;
+    if (vfs->open_dir_path(BOOT_OWNER, path, length, &dir) != OS_VFS_OK) return false;
+    struct os_vfs_dir_entry_v1 entry;
+    bool ok = dir.backend == OS_VFS_EXT4_V1 && dir.count <= OS_VFS_DIR_ENTRIES_MAX_V1;
+    for (uint32_t i = 0; ok && i < dir.count; ++i)
+        ok = vfs->read_dir_entry(BOOT_OWNER, dir.token, i, &entry) == OS_VFS_OK;
+    if (ok) ok = vfs->read_dir_entry(BOOT_OWNER, dir.token, dir.count, &entry) == OS_VFS_END;
+    if (vfs->close_dir(BOOT_OWNER, dir.token) != OS_VFS_OK || !ok) return false;
+    *count = dir.count;
+    return true;
+}
+
+// The optional public message of the day is outside MRDSYS. Do not
+// interpret it, grant it authority, print its contents or open home files.
+static bool read_public(const struct os_vfs_module_v1 *vfs, const char *path, uint32_t length,
+                        uint32_t *read, uint8_t *digest) {
+    struct os_vfs_opened_v1 file;
+    *read = 0;
+    const int32_t rc = vfs->open_path(BOOT_OWNER, OS_VFS_OPEN_READ_V1, path, length, &file);
+    if (rc != OS_VFS_OK) return digest && rc == OS_VFS_NOT_FOUND;
+    struct os_vfs_snapshot_stat_v1 st;
+    uint8_t bytes[OS_VFS_BYTES_MAX_V1];
+    bool ok = file.size && file.size <= sizeof bytes &&
+        vfs->stat_snapshot(BOOT_OWNER, file.token, &st) == OS_VFS_OK &&
+        st.backend == OS_VFS_EXT4_V1 && st.size == file.size && st.supported == OS_VFS_STAT_UNIX_V1 &&
+        !st.uid && !st.gid && (st.mode == 0644 || (digest && st.mode == 0444)) &&
+        vfs->read(BOOT_OWNER, file.token, 0, bytes, file.size, read) == OS_VFS_OK && *read == file.size;
+    if (ok && digest) ok = os_installed_sha256_v1(bytes, *read, digest);
+    return vfs->close(BOOT_OWNER, file.token) == OS_VFS_OK && ok;
+}
+
+static bool inspect_namespace(bool separate) {
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1,
+                             offsetof(struct os_vfs_module_v1, write_file_path), &ref) != OS_MODULE_OK)
+        return false;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    static const char defaults[] = "/etc/meridian/defaults.conf", motd[] = "/etc/motd";
+    uint32_t root, home, bytes, message;
+    uint8_t digest[32];
+    bool ok = directory_count(vfs, "/", 1, &root) && directory_count(vfs, "/home", 5, &home) &&
+              read_public(vfs, defaults, sizeof defaults - 1, &bytes, NULL) &&
+              read_public(vfs, motd, sizeof motd - 1, &message, digest);
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK || !ok) return false;
+    os_log("INSTALLED: VFS unique / published; read-only ext4\n");
+    os_log("INSTALLED: VFS / ext4 RO entries="); os_log_uint(root);
+    os_log(separate ? " /home HOME ext4 RO entries=" : " /home ROOT directory entries=");
+    os_log_uint(home); os_log("\n");
+    os_log("INSTALLED: VFS defaults.conf bytes="); os_log_uint(bytes); os_log("\n");
+    if (message) {
+        static const char hex[] = "0123456789abcdef";
+        os_log("INSTALLED: VFS /etc/motd bytes="); os_log_uint(message); os_log(" sha256=\n");
+        for (size_t i = 0; i < sizeof digest; ++i) {
+            os_log_char(hex[digest[i] >> 4]); os_log_char(hex[digest[i] & 15u]);
+        }
+        os_log("\n");
+    }
+    return true;
+}
+
 /* Only after the independent deployment handoff succeeded. As in the
  * maintenance entry, PIT must run before devices, and IOMMU admission
  * precedes every DMA client. Do not boot the maintenance catalog here. */
-static void locate(const struct os_boot_info *info, const struct os_installed_expect_v1 *expected) {
+static bool locate(const struct os_boot_info *info, const struct os_installed_expect_v1 *expected) {
     os_slab_end_boot_v1();
     os_interrupts_init();
     if (!os_pci_inventory_init_v1()->cached) {
         os_log("INSTALLED: incomplete PCI inventory\n");
-        return;
+        return false;
     }
     os_pci_init_extended_v1(info);
     os_scheduler_init();
     os_iommu_init_v1(info);
     if (!os_disk_init_v1()) {
         os_log("INSTALLED: storage unavailable\n");
-        return;
+        return false;
     }
     struct os_installed_candidates_v1 found;
     const char *error = os_installed_discover_v1(expected, &found);
     if (error) {
         os_log("INSTALLED: "); os_log(error); os_log("\n");
-        return;
+        return false;
     }
     os_log(found.home.disk.identity ? "INSTALLED: root and HOME IDs matched\n" :
                                      "INSTALLED: root IDs matched\n");
     error = os_boot_check_system_v1(info, &found);
     if (error) {
         os_log("INSTALLED: "); os_log(error); os_log("; system not verified\n");
-        return;
+        return false;
     }
     os_log("INSTALLED: manifest and 8 system files matched; no execution\n");
+    error = os_boot_publish_root_v1(info, &found);
+    if (error) {
+        os_log("INSTALLED: "); os_log(error); os_log("\n");
+        return false;
+    }
+    if (!inspect_namespace(found.home.disk.identity != 0)) {
+        os_installed_stop_v1();
+        os_log("INSTALLED: VFS root observation failed; revoked\n");
+        return false;
+    }
+    return true;
 }
 #endif
 
@@ -73,12 +150,14 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
         os_log(expected.layout == 1 ? "INSTALLED: record read; HOME A\n" :
                                       "INSTALLED: record read; HOME B\n");
 #if OS_EXT4_PROBE
-        locate(info, &expected);
+        if (locate(info, &expected)) {
+            os_log("INSTALLED: storage view only; no services; stopped\n");
+            os_arch_halt();
+        }
 #else
         os_log("INSTALLED: volume provider unavailable\n");
 #endif
-        // No root or service is active yet. Never fall through to the
-        // maintenance shell, even when the record matches.
+        // Never fall through to a maintenance root or shell.
         os_log("INSTALLED: root not bound; stopped\n");
     }
     os_arch_halt();

@@ -58,6 +58,16 @@ const char *os_boot_check_system_v1(const struct os_boot_info *info,
     return os_storage_check_system_v1(os_installed_root_slot_v1, selected);
 }
 
+const char *os_boot_publish_root_v1(const struct os_boot_info *info,
+                                   const struct os_installed_candidates_v1 *selected) {
+    struct os_installed_expect_v1 expected;
+    const char *error = os_boot_get_installed_v1(info, &expected);
+    if (error) return error;
+    // Publication redoes the complete manifest/content verification from
+    // the pinned view. A previous file check is never a reusable grant.
+    return os_storage_publish_v1(os_installed_root_slot_v1, selected);
+}
+
 bool os_installed_sha256_v1(const uint8_t *data, uint32_t length, uint8_t out[32]) {
     if (!data || !length || length > 65536 || !out) return false;
     br_sha256_context ctx;

@@ -1247,30 +1247,33 @@ $(HOST_PIXEL): $(PIXEL_CPP) include/os/pixel_codec.h Makefile
 
 $(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/fat32.rs.obj: src/kernel/edit_text.rs src/kernel/remove_args.rs src/kernel/vfs_read_abi.rs
 $(BUILD)/obj/src/kernel/fat32.rs.obj $(BUILD)/obj/src/kernel/fat32_diag.rs.obj: src/kernel/fat32_lfn.rs
+# The deployment reuses the bounded snapshot pool. Its provider ABI
+# must be compiled with exactly the same flags as module_services.c.
+VFS_OBJECTS := $(BUILD)/obj/src/kernel/vfs_read.rs.obj $(BUILD)/installed-root/boot/vfs.obj
 ifeq ($(RAMFS_FDS),1)
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS := --cfg os_ramfs_fds
+$(VFS_OBJECTS): RUST_MODULE_FLAGS := --cfg os_ramfs_fds
 endif
 ifeq ($(RAMFS_DIR_FDS),1)
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_dir_fds
+$(VFS_OBJECTS): RUST_MODULE_FLAGS += --cfg os_ramfs_dir_fds
 endif
 ifeq ($(RAMFS_NOTIFY),1)
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/ramfs.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_notify
+$(VFS_OBJECTS) $(BUILD)/obj/src/kernel/event_set.rs.obj $(BUILD)/obj/src/kernel/ramfs.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_notify
 endif
 ifeq ($(RAMFS_MULTI_WATCH),1)
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_multi_watch
+$(VFS_OBJECTS): RUST_MODULE_FLAGS += --cfg os_ramfs_multi_watch
 endif
 ifeq ($(RAMFS_SHELL_COMMIT),1)
-$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_shell_commit
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(VFS_OBJECTS): private RUST_MODULE_FLAGS += --cfg os_ramfs_shell_commit
 endif
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
+$(VFS_OBJECTS): $(SHELL_CONFIG) src/kernel/ramfs_fd.rs src/kernel/vfs_ramfs_watch.rs src/kernel/vfs_dir/ramfs_dir_fd.rs src/kernel/vfs_read_abi.rs src/kernel/vfs_trial.rs src/kernel/vfs_dir.rs
 ifeq ($(VFS_EXT4_DATA),1)
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: private RUST_MODULE_FLAGS += --cfg os_vfs_ext4_data
+$(VFS_OBJECTS) $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: private RUST_MODULE_FLAGS += --cfg os_vfs_ext4_data
 endif
 ifeq ($(RAMFS_RENAME),1)
-$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_rename
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(VFS_OBJECTS): RUST_MODULE_FLAGS += --cfg os_ramfs_rename
 endif
 ifeq ($(RAMFS_DELETE_NOTIFY),1)
-$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_delete_notify
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(VFS_OBJECTS): RUST_MODULE_FLAGS += --cfg os_ramfs_delete_notify
 endif
 ifeq ($(RAMFS_REFRESH),1)
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_refresh
@@ -1280,15 +1283,15 @@ $(BUILD)/obj/src/kernel/ramfs.rs.obj: src/kernel/ramfs_times.rs
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_times
 endif
 ifeq ($(SHELL_RAMFS),1)
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: RUST_MODULE_FLAGS += --cfg os_ramfs_conditional
+$(VFS_OBJECTS): RUST_MODULE_FLAGS += --cfg os_ramfs_conditional
 endif
 ifeq ($(RAMFS_PAGES),1)
-$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/ramfs_page.rs
-$(BUILD)/obj/src/kernel/vfs_read.rs.obj: src/kernel/vfs_ramfs_cache.rs
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(VFS_OBJECTS): src/kernel/ramfs_page.rs
+$(VFS_OBJECTS): src/kernel/vfs_ramfs_cache.rs
 # Keep both copies of the extended private provider bridge compact.
 # No change to default builds or to Rust, boot and driver flags.
 $(BUILD)/obj/src/kernel/module_services.c.obj $(LIVE)/module_services.obj: private CFLAGS += -Oz
-$(BUILD)/obj/src/kernel/ramfs.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj: private RUST_MODULE_FLAGS += --cfg os_ramfs_pages
+$(BUILD)/obj/src/kernel/ramfs.rs.obj $(VFS_OBJECTS): private RUST_MODULE_FLAGS += --cfg os_ramfs_pages
 endif
 $(BUILD)/obj/src/kernel/ramfs.rs.obj: $(SHELL_CONFIG)
 $(BUILD)/obj/src/kernel/ext4_probe.rs.obj: $(SHELL_CONFIG) src/kernel/vfs_read_abi.rs

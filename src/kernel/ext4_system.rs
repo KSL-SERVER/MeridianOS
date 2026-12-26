@@ -140,7 +140,7 @@ extern "C" {
     fn os_installed_sha256_v1(data: *const u8, length: u32, out: *mut [u8; 32]) -> bool;
 }
 
-fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(super) fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
     if !(1..=LIMIT).contains(&bytes.len()) { return None; }
     let mut out = [0; 32];
     // SAFETY: the existing BearSSL adapter borrows exactly this valid span
@@ -175,7 +175,7 @@ static PRIVATE: Private = Private(UnsafeCell::new(Scratch {
 }));
 
 fn observe(source: &mut Volume<'_>, item: &Deployment, scratch: &mut Scratch) -> *const c_char {
-    let mut loan = Volume(source.0, source.1, Some(&mut scratch.pages));
+    let mut loan = Volume(source.0, source.1, Some(&mut scratch.pages), source.3);
     let mut tree = [None; NODES];
     if capture(&mut loan, item.root.fs_uuid, &mut tree).is_err() {
         return c"system file capture failed".as_ptr();
@@ -201,12 +201,17 @@ pub unsafe extern "C" fn os_ext4_check_system_v1(
         return c"system record invalid".as_ptr();
     };
     let Ok(mut source) = volume(view) else { return c"system volume unavailable".as_ptr(); };
+    verify(&mut source, &item)
+}
+
+pub(super) fn verify(source: &mut Volume<'_>, item: &Deployment) -> *const c_char {
     if item.manifest.bytes != SIZE as u64 || BUSY.swap(true, Ordering::Acquire) {
         return c"system capture unavailable".as_ptr();
     }
     let storage = PRIVATE.0.get();
-    let result = observe(&mut source, &item, &mut *storage);
-    storage.write_bytes(0, 1);
+    // SAFETY: BUSY grants exclusive access until the scrub finishes.
+    let result = unsafe { observe(source, item, &mut *storage) };
+    unsafe { storage.write_bytes(0, 1); }
     BUSY.store(false, Ordering::Release);
     result
 }

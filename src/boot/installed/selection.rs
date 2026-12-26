@@ -3,6 +3,11 @@
 use super::{Deployment, Expected, Identity, SIZE};
 use core::{ffi::c_char, mem, ptr};
 
+#[path = "../../kernel/installed_io.rs"]
+mod installed_io;
+#[path = "../../kernel/installed_view.rs"]
+mod installed_view;
+
 type Guid = [u8; 16];
 
 #[repr(C)]
@@ -64,8 +69,8 @@ pub struct Report {
 }
 
 #[repr(C)]
-#[derive(Default, PartialEq)]
-struct Location {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Location {
     disk: Drive,
     disk_uuid: Guid,
     partition: Partition,
@@ -73,7 +78,7 @@ struct Location {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Candidates {
     root: Location,
     home: Location,

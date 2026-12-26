@@ -1,0 +1,160 @@
+// D-029, *storage-only* view. Static RO deployment media only. Preserve
+// fingerprints, never the backing bytes: each subsequent path walk uses
+// the real partition visitor. The protected record, not the fingerprints,
+// authenticates which system content was expected by the deployer.
+use super::*;
+use super::installed_io::*;
+use super::vfs_read_abi::{self as abi, Snapshot};
+use meridian_installed_root::Deployment;
+
+pub(super) fn verify(seal: &Seal, index: u32, bytes: &Block) -> Check<()> {
+    let ids = seal.ids.get(..seal.count as usize).ok_or(Corrupt)?;
+    let pos = ids.iter().position(|&id| id == index).ok_or(Identity)?;
+    let actual = ext4_system::digest(bytes).ok_or(Io)?;
+    if !same_name(&actual, seal.hashes.get(pos).ok_or(Corrupt)?) { return Err(Identity); }
+    Ok(())
+}
+
+// Fingerprint every allocated block, including metadata and directories
+// not named in MRDSYS. Do not read free data blocks, or silently accept
+// an incomplete view when the fixed budget is exceeded.
+fn pin(source: &mut Volume<'_>, uuid: Guid, seal: &mut Seal) -> Check<()> {
+    let (sb, gd, _) = begin(source, Some(uuid))?;
+    let map = source.block(0, 2)?;
+    check_block_bitmap(map, &sb, &gd, core::iter::empty())?;
+    let expected = ext4_system::digest(map).ok_or(Io)?;
+    seal.count = 0;
+    for id in 0..sb.blocks {
+        if allocated(map, id) {
+            *seal.ids.get_mut(seal.count as usize).ok_or(TooSmall)? = id;
+            seal.count += 1;
+        }
+    }
+    let ids = seal.ids.get(..seal.count as usize).ok_or(Corrupt)?;
+    for (&id, hash) in ids.iter().zip(&mut seal.hashes) {
+        *hash = ext4_system::digest(source.block(0, id)?).ok_or(Io)?;
+        if id == 2 && !same_name(hash, &expected) { return Err(Identity); }
+    }
+    Ok(())
+}
+
+fn confirm(source: &mut Volume<'_>, seal: &Seal) -> Check<()> {
+    if seal.count == 0 { return Err(Identity); }
+    for &index in seal.ids.get(..seal.count as usize).ok_or(Corrupt)? {
+        source.block(0, index)?; // Volume checks each loan against the published seal.
+    }
+    Ok(())
+}
+
+// The underlying /home mountpoint must actually exist. Layout B cannot
+// hide a populated directory. /root belongs to ROOT in either layout;
+// validate its own metadata but never grant a public lookup inside it.
+fn anchors(source: &mut Volume<'_>, uuid: Guid, role: u32) -> Check<()> {
+    let (sb, gd, root) = begin(source, Some(uuid))?;
+    if (root.uid, root.gid, root.mode) != (0, 0, 0o755) { return Err(NotPublic); }
+    let base = Route::root(root.block);
+    let mut ids = [0; ENTRIES];
+    if role == HOME {
+        lookup_dir(source, &sb, &gd, &base, &root, &mut ids, None, None, true)?;
+        return Ok(());
+    }
+    let mut home_block = None;
+    for (name, mode) in [(b"home", 0o755), (b"root", 0o700)] {
+        let (num, kind) = lookup(source, &sb, &gd, &base, &root, Some(name))?.ok_or(NotFound)?;
+        if kind != 2 { return Err(NotDir); }
+        let child = child_inode(source, &sb, num, true, 0, false)?;
+        if (child.uid, child.gid, child.mode) != (0, 0, mode) { return Err(NotPublic); }
+        let mut route = base;
+        route.descend(num, child.block)?;
+        if home_block == Some(child.block) { return Err(Corrupt); }
+        home_block = Some(child.block);
+        ids.fill(0);
+        lookup_dir(source, &sb, &gd, &route, &child, &mut ids, None, None, true)?;
+        if name == b"home" && role == ROOT_B && ids[2] != 0 { return Err(Unsupported); }
+    }
+    Ok(())
+}
+
+#[repr(C)]
+struct Meta { supported: u32, uid: u32, gid: u32, mode: u32 }
+
+// The file and directory slots belong to the locked VFS pool. They are
+// not published until the final partition and inventory checks succeed.
+unsafe fn read(source: &mut Volume<'_>, uuid: Guid, req: &Request) -> Check<i32> {
+    if req.action == DIRECTORY {
+        let out = req.dir.cast::<DirCapture>().as_mut().ok_or(Invalid)?;
+        list_public(source, dir_path(req.path, req.length)?, uuid, out)?;
+        return Ok(abi::OK);
+    }
+    if req.action != FILE { return Err(Invalid); }
+    let file = req.file.cast::<Snapshot>().as_mut().ok_or(Invalid)?;
+    let meta = req.meta.cast::<Meta>().as_mut().ok_or(Invalid)?;
+    let mut path = dir_path(req.path, req.length)?;
+    let (sb, gd, mut dir) = begin(source, Some(uuid))?;
+    let mut route = Route::root(dir.block);
+    while let Some(name) = path.next() {
+        if dir.mode & 0xe00 != 0 || dir.mode & 1 == 0 { return Err(NotPublic); }
+        let mut ids = [0; ENTRIES];
+        let (number, kind) = lookup_dir(source, &sb, &gd, &route, &dir, &mut ids,
+                                        Some(name), None, true)?.ok_or(NotFound)?;
+        if kind == 2 {
+            dir = child_inode(source, &sb, number, true, 0, false)?;
+            route.descend(number, dir.block)?;
+        } else {
+            if kind != 1 { return Err(Unsupported); }
+            if path.0.is_some() { return Err(NotDir); }
+            let mut info = FileInfo { uuid, inode: 0, uid: 0, gid: 0, mode: 0, size: 0 };
+            let target = Target { info: &mut info, bytes: &mut file.bytes, limit: FILE_MAX as u32,
+                                  expected_uuid: Some(uuid), data_extents: false };
+            read_child(source, &sb, &gd, &route, number, target)?;
+            recheck(source, &sb)?;
+            file.len = info.size;
+            *meta = Meta { supported: 7, uid: info.uid, gid: info.gid, mode: info.mode };
+            return Ok(abi::OK);
+        }
+    }
+    Ok(abi::IS_DIR)
+}
+
+unsafe fn dispatch(view: *const View, req: &Request) -> Check<i32> {
+    let item = req.record.as_ref().and_then(|r| Deployment::decode(r)).ok_or(Identity)?;
+    let uuid = match (req.role, item.home) {
+        (ROOT_A, None) | (ROOT_B, Some(_)) => item.root.fs_uuid,
+        (HOME, Some(home)) => home.fs_uuid,
+        _ => return Err(Identity),
+    };
+    let mut plain = volume(view)?;
+    let seal = req.seal.as_mut().ok_or(Invalid)?;
+    if req.action == PREPARE { pin(&mut plain, uuid, seal)?; }
+    let mut source = Volume(plain.0, plain.1, None, Some(seal));
+    match req.action {
+        PREPARE => {
+            anchors(&mut source, uuid, req.role)?;
+            if req.role != HOME && !ext4_system::verify(&mut source, &item).is_null() {
+                return Err(Identity);
+            }
+            Ok(abi::OK)
+        }
+        CONFIRM => confirm(&mut source, seal).map(|_| abi::OK),
+        _ => read(&mut source, uuid, req),
+    }
+}
+
+/// # Safety
+/// Synchronous deployment module callback only. The caller loans the
+/// partition, one private seal and disjoint, typed VFS output slots for
+/// this request. No bytes, handles or device pointers escape the visitor.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_mount_visit_v1(view: *const View, req: *const Request) -> i32 {
+    let Some(req) = req.as_ref() else { return abi::IO; };
+    match dispatch(view, req) {
+        Ok(rc) => rc,
+        Err(Invalid) => abi::INVALID,
+        Err(Unsupported | TooSmall) => -14,
+        Err(NotFound) => abi::NOT_FOUND,
+        Err(NotDir) => abi::NOT_DIR,
+        Err(NotPublic) => -15,
+        Err(DirFull) => abi::FULL,
+        Err(_) => abi::IO,
+    }
+}

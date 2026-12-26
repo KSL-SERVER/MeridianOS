@@ -25,6 +25,7 @@
 #include <os/ext4_probe.h>
 #if OS_INSTALLED_SELECTION
 #include <os/installed_selection.h>
+#include <os/vfs_read.h>
 #endif
 #include <os/ext4_dir_diag.h>
 #if OS_EXT4_RSC_CHECK
@@ -705,7 +706,7 @@ typedef int32_t ramfs_page_cache_v1(const uint8_t *, uint32_t, uint8_t *, uint32
 extern ramfs_page_cache_v1 os_ramfs_cache_page_v1;
 #endif
 
-#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32 || OS_INSTALLED_SELECTION
 /* Extend the provider privately; old Shell consumers keep their exact v1
  * table type and minimum prefix sizes. */
 struct snapshot_files_v1 {
@@ -850,12 +851,14 @@ static void fat_fini(void *ctx) {
 }
 #endif
 
-#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32 || OS_INSTALLED_SELECTION
 extern int32_t os_vfs_open_v1(uint64_t, uint32_t, uint32_t, const char *,
                               uint32_t, struct os_vfs_opened_v1 *);
 extern int32_t os_vfs_read_v1(uint64_t, uint64_t, uint64_t, void *, uint32_t, uint32_t *);
 extern int32_t os_vfs_close_v1(uint64_t, uint64_t);
 extern int32_t os_vfs_stat_snapshot_v1(uint64_t, uint64_t, struct os_vfs_snapshot_stat_v1 *);
+extern int32_t os_vfs_read_dir_entry_v1(uint64_t, uint64_t, uint32_t, struct os_vfs_dir_entry_v1 *);
+extern int32_t os_vfs_close_dir_v1(uint64_t, uint64_t);
 extern void os_vfs_reset_v1(void);
 extern int32_t os_vfs_open_path_v1(uint64_t, uint32_t, const char *, uint32_t,
                                    struct os_vfs_opened_v1 *);
@@ -1220,8 +1223,6 @@ static int32_t open_dir_path_with_root(uint64_t owner, const char *path, uint32_
 
 extern int32_t os_vfs_open_dir_v1(uint64_t, uint32_t, const char *, uint32_t, struct os_vfs_dir_opened_v1 *);
 extern int32_t os_vfs_open_dir_path_v1(uint64_t, const char *, uint32_t, struct os_vfs_dir_opened_v1 *);
-extern int32_t os_vfs_read_dir_entry_v1(uint64_t, uint64_t, uint32_t, struct os_vfs_dir_entry_v1 *);
-extern int32_t os_vfs_close_dir_v1(uint64_t, uint64_t);
 _Static_assert(sizeof(struct os_vfs_dir_opened_v1) == 16 && sizeof(struct os_vfs_dir_entry_v1) == 40 &&
                sizeof(struct os_dir_capture_v1) == 1284, "VFS directory ABI");
 
@@ -1496,6 +1497,9 @@ static void vfs_fini(void *ctx) {
     os_vfs_reset_v1();
 }
 
+#endif
+
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32 || OS_INSTALLED_SELECTION
 /* RAMFS and DATA are alternative optional providers, not boot requirements.
  * Pin only the selected provider for the duration of the open. */
 int32_t os_vfs_provider_snapshot_v1(uint32_t backend, const uint8_t *path, uint32_t len,
@@ -1952,7 +1956,77 @@ _Static_assert(OS_INSTALL_DISK_LIMIT == 4 && OS_PARTUUID_ROWS == 16 &&
 struct installed_ext4_v1 {
     struct os_ext4_module_v1 base;
     os_installed_check_v1 check;
+    os_installed_visit_v1 visit;
 };
+
+/* The deployed VFS owns these dependency table references only while
+ * active. A client leases its ordinary, bounded read-only prefix. */
+static const struct os_module_dep_v1 installed_deps[] = {
+    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)},
+    {OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1, sizeof(struct installed_ext4_v1)},
+};
+static const struct installed_ext4_v1 *mounted_ext4;
+
+static bool installed_start(void *ctx, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)ctx;
+    if (count != COUNT(installed_deps) || !probe_storage || deps[0] != &probe_storage->abi ||
+        !probe_storage->geometry || !probe_storage->inventory) return false;
+    mounted_ext4 = (const struct installed_ext4_v1 *)deps[1];
+    return mounted_ext4->base.inspect && mounted_ext4->visit;
+}
+
+extern int32_t os_vfs_open_installed_v1(uint64_t, uint32_t, const char *, uint32_t, struct os_vfs_opened_v1 *);
+extern int32_t os_vfs_open_installed_dir_v1(uint64_t, const char *, uint32_t, struct os_vfs_dir_opened_v1 *);
+
+static void installed_stop(void *ctx) {
+    (void)ctx;
+    os_installed_stop_v1();
+    os_vfs_reset_v1();
+    mounted_ext4 = NULL;
+}
+
+static int32_t no_backend(uint64_t owner, uint32_t backend, uint32_t flags,
+                          const char *path, uint32_t len, struct os_vfs_opened_v1 *out) {
+    (void)owner; (void)backend; (void)flags; (void)path; (void)len; (void)out;
+    return OS_VFS_UNAVAILABLE;
+}
+
+static int32_t no_directory(uint64_t owner, uint32_t backend, const char *path, uint32_t len,
+                            struct os_vfs_dir_opened_v1 *out) {
+    (void)owner; (void)backend; (void)path; (void)len;
+    if (!out || (uintptr_t)out % _Alignof(struct os_vfs_dir_opened_v1)) return OS_VFS_INVALID;
+    *out = (struct os_vfs_dir_opened_v1){0};
+    return OS_VFS_UNAVAILABLE;
+}
+
+static int32_t no_data(uint32_t enable) { (void)enable; return OS_VFS_UNAVAILABLE; }
+
+static const struct os_vfs_module_v1 installed_vfs = {
+    .abi = {OS_MODULE_ABI_V1, offsetof(struct os_vfs_module_v1, write_file_path)},
+    .open = no_backend, .read = os_vfs_read_v1, .close = os_vfs_close_v1,
+    .open_path = os_vfs_open_installed_v1, .mount_data = no_data,
+    .stat_snapshot = os_vfs_stat_snapshot_v1,
+    .open_dir = no_directory, .open_dir_path = os_vfs_open_installed_dir_v1,
+    .read_dir_entry = os_vfs_read_dir_entry_v1, .close_dir = os_vfs_close_dir_v1,
+};
+
+struct mounted_io {
+    const struct os_installed_request_v1 *request;
+    int32_t status;
+};
+
+static void visit_mounted(const struct os_partition_view_v1 *view, void *context) {
+    struct mounted_io *io = context;
+    io->status = os_ext4_mount_visit_v1(view, io->request);
+}
+
+static int32_t visit_path(const char *key, uint32_t length, const struct os_installed_request_v1 *request) {
+    struct mounted_io io = {request, OS_VFS_IO};
+    if (!probe_storage || !os_scheduler_service_context_v1() ||
+        probe_storage->inspect(key, length, visit_mounted, &io) != OS_PARTUUID_OK)
+        return OS_VFS_IO;
+    return io.status;
+}
 
 struct system_check {
     const uint8_t *record;
@@ -1986,12 +2060,14 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
     };
     static const struct installed_ext4_v1 volumes = {
         .base = {.abi = ABI(installed_ext4_v1), .inspect = inspect_ext4},
-        .check = check_system,
+        .check = check_system, .visit = visit_path,
     };
     static const struct os_module_desc_v1 catalog[] = {
         DESC(OS_MOD_STORAGE, OS_MODULE_REQUIRED, 0, 0, devices, 0, 0, 0),
         DESC(OS_MOD_EXT4_PROBE, OS_MODULE_REQUIRED, probe_deps, COUNT(probe_deps),
              volumes.base, probe_init, probe_fini, 0),
+        DESC(OS_MOD_VFS, OS_MODULE_REQUIRED, installed_deps, COUNT(installed_deps),
+             installed_vfs, installed_start, installed_stop, 0),
     };
     if (os_modules_boot_v1(catalog, COUNT(catalog), 0, 0) != OS_MODULE_OK)
         return "volume modules unavailable";
@@ -2047,6 +2123,28 @@ const char *os_storage_check_system_v1(const uint8_t record[OS_INSTALLED_RECORD_
         }
     }
     if (os_module_release_v1(blk.token) != OS_MODULE_OK) error = "storage release failed";
+    return error;
+}
+
+static bool mounted_read_only(const struct os_installed_location_v1 *location) {
+    return probe_storage && os_scheduler_service_context_v1() && system_read_only(probe_storage, location);
+}
+
+const char *os_storage_publish_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+                                  const struct os_installed_candidates_v1 *selected) {
+    if (!os_scheduler_service_context_v1()) return "root publication unavailable";
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1, installed_vfs.abi.size, &ref) != OS_MODULE_OK)
+        return "deployed VFS unavailable";
+    const char *error = "deployed VFS providers unavailable";
+    if (ref.iface == &installed_vfs.abi && mounted_ext4 && probe_storage) {
+        error = os_installed_publish_v1(record, selected, probe_storage->inventory,
+                                        mounted_ext4->base.inspect, mounted_read_only, mounted_ext4->visit);
+    }
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+        installed_stop(NULL);
+        return "VFS release failed";
+    }
     return error;
 }
 #endif
