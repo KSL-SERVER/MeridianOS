@@ -49,6 +49,9 @@ $(MRD_BOOT)/storage.obj: src/arch/x86_64/virtio_blk.c
 $(MRD_BOOT)/modules.obj: src/kernel/module_services.c
 $(MRD_BOOT)/modules.obj: private CFLAGS += -Oz
 $(MRD_BOOT)/modules.obj $(MRD_BOOT)/storage.obj: private CFLAGS += -DOS_INSTALLED_SELECTION=1
+# Pin the exact init built for this deployment. Only its digest reaches
+# the deployment reader; neither the ELF nor a launch grant is embedded.
+$(MRD_BOOT)/reader.rs.obj: src/kernel/installed_programs.rs src/kernel/early_plan.rs $(INIT_OUT)/init
 endif
 MRD_BOOT_HASH := $(addprefix $(BUILD)/obj/src/vendor/bearssl/,dec32be.c.obj enc32be.c.obj sha2small.c.obj notice.S.obj)
 DEPS += $(MRD_BOOT_C:.obj=.d) $(MRD_BOOT_HASH:.obj=.d)
@@ -70,6 +73,7 @@ $(MRD_BOOT_CODEC): src/resources/installed_root.rs src/resources/system_manifest
 $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selection.rs \
                            src/kernel/installed_view.rs src/kernel/installed_io.rs \
                            src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
+	$(if $(filter 1,$(EXT4_PROBE)),digest=$$(sha256sum < "$(INIT_OUT)/init") && MERIDIAN_DEPLOYED_INIT_SHA256=$${digest%% *}) \
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
 	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 

@@ -69,6 +69,22 @@ const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected
 const char *os_boot_publish_root_v1(const struct os_boot_info *info,
                                    const struct os_installed_candidates_v1 *selected);
 
+/* Only a boot observation of the mounted root. Bits are 1 << (MRDSYS
+ * file role - 1). These values are not executable or transferable. */
+enum {
+    OS_INSTALLED_SHELL = 1u, OS_INSTALLED_DEVICE = 4u, OS_INSTALLED_INIT = 8u,
+    OS_INSTALLED_LOGIN = 16u, OS_INSTALLED_MOUNT = 32u,
+    OS_INSTALLED_PROGRAMS = OS_INSTALLED_INIT | OS_INSTALLED_MOUNT | OS_INSTALLED_DEVICE |
+                            OS_INSTALLED_LOGIN | OS_INSTALLED_SHELL,
+};
+struct os_installed_review_v1 {
+    uint32_t checked, elf, paired;
+    uint32_t init_bytes, init_pages, init_loads;
+    uint8_t init_sha256[32]; /* only if the independent build also matches */
+};
+/* BSP after publication. Zero checked mask on loss of the view. */
+struct os_installed_review_v1 os_boot_review_programs_v1(void);
+
 /* Private deployment adapters. The C visitor must neither examine nor
  * retain this request; all loans end with the partition visit. */
 struct os_installed_request_v1;

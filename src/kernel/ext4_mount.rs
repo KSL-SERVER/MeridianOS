@@ -130,12 +130,22 @@ unsafe fn dispatch(view: *const View, req: &Request) -> Check<i32> {
     match req.action {
         PREPARE => {
             anchors(&mut source, uuid, req.role)?;
-            if req.role != HOME && !ext4_system::verify(&mut source, &item).is_null() {
+            if req.role != HOME && !ext4_system::verify(&mut source, &item, None).is_null() {
                 return Err(Identity);
             }
             Ok(abi::OK)
         }
         CONFIRM => confirm(&mut source, seal).map(|_| abi::OK),
+        PROGRAMS => {
+            if req.role == HOME || !req.path.is_null() || req.length != 0 ||
+                !req.file.is_null() || !req.meta.is_null() || !req.dir.is_null() ||
+                !req.programs.is_aligned() { return Err(Invalid); }
+            let out = req.programs.as_mut().ok_or(Invalid)?;
+            if !ext4_system::verify(&mut source, &item, Some(out)).is_null() {
+                return Err(Identity);
+            }
+            Ok(abi::OK)
+        }
         _ => read(&mut source, uuid, req),
     }
 }

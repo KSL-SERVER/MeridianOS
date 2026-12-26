@@ -3,13 +3,13 @@
 use super::{begin, check_block_bitmap, child_inode, lookup, same_name, volume,
             Block, Check, Corrupt, Guid, Identity, Inode, NotFound, NotPublic, Route,
             TooSmall, Unsupported, View, Volume};
+use super::installed_io::{Programs, ROLES, IMAGE_LIMIT as LIMIT};
 use core::{cell::UnsafeCell, ffi::c_char, ptr, sync::atomic::{AtomicBool, Ordering}};
 use meridian_installed_root::{
     system_manifest::{Manifest, FILE_COUNT, LAYOUT, MANIFEST_MODE, MANIFEST_PATH, SIZE},
     Deployment, SIZE as RECORD_SIZE,
 };
 
-const LIMIT: usize = 65536;
 const NODES: usize = LAYOUT.len() + 1; // Includes the manifest, not listed within itself.
 const DIRS: usize = LAYOUT.len() - FILE_COUNT;
 // Four fixed metadata blocks, at most 15 peers, one inode table block per
@@ -149,17 +149,38 @@ pub(super) fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
 }
 
 #[inline(never)]
-fn check(pages: &Pages, tree: &Tree, data: &mut [u8; LIMIT], item: &Deployment) -> Option<()> {
+fn check(pages: &Pages, tree: &Tree, data: &mut [u8; LIMIT], item: &Deployment,
+         mut programs: Option<&mut Programs>) -> Option<()> {
     let manifest = tree.last()?.as_ref()?;
     let approved = Manifest::decode(pages.file(manifest, data)?, item, digest)?;
-    let mut files = approved.files.iter();
+    let mut files = approved.files.iter().enumerate();
     for (entry, node) in LAYOUT.iter().zip(tree) {
         if entry.role.is_none() { continue; }
-        let expected = files.next()?;
-        let bytes = pages.file(node.as_ref()?, data)?;
+        let (index, expected) = files.next()?;
+        // A mounted request receives the exact spans hashed below, not
+        // names to open later or copies of a reused scratch buffer.
+        let mut slot = None;
+        if let Some(set) = programs.as_deref_mut() {
+            let which = ROLES.iter().position(|&(id, _, _)| id == index as u32 + 1);
+            if let Some(i) = which {
+                let (_, name, path) = ROLES.get(i)?;
+                let out = set.get_mut(i)?;
+                if entry.mode != 0o555 || out.len != 0 ||
+                    !same_name(entry.role?.as_bytes(), name.as_bytes()) ||
+                    !same_name(entry.path.as_bytes(), path.as_bytes()) { return None; }
+                slot = Some(out);
+            } else if entry.mode & 0o111 != 0 { return None; }
+        }
+        let target = match &mut slot { Some(out) => &mut out.data, None => &mut *data };
+        let bytes = pages.file(node.as_ref()?, target)?;
         if expected.bytes != bytes.len() as u64 ||
             digest(bytes)?.iter().zip(&expected.sha256).any(|(a, b)| a != b) { return None; }
+        if let Some(out) = slot {
+            out.len = expected.bytes as u32;
+            out.sha256 = expected.sha256;
+        }
     }
+    if programs.is_some_and(|s| s.iter().any(|p| p.len == 0)) { return None; }
     files.next().is_none().then_some(())
 }
 
@@ -174,7 +195,8 @@ static PRIVATE: Private = Private(UnsafeCell::new(Scratch {
     data: [0; LIMIT],
 }));
 
-fn observe(source: &mut Volume<'_>, item: &Deployment, scratch: &mut Scratch) -> *const c_char {
+fn observe(source: &mut Volume<'_>, item: &Deployment, scratch: &mut Scratch,
+           programs: Option<&mut Programs>) -> *const c_char {
     let mut loan = Volume(source.0, source.1, Some(&mut scratch.pages), source.3);
     let mut tree = [None; NODES];
     if capture(&mut loan, item.root.fs_uuid, &mut tree).is_err() {
@@ -183,7 +205,7 @@ fn observe(source: &mut Volume<'_>, item: &Deployment, scratch: &mut Scratch) ->
     // From here the saved pages are immutable. Re-reading every page
     // detects observed changes, not an atomic snapshot of a live disk.
     if scratch.pages.confirm(source).is_err() { return c"system pages not confirmed".as_ptr(); }
-    if check(&scratch.pages, &tree, &mut scratch.data, item).is_none() {
+    if check(&scratch.pages, &tree, &mut scratch.data, item, programs).is_none() {
         return c"system manifest or files not confirmed".as_ptr();
     }
     ptr::null()
@@ -201,16 +223,17 @@ pub unsafe extern "C" fn os_ext4_check_system_v1(
         return c"system record invalid".as_ptr();
     };
     let Ok(mut source) = volume(view) else { return c"system volume unavailable".as_ptr(); };
-    verify(&mut source, &item)
+    verify(&mut source, &item, None)
 }
 
-pub(super) fn verify(source: &mut Volume<'_>, item: &Deployment) -> *const c_char {
+pub(super) fn verify(source: &mut Volume<'_>, item: &Deployment,
+                     programs: Option<&mut Programs>) -> *const c_char {
     if item.manifest.bytes != SIZE as u64 || BUSY.swap(true, Ordering::Acquire) {
         return c"system capture unavailable".as_ptr();
     }
     let storage = PRIVATE.0.get();
     // SAFETY: BUSY grants exclusive access until the scrub finishes.
-    let result = unsafe { observe(source, item, &mut *storage) };
+    let result = unsafe { observe(source, item, &mut *storage, programs) };
     unsafe { storage.write_bytes(0, 1); }
     BUSY.store(false, Ordering::Release);
     result

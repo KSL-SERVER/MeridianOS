@@ -1,6 +1,6 @@
 # 原生 init 的独立程序
 
-从仓库根目录执行 `make native-init`，用 GNU Make、Clang 19 和 ld.lld 19 生成 `build/native-init/init`。这是面向 [D-028](../../../docs/native-process-abi.md) 的静态 x86-64 ELF 程序，不是宿主工具或内核工作函数。**尚不能启动服务**：内核目前只接纳内置时钟程序，普通入口也没有服务映像交付接口。未把本程序放入早期镜像、内核、安装器、Live 或部署介质。
+从仓库根目录执行 `make native-init`，用 GNU Make、Clang 19 和 ld.lld 19 生成 `build/native-init/init`。这是面向 [D-028](../../../docs/native-process-abi.md) 的静态 x86-64 ELF 程序，不是宿主工具或内核工作函数。**尚不能启动服务**：普通入口没有服务映像及专用通道的交付接口。独立部署模板可用该程序的构建摘要[比对已发布根上读取的 init](../../../docs/installed-root-handoff.md#从已发布根预检程序)。程序本身不嵌入早期镜像、内核、安装器或 Live，也不自动写入部署介质。
 
 ## 入口和当前行为
 

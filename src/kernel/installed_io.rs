@@ -7,6 +7,7 @@ pub const PREPARE: u32 = 1;
 pub const CONFIRM: u32 = 2;
 pub const FILE: u32 = 3;
 pub const DIRECTORY: u32 = 4;
+pub const PROGRAMS: u32 = 5;
 pub const ROOT_A: u32 = 1;
 pub const ROOT_B: u32 = 2;
 pub const HOME: u32 = 3;
@@ -23,6 +24,24 @@ impl Seal {
     pub const EMPTY: Self = Self { count: 0, ids: [0; CAP], hashes: [[0; 32]; CAP] };
 }
 
+// Only the five executable MRDSYS rows, in canonical file order. These
+// are file role numbers, never local handles, service IDs or permissions.
+pub const ROLES: [(u32, &str, &str); 5] = [
+    (1, "shell", "/bin/mrdsh"),
+    (3, "device", "/sbin/deviced"),
+    (4, "init", "/sbin/init"),
+    (5, "login", "/sbin/logind"),
+    (6, "mount", "/sbin/mountd"),
+];
+pub const IMAGE_LIMIT: usize = 65536;
+#[repr(C)]
+pub struct Program {
+    pub len: u32,
+    pub sha256: [u8; 32],
+    pub data: [u8; IMAGE_LIMIT],
+}
+pub type Programs = [Program; ROLES.len()];
+
 #[repr(C)]
 pub struct Request {
     pub action: u32,
@@ -34,6 +53,8 @@ pub struct Request {
     pub file: *mut c_void,
     pub meta: *mut c_void,
     pub dir: *mut c_void,
+    pub programs: *mut Programs,
 }
 
-const _: () = assert!(core::mem::size_of::<Seal>() == 18436 && core::mem::size_of::<Request>() == 64);
+const _: () = assert!(core::mem::size_of::<Seal>() == 18436 &&
+    core::mem::size_of::<Program>() == 65572 && core::mem::size_of::<Request>() == 72);

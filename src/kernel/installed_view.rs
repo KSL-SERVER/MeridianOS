@@ -4,6 +4,9 @@ use super::{installed_io::*, key, matches_selection, Candidates, Deployment, Ins
             Inventory, Location, Observe, SIZE};
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicBool, Ordering}};
 
+#[path = "installed_programs.rs"]
+mod programs;
+
 type ReadOnly = unsafe extern "C" fn(*const Location) -> bool;
 type Visit = unsafe extern "C" fn(*const c_char, u32, *const Request) -> i32;
 const IO: i32 = -7;
@@ -27,12 +30,18 @@ struct State {
 }
 
 struct Storage(UnsafeCell<State>);
+struct Images(UnsafeCell<Programs>);
 // SAFETY: serialized through BUSY, no borrowed pointers survive a visitor.
 unsafe impl Sync for Storage {}
+unsafe impl Sync for Images {}
 static BUSY: AtomicBool = AtomicBool::new(false);
 static STORAGE: Storage = Storage(UnsafeCell::new(State {
     attempted: false, mounted: None, seals: [Seal::EMPTY, Seal::EMPTY],
 }));
+// Keep the bounded scratch space in zero-fill storage, not the PE file.
+static IMAGES: Images = Images(UnsafeCell::new(
+    [const { Program { len: 0, sha256: [0; 32], data: [0; IMAGE_LIMIT] } }; ROLES.len()],
+));
 
 fn exclusive<T>(busy: T, f: impl FnOnce(&mut State) -> T) -> T {
     if BUSY.swap(true, Ordering::Acquire) { return busy; }
@@ -61,6 +70,7 @@ impl Mounted {
             action, role: if home { HOME } else if self.item.home.is_some() { ROOT_B } else { ROOT_A },
             seal, record: &self.record, path: ptr::null(), length: 0,
             file: ptr::null_mut(), meta: ptr::null_mut(), dir: ptr::null_mut(),
+            programs: ptr::null_mut(),
         }
     }
 
@@ -73,6 +83,19 @@ impl Mounted {
     fn check_both(&self, seals: &mut [Seal; 2], action: u32) -> bool {
         self.run(&self.request(&mut seals[0], false, action)) == 0 &&
             (self.item.home.is_none() || self.run(&self.request(&mut seals[1], true, action)) == 0)
+    }
+
+    // Do not take a caller-selected volume, path, record or program. The
+    // only input is this still-current publication, pinned until review
+    // and destruction of every private image have both finished.
+    fn programs(&self, seals: &mut [Seal; 2], images: &mut Programs) -> Option<programs::Report> {
+        if !self.stable() { return None; }
+        let mut req = self.request(&mut seals[0], false, PROGRAMS);
+        req.programs = images;
+        if self.run(&req) != 0 || !self.check_both(seals, CONFIRM) || !self.stable() {
+            return None;
+        }
+        programs::review(images)
     }
 
     fn resolve(&self, seals: &mut [Seal; 2], path: &[u8],
@@ -147,6 +170,22 @@ pub unsafe extern "C" fn os_installed_lookup_v1(
         let rc = view.resolve(&mut state.seals, path, file, meta, dir);
         if rc == IO { state.mounted = None; }
         rc
+    })
+}
+
+// Private boot diagnostic only. The catalog owns the VFS reference.
+// Never expose a partially reviewed set, borrowed bytes or execution right.
+#[unsafe(no_mangle)]
+pub extern "C" fn os_installed_programs_v1() -> programs::Report {
+    exclusive(programs::Report::EMPTY, |state| {
+        let Some(view) = &state.mounted else { return programs::Report::EMPTY; };
+        let images = IMAGES.0.get();
+        // SAFETY: BUSY holds the exclusive loan. Every field accepts
+        // zero; scrub partial transfers without a boot-stack-sized copy.
+        let result = unsafe { view.programs(&mut state.seals, &mut *images) };
+        unsafe { images.write_bytes(0, 1); }
+        if result.is_none() { state.mounted = None; }
+        result.unwrap_or(programs::Report::EMPTY)
     })
 }
 

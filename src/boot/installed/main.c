@@ -16,6 +16,15 @@
 /* Consume the actual mounted namespace, not the partition probe or its
  * scratch copies. No paths returned by readdir are opened or logged. */
 enum { BOOT_OWNER = 1 };
+
+static void digest_line(const uint8_t digest[32]) {
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < 32; ++i) {
+        os_log_char(hex[digest[i] >> 4]); os_log_char(hex[digest[i] & 15u]);
+    }
+    os_log("\n");
+}
+
 static bool directory_count(const struct os_vfs_module_v1 *vfs, const char *path,
                             uint32_t length, uint32_t *count) {
     struct os_vfs_dir_opened_v1 dir;
@@ -68,14 +77,45 @@ static bool inspect_namespace(bool separate) {
     os_log_uint(home); os_log("\n");
     os_log("INSTALLED: VFS defaults.conf bytes="); os_log_uint(bytes); os_log("\n");
     if (message) {
-        static const char hex[] = "0123456789abcdef";
         os_log("INSTALLED: VFS /etc/motd bytes="); os_log_uint(message); os_log(" sha256=\n");
-        for (size_t i = 0; i < sizeof digest; ++i) {
-            os_log_char(hex[digest[i] >> 4]); os_log_char(hex[digest[i] & 15u]);
-        }
-        os_log("\n");
+        digest_line(digest);
     }
     return true;
+}
+
+static void missing_programs(uint32_t present) {
+    if (!(present & OS_INSTALLED_INIT)) os_log(" init");
+    if (!(present & OS_INSTALLED_MOUNT)) os_log(" mountd");
+    if (!(present & OS_INSTALLED_DEVICE)) os_log(" deviced");
+    if (!(present & OS_INSTALLED_LOGIN)) os_log(" logind");
+    if (!(present & OS_INSTALLED_SHELL)) os_log(" mrdsh");
+    os_log("\n");
+}
+
+/* This boot catalog has no runtime service grants. Neither a valid ELF
+ * nor a build match is an authorization to execute it. */
+static void inspect_programs(void) {
+    const struct os_installed_review_v1 r = os_boot_review_programs_v1();
+    if (r.checked != OS_INSTALLED_PROGRAMS) {
+        os_log("INSTALLED: root unavailable during program review; stopped\n");
+        return;
+    }
+    if (r.paired & OS_INSTALLED_INIT) {
+        os_log("INSTALLED: ROOT /sbin/init build matched; bytes="); os_log_uint(r.init_bytes);
+        os_log(" loads="); os_log_uint(r.init_loads); os_log(" pages="); os_log_uint(r.init_pages);
+        os_log("\nINSTALLED: /sbin/init sha256=\n");
+        digest_line(r.init_sha256);
+    }
+    if (r.elf != OS_INSTALLED_PROGRAMS) {
+        os_log("INSTALLED: missing usable static ELF:");
+        missing_programs(r.elf);
+    }
+    if (r.paired != OS_INSTALLED_PROGRAMS) {
+        os_log("INSTALLED: missing matched program build:");
+        missing_programs(r.paired);
+    }
+    os_log("INSTALLED: no service grants; launch denied\n");
+    os_log("INSTALLED: storage view only; no services; stopped\n");
 }
 
 /* Only after the independent deployment handoff succeeded. As in the
@@ -151,7 +191,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
                                       "INSTALLED: record read; HOME B\n");
 #if OS_EXT4_PROBE
         if (locate(info, &expected)) {
-            os_log("INSTALLED: storage view only; no services; stopped\n");
+            inspect_programs();
             os_arch_halt();
         }
 #else

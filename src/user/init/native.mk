@@ -1,4 +1,4 @@
-# Opt-in installed-system user executable. Never a boot or kernel input.
+# Standalone user executable. Deployment pins its digest only, never the ELF.
 INIT_OUT := $(BUILD)/native-init
 INIT_TARGET := sdk/targets/x86_64
 INIT_OBJECTS := $(addprefix $(INIT_OUT)/,entry.o init.o bytes.o start_data.o start_pack.o)

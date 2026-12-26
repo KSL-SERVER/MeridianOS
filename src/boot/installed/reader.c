@@ -3,6 +3,8 @@
 #include <os/installed_root.h>
 #if OS_EXT4_PROBE
 #include <os/installed_selection.h>
+#include <os/module_services.h>
+#include <os/scheduler.h>
 #endif
 #include <os/memory.h>
 #include <os_build_version.h>
@@ -66,6 +68,34 @@ const char *os_boot_publish_root_v1(const struct os_boot_info *info,
     // Publication redoes the complete manifest/content verification from
     // the pinned view. A previous file check is never a reusable grant.
     return os_storage_publish_v1(os_installed_root_slot_v1, selected);
+}
+
+_Static_assert(sizeof(struct os_installed_review_v1) == 56 &&
+               offsetof(struct os_installed_review_v1, init_sha256) == 24, "program review v1");
+extern struct os_installed_review_v1 os_installed_programs_v1(void);
+extern int32_t os_vfs_open_installed_v1(uint64_t, uint32_t, const char *, uint32_t,
+                                         struct os_vfs_opened_v1 *);
+extern void os_vfs_reset_v1(void);
+
+struct os_installed_review_v1 os_boot_review_programs_v1(void) {
+    const struct os_installed_review_v1 none = {0};
+    const uint32_t size = offsetof(struct os_vfs_module_v1, write_file_path);
+    struct os_module_ref_v1 ref;
+    if (!os_scheduler_service_context_v1() ||
+        os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1, size, &ref) != OS_MODULE_OK)
+        return none;
+    struct os_installed_review_v1 review = none;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    if (vfs->abi.size == size && vfs->open_path == os_vfs_open_installed_v1)
+        review = os_installed_programs_v1();
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK || review.checked != OS_INSTALLED_PROGRAMS) {
+        // As for an observed loss in the normal read-only VFS path,
+        // retire this publication and invalidate any prior snapshots.
+        os_installed_stop_v1();
+        os_vfs_reset_v1();
+        return none;
+    }
+    return review;
 }
 
 bool os_installed_sha256_v1(const uint8_t *data, uint32_t length, uint8_t out[32]) {
