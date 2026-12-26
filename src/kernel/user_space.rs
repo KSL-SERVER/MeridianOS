@@ -7,6 +7,10 @@ use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of, ptr};
 
 mod early_plan;
 mod user_copy;
+#[cfg(os_native_handles)]
+pub mod native_delivery;
+#[cfg(os_native_handles)]
+mod native_transaction;
 use user_copy::{Buffer, Read, COPY_BYTES};
 #[cfg(os_native_context)]
 use user_copy::Placement;
@@ -56,6 +60,8 @@ struct Slot {
     reaper: *const c_void, // private ledger slot; not a scheduler or staging identity
     #[cfg(os_native_gate)]
     admitted: bool, // generic prepared callbacks remain non-executable
+    #[cfg(os_native_handles)]
+    channel: native_delivery::Lease, // one active direction, never a transport grant
 }
 enum Access {
     Staging, Read,
@@ -86,6 +92,8 @@ static BSP: Bsp = Bsp(UnsafeCell::new(Store {
         reaper: ptr::null(),
         #[cfg(os_native_gate)]
         admitted: false,
+        #[cfg(os_native_handles)]
+        channel: native_delivery::Lease::NONE,
     } }; SPACES],
 }));
 
@@ -179,6 +187,8 @@ unsafe fn destroy(handle: Handle, access: Access) -> bool {
         { slot.task = 0; slot.reaper = ptr::null(); }
         #[cfg(os_native_gate)]
         { slot.admitted = false; }
+        #[cfg(os_native_handles)]
+        { slot.channel = native_delivery::Lease::NONE; }
         slot.entry = 0;
         slot.loads = 0;
         slot.handle = NONE;
@@ -208,7 +218,8 @@ extern "C" {
 pub unsafe extern "C" fn os_user_space_native_start_v1(
     handle: Handle, owner: *const c_void, reaper: *const c_void,
 ) -> u64 {
-    start(handle, owner, reaper, false)
+    start(handle, owner, reaper, false,
+          #[cfg(os_native_handles)] native_delivery::Lease::NONE)
 }
 
 // Existing private admission hook. The ledger admits only exact, trusted
@@ -219,11 +230,36 @@ pub unsafe extern "C" fn os_user_space_native_start_v1(
 pub unsafe extern "C" fn os_user_space_native_clock_start_v1(
     handle: Handle, owner: *const c_void, reaper: *const c_void,
 ) -> u64 {
-    start(handle, owner, reaper, true)
+    start(handle, owner, reaper, true,
+          #[cfg(os_native_handles)] native_delivery::Lease::NONE)
+}
+
+// Private to the ledger. A channel is not executable admission. Neither
+// the generic staging API nor the clock can opt into mapped messages.
+#[cfg(os_native_handles)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_channel_start_v1(
+    handle: Handle, owner: *const c_void, reaper: *const c_void, lease: native_delivery::Lease,
+) -> u64 {
+    if !lease.valid() { return 0; }
+    start(handle, owner, reaper, false, lease)
+}
+
+// Called only after exact built-in admission AND channel staging by
+// the process ledger. This is not an image loader or a user entry point.
+#[cfg(os_native_wait_ipc)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_pair_start_v1(
+    handle: Handle, owner: *const c_void, reaper: *const c_void,
+    lease: native_delivery::Lease, expected: u32,
+) -> u64 {
+    if !lease.valid() || lease.side != expected { return 0; }
+    start(handle, owner, reaper, true, lease)
 }
 
 #[cfg(os_native_context)]
-unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _admitted: bool) -> u64 {
+unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _admitted: bool,
+                #[cfg(os_native_handles)] lease: native_delivery::Lease) -> u64 {
     if owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
         reaper == handle.owner || !os_thread_can_park_v1() { return 0; }
     let Ok(slot) = (&mut *BSP.0.get()).find(handle, Access::Staging) else { return 0; };
@@ -235,6 +271,8 @@ unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _ad
         slot.reaper = reaper;
         #[cfg(os_native_gate)]
         { slot.admitted = _admitted; }
+        #[cfg(os_native_handles)]
+        { slot.channel = lease; }
     }
     task
 }

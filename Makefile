@@ -559,6 +559,16 @@ $(BUILD)/obj/src/kernel/main.c.obj: private CFLAGS += -Isdk/include -Oz
 else ifneq ($(NATIVE_WAIT_DIAG),0)
 $(error NATIVE_WAIT_DIAG must be 0 or 1)
 endif
+# Only the exact diagnostic pair can receive this explicit one-way channel.
+NATIVE_WAIT_IPC ?= 0
+ifeq ($(NATIVE_WAIT_IPC),1)
+ifneq ($(NATIVE_WAIT_DIAG)$(NATIVE_HANDLES),11)
+$(error NATIVE_WAIT_IPC=1 requires NATIVE_WAIT_DIAG=1 and NATIVE_HANDLES=1)
+endif
+SHELL_FLAGS += -DOS_NATIVE_WAIT_IPC=1
+else ifneq ($(NATIVE_WAIT_IPC),0)
+$(error NATIVE_WAIT_IPC must be 0 or 1)
+endif
 # Opt-in, private bridge. No boot caller, user execution or module registration.
 SERVICE_TASKS ?= 0
 ifeq ($(SERVICE_TASKS),1)
@@ -1212,9 +1222,9 @@ $(BUILD)/native-clock.elf: src/user/x86_64/clock.asm Makefile
 	@mkdir -p $(@D)
 	$(NASM) -f bin -Wall -Werror $< -o $@
 
-$(BUILD)/native-parent.elf $(BUILD)/native-child.elf: $(BUILD)/native-%.elf: src/user/x86_64/wait.asm Makefile
+$(BUILD)/native-parent.elf $(BUILD)/native-child.elf: $(BUILD)/native-%.elf: src/user/x86_64/wait.asm Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(NASM) -f bin -Wall -Werror -DPROGRAM_$*=1 $< -o $@
+	$(NASM) -f bin -Wall -Werror -DPROGRAM_$*=1 -DWAIT_IPC=$(NATIVE_WAIT_IPC) $< -o $@
 
 $(BUILD)/obj/src/boot/early.asm.obj: src/boot/early.asm $(EARLY_IMAGE) Makefile
 	@mkdir -p $(@D)
@@ -1312,10 +1322,22 @@ $(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_na
 $(BUILD)/obj/src/kernel/process.rs.obj: private export MERIDIAN_NATIVE_PARENT := $(abspath $(BUILD)/native-parent.elf)
 $(BUILD)/obj/src/kernel/process.rs.obj: private export MERIDIAN_NATIVE_CHILD := $(abspath $(BUILD)/native-child.elf)
 endif
+ifeq ($(NATIVE_WAIT_DIAG)$(NATIVE_HANDLES),11)
+# Keep both Live copies while retaining every module and the BIOS limit.
+$(BUILD)/obj/src/kernel/pty.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=z
+$(BUILD)/obj/src/kernel/scheduler.c.obj: private CFLAGS += -Oz
+endif
+ifeq ($(NATIVE_WAIT_IPC),1)
+$(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_family_ipc.rs
+$(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_wait_ipc
+endif
 $(BUILD)/obj/src/kernel/sync.rs.obj: $(SHELL_CONFIG)
 ifeq ($(NATIVE_HANDLES),1)
 $(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_handles.rs src/kernel/native_channel.rs
-$(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_handles
+$(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/native_transaction.rs
+$(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/native_delivery.rs
+$(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_handles
+$(BUILD)/obj/src/kernel/pipe.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
 ifneq ($(filter 1,$(NATIVE_HANDLES) $(NATIVE_WAIT_DIAG)),)
 # Compact the registries and synchronization code in both copies of the Live PE.

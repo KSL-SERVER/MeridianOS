@@ -171,11 +171,23 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
             wire::INFO => return family::info(r),
             wire::SPAWN => return family::spawn(&mut g, plan),
             wire::WAIT => return family::wait(&mut g, plan),
+            #[cfg(os_native_wait_ipc)]
+            wire::SEND | wire::RECV | wire::CLOSE => return family::ipc::call(&mut g, plan),
             _ => (),
         }
     }
     let value = match plan.operation {
-        wire::INFO => (1 << wire::INFO) | (1 << wire::PID) | (1 << wire::TICKS) | (1 << wire::EXIT),
+        wire::INFO => {
+            let base = (1 << wire::INFO) | (1 << wire::PID) | (1 << wire::TICKS) | (1 << wire::EXIT);
+            #[cfg(os_native_handles)]
+            if super::native_handles::bindings(&mut g).is_some() {
+                let channel = (1 << wire::CLOSE) | (1 << wire::SEND) | (1 << wire::RECV);
+                return wire::Reply { status: 0, value: base | channel };
+            }
+            base
+        }
+        #[cfg(os_native_handles)]
+        wire::CLOSE | wire::SEND | wire::RECV => return super::native_handles::mapped(&mut g, plan),
         wire::PID => r.pid,
         wire::TICKS => unsafe { os_ticks() },
         wire::EXIT => {

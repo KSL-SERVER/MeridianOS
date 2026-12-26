@@ -148,6 +148,9 @@ static bool family_late, family_orphan;
 static void family_result(void) {
     if (!family_job) return;
     const struct os_process_wait_trace_v1 t = os_process_native_wait_trace_v1(family_job);
+#if OS_NATIVE_WAIT_IPC
+    const struct os_process_wait_ipc_v1 ipc = os_process_native_wait_ipc_v1(family_job);
+#endif
     const struct os_process_wait_v1 r = os_process_wait_v1(family_job, 0);
     if (r.status == OS_PROCESS_PENDING || r.status == OS_PROCESS_RETRY) return;
     os_log(family_late ? "NATIVE: wait late " : "NATIVE: wait ");
@@ -166,6 +169,12 @@ static void family_result(void) {
             os_log(" result="); os_log_uint(t.result >> 32);
             os_log(" code="); os_log_uint((uint32_t)t.result);
             os_log(" repeated="); os_log_uint(t.repeated);
+#if OS_NATIVE_WAIT_IPC
+            os_log(" sent="); os_log_uint(ipc.sent);
+            os_log(" received="); os_log_uint(ipc.received);
+            os_log(" closes="); os_log_uint(ipc.closes);
+            os_log(" recv-wakes="); os_log_uint(ipc.wakes);
+#endif
             if (t.child && !t.result) {
                 /* Parent exited without receiving an outcome. Only now
                  * may the console poll its separately reported orphan. */

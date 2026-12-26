@@ -4,6 +4,10 @@ use core::{cell::UnsafeCell, mem::size_of, ptr};
 use super::{builtin, current, sealed, wire, Guard, Input, Plan, Record, Space, Start, NATIVE_EXITED};
 use crate::{create, create_locked, invariant, key, native_arch, release, user_copy, EMPTY};
 
+#[cfg(os_native_wait_ipc)]
+#[path = "native_family_ipc.rs"]
+pub(crate) mod ipc;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role { None, Parent, Child }
 
@@ -28,10 +32,14 @@ const IMAGE_HANDLE: u64 = 7;
 pub(crate) struct Family {
     pub(crate) role: Role,
     trace: Trace,
+    #[cfg(os_native_wait_ipc)]
+    ipc: ipc::Counts,
 }
 impl Family {
     pub(crate) const EMPTY: Self = Self::new(Role::None);
-    pub(crate) const fn new(role: Role) -> Self { Self { role, trace: Trace::EMPTY } }
+    pub(crate) const fn new(role: Role) -> Self {
+        Self { role, trace: Trace::EMPTY, #[cfg(os_native_wait_ipc)] ipc: ipc::Counts::EMPTY }
+    }
     fn may_start(&self) -> bool { self.role == Role::Parent && self.trace.child == 0 }
 }
 
@@ -50,7 +58,9 @@ pub extern "C" fn os_process_native_wait_pair_v1() -> Start {
     const ARGS: &[u8; 17] = b"\x01\0\x11\0\x02\0\0\0\x04\0wait\x01\x00\x37";
     const _: () = assert!(ARGS[16] == b'0' + IMAGE_HANDLE as u8);
     let input = Input { start: ARGS.as_ptr(), bytes: ARGS.len() as u32, clock: false,
-                        role: Role::Parent, #[cfg(os_native_handles)] request: None };
+                        role: Role::Parent,
+                        #[cfg(all(os_native_handles, not(os_native_wait_ipc)))] request: None,
+                        #[cfg(os_native_wait_ipc)] request: Some(ipc::open()) };
     let image = native_arch::PARENT;
     unsafe { create(image.as_ptr(), image.len(), Some(builtin::run), ptr::null(), Some(input)) }
 }
@@ -73,6 +83,8 @@ fn error(status: u32) -> wire::Reply { wire::Reply { status: status.into(), valu
 pub(super) fn info(r: &Record) -> wire::Reply {
     let base = (1 << wire::INFO) | (1 << wire::PID) | (1 << wire::TICKS) | (1 << wire::EXIT);
     let base = base | (1 << wire::WAIT);
+    #[cfg(os_native_wait_ipc)]
+    let base = base | r.family.role.operations();
     ok(if r.family.role == Role::Parent { base | (1 << wire::SPAWN) } else { base })
 }
 
@@ -108,13 +120,16 @@ pub(super) fn spawn(g: &mut Guard, plan: Plan) -> wire::Reply {
     let space = sealed(i, token);
     let mut inherit = [0; size_of::<wire::Handles>()];
     if let Err(e) = read(space, plan.inherit, &mut inherit) { return error(e); }
-    // This first pair has neither streams nor IPC directions to pass.
+    #[cfg(not(os_native_wait_ipc))]
     if inherit.iter().any(|&v| v != 0) { return error(wire::DENIED); }
+    #[cfg(os_native_wait_ipc)]
+    let grant = match ipc::inherit(g, &inherit) { Ok(v) => v, Err(e) => return error(e) };
     let Some(args) = (unsafe { &mut *START.0.get() }).get_mut(..plan.bytes as usize)
         else { return error(wire::INVALID); };
     let result = read(space, plan.address, args).map(|()| {
         let input = Input { start: args.as_ptr(), bytes: plan.bytes, clock: false, role: Role::Child,
-                            #[cfg(os_native_handles)] request: None };
+                            #[cfg(all(os_native_handles, not(os_native_wait_ipc)))] request: None,
+                            #[cfg(os_native_wait_ipc)] request: Some(grant) };
         let image = native_arch::CHILD;
         unsafe { create_locked(g, image.as_ptr(), image.len(), Some(builtin::run), ptr::null(),
                                Some(input)) }
@@ -171,8 +186,12 @@ pub(super) fn wait(g: &mut Guard, plan: Plan) -> wire::Reply {
             let Some(result) = outcome(r) else { return error(wire::UNAVAILABLE); };
             if !release(i, r) { return error(wire::RETRY); }
             let calls = r.usage.calls;
+            #[cfg(os_native_wait_ipc)]
+            let counts = r.family.ipc;
             *r = EMPTY;
             let Some(p) = g.bound() else { invariant(); };
+            #[cfg(os_native_wait_ipc)]
+            p.family.ipc.child(counts);
             p.family.trace.child_calls = calls;
             p.family.trace.result = result;
             return ok(result);

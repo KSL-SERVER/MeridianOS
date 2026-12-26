@@ -41,6 +41,17 @@ pub(super) struct CopySpan {
     fragments: [Fragment; 2],
 }
 impl CopySpan {
+    // The caller validated a full message's writable span and the prefix
+    // length before entry. Never write padding past the delivered prefix.
+    #[cfg(os_native_handles)]
+    pub(super) unsafe fn write_message(&self, input: &[u8; super::native_delivery::BYTES],
+                                       bytes: usize) {
+        for f in &self.fragments {
+            if f.offset >= bytes || f.bytes == 0 { continue; }
+            let n = f.bytes.min(bytes - f.offset);
+            ptr::copy_nonoverlapping(input.as_ptr().add(f.offset), f.pa as *mut u8, n);
+        }
+    }
     pub(super) unsafe fn read_into(&self, output: &mut Buffer) {
         for f in self.fragments.iter().filter(|f| f.bytes != 0) {
             ptr::copy_nonoverlapping(f.pa as *const u8, output.data.as_mut_ptr().add(f.offset), f.bytes);

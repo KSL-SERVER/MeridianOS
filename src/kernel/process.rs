@@ -12,6 +12,8 @@ mod process_native;
 #[cfg(os_native_handles)]
 mod native_handles;
 #[cfg(os_native_handles)]
+pub mod native_delivery;
+#[cfg(os_native_handles)]
 mod native_channel;
 #[cfg(os_native_context)]
 pub mod native_values;
@@ -74,6 +76,12 @@ extern "C" {
     fn os_user_space_destroy_v1(space: Space) -> bool;
     #[cfg(os_native_context)]
     fn os_user_space_native_start_v1(space: Space, owner: *const c_void, reaper: *const c_void) -> u64;
+    #[cfg(os_native_handles)]
+    fn os_user_space_native_channel_start_v1(space: Space, owner: *const c_void,
+        reaper: *const c_void, lease: native_delivery::Lease) -> u64;
+    #[cfg(os_native_wait_ipc)]
+    fn os_user_space_native_pair_start_v1(space: Space, owner: *const c_void,
+        reaper: *const c_void, lease: native_delivery::Lease, side: u32) -> u64;
     #[cfg(os_native_gate)]
     fn os_user_space_native_clock_start_v1(space: Space, owner: *const c_void, reaper: *const c_void) -> u64;
     #[cfg(os_native_context)]
@@ -248,12 +256,14 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
     if role.is_program() && (clock || !owner.is_null() || !role.admits(g, data, bytes)) {
         return err(CONTEXT);
     }
+    #[cfg(os_native_wait_ipc)]
+    if !role.channel(input.as_ref().and_then(|v| v.request)) { return err(CONTEXT); }
     #[cfg(os_native_handles)]
     let approval = match input.as_ref().and_then(|v| v.request) {
         Some(request) => {
             #[cfg(os_native_gate)]
             if clock { return err(CONTEXT); }
-            #[cfg(os_native_wait_diag)]
+            #[cfg(all(os_native_wait_diag, not(os_native_wait_ipc)))]
             if role.is_program() { return err(CONTEXT); }
             let Ok(a) = native_handles::approve(g, request) else { return err(CONTEXT); };
             Some(a)
@@ -312,11 +322,26 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
         let publish = os_user_space_native_start_v1;
         #[cfg(os_native_gate)]
         let execute = clock;
-        #[cfg(os_native_wait_diag)]
+        #[cfg(all(os_native_wait_diag, not(os_native_wait_ipc)))]
         let execute = execute || role.is_program();
         #[cfg(os_native_gate)]
         let publish = if execute { os_user_space_native_clock_start_v1 } else { publish };
-        publish(created.space, sealed.owner, reaper(i))
+        let ordinary = || publish(created.space, sealed.owner, reaper(i));
+        #[cfg(not(os_native_handles))]
+        { ordinary() }
+        #[cfg(os_native_handles)]
+        match staged.as_ref().and_then(|s| s.lease()) {
+            // A family role requires both independent approvals. No
+            // fallback to a generic, callback-only or clock path.
+            #[cfg(os_native_wait_ipc)]
+            Some(lease) if role.is_program() => os_user_space_native_pair_start_v1(
+                created.space, sealed.owner, reaper(i), lease, role.side()),
+            #[cfg(os_native_wait_ipc)]
+            None if role.is_program() => 0,
+            Some(lease) => os_user_space_native_channel_start_v1(
+                created.space, sealed.owner, reaper(i), lease),
+            None => ordinary(),
+        }
     };
     if task == 0 {
         #[cfg(os_native_handles)]

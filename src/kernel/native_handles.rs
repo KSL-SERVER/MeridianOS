@@ -1,28 +1,23 @@
 // D-028, one BSP / one main task per process. Private child of process.rs.
-// All mutation is under the ledger guard, never from an IRQ. Only this
-// module sees the endpoint owner's principal and the directional grants.
+// All mutation is under the ledger guard, never from an IRQ. Only the
+// immediate kernel transfer receives the selected grant; no caller can
+// supply one. The endpoint owner never serves as a transport principal.
 use core::mem::size_of;
 use super::{Guard, Record, Principal, CAPACITY, invariant, process_native};
 use super::native_values::wire::{self, Handles, Reply};
 
-const BYTES: usize = wire::IPC_BYTES as usize;
-const IPC_OK: u32 = 0;
+use super::native_delivery::{self as delivery, Lease, Transfer, Receipt, Message, Received,
+                             BYTES, IPC_OK, IPC_FULL, IPC_EMPTY, os_ipc_send_v1, os_ipc_receive_v1};
+const _: () = assert!(BYTES == wire::IPC_BYTES as usize);
 const IPC_LIMIT: u32 = 5;
-const IPC_FULL: u32 = 7;
-const IPC_EMPTY: u32 = 8;
 
 // include/os/ipc.h: the owner manages the endpoint, never sends or
 // receives. Each enabled direction is granted to the process itself.
-#[repr(C)]
-struct Message { bytes: u32, reserved: u32, data: [u8; BYTES] }
-#[repr(C)]
-struct Received { status: u32, reserved: u32, message: Message }
 extern "C" {
     fn os_ipc_open_v1(owner: u64) -> Principal;
     fn os_ipc_grant_v1(owner: u64, endpoint: u64, principal: u64, direction: u32) -> Principal;
     fn os_ipc_revoke_v1(owner: u64, endpoint: u64, direction: u32) -> u32;
-    fn os_ipc_send_v1(principal: u64, endpoint: u64, grant: u64, message: Message) -> u32;
-    fn os_ipc_receive_v1(principal: u64, endpoint: u64, grant: u64) -> Received;
+    fn os_user_space_native_message_v1(space: super::Space, task: u64, transfer: Transfer) -> Receipt;
 }
 
 fn issued(t: Principal) -> Result<u64, u32> {
@@ -36,7 +31,7 @@ fn issued(t: Principal) -> Result<u64, u32> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub(super) enum Side { Send = 1, Recv = 2 }
+pub(super) enum Side { Send = delivery::SEND, Recv = delivery::RECV }
 impl Side {
     fn other(self) -> Self {
         match self { Self::Send => Self::Recv, Self::Recv => Self::Send }
@@ -82,6 +77,10 @@ impl Edge {
 struct Table { owner: Owner, send: Edge, recv: Edge }
 const EMPTY: Table = Table { owner: NOBODY, send: NONE, recv: NONE };
 impl Table {
+    fn lease(&self, side: Side) -> Lease {
+        Lease { principal: self.owner.principal, local: self.get(side).handle,
+                side: side as u32, reserved: 0 }
+    }
     fn edge(&mut self, side: Side) -> &mut Edge {
         match side { Side::Send => &mut self.send, Side::Recv => &mut self.recv }
     }
@@ -231,6 +230,13 @@ impl Ledger {
 impl Staged<'_> {
     pub(super) fn handles(&self) -> Handles { self.table.handles() }
 
+    // Only a real active grant is eligible. An untransferred direction
+    // and an empty inheritance list cannot confer mapping access.
+    pub(super) fn lease(&self) -> Option<Lease> {
+        [Side::Send, Side::Recv].into_iter().find(|&s| self.table.get(s).grant != 0)
+            .map(|s| self.table.lease(s))
+    }
+
     // No fallible operation after the scheduler has published the new
     // task. A failed preparation drops this receipt without moving rights.
     pub(super) fn commit(mut self, r: &Record) {
@@ -244,7 +250,12 @@ impl Staged<'_> {
         if let Some((source, side)) = self.from {
             *self.ledger.table_mut(source).edge(side) = NONE;
         }
-        *self.ledger.table_mut(self.slot) = core::mem::replace(&mut self.table, EMPTY);
+        // An empty whitelist is an ordinary start, not a new channel
+        // role. Once assigned, the role persists for INFO even after
+        // CLOSE. Only live edges grant access to actual messages.
+        if self.lease().is_some() {
+            *self.ledger.table_mut(self.slot) = core::mem::replace(&mut self.table, EMPTY);
+        }
         self.armed = false;
     }
 }
@@ -259,9 +270,8 @@ impl Drop for Staged<'_> {
     }
 }
 
-// Kernel values only, never user pointers. A returned Packet is itself
-// the infallible destination of a successful receive; a future user gate
-// must guarantee its writable destination before such a commit.
+// The original by-value kernel interface. Mapped operations take a
+// separately decoded address and never deliver via this packet's tail.
 #[repr(C)]
 pub(super) struct Transaction {
     pub(super) handle: u64, pub(super) deadline: u64,
@@ -269,7 +279,7 @@ pub(super) struct Transaction {
 }
 #[repr(C)]
 pub(super) struct Packet { pub(super) result: Reply, pub(super) data: [u8; BYTES] }
-const _: () = assert!(size_of::<Message>() == 72 && size_of::<Received>() == 80 &&
+const _: () = assert!(BYTES == wire::IPC_BYTES as usize && size_of::<Received>() == 80 &&
     size_of::<Transaction>() == 88 && size_of::<Packet>() == 80);
 
 impl Packet {
@@ -279,7 +289,8 @@ impl Packet {
 }
 
 impl Ledger {
-    fn attempt(&mut self, current: Owner, request: &Transaction) -> Result<Packet, u32> {
+    fn attempt(&mut self, current: Owner, request: &Transaction,
+               address: Option<u64>) -> Result<Packet, u32> {
         let i = self.locate(current)?;
         let table = self.table(i);
         let side = table.find(request.handle)?;
@@ -296,40 +307,67 @@ impl Ledger {
         // The only task that can hand off this pending direction is
         // the caller. Never park it waiting for its own future SPAWN.
         if peer.is_some_and(|(_, e)| e.grant == 0) { return Err(wire::UNAVAILABLE); }
-        match side {
-            Side::Send => {
-                if peer.is_none() { return Err(wire::CLOSED); }
-                let msg = Message { bytes: request.bytes, reserved: 0, data: request.data };
-                match unsafe { os_ipc_send_v1(current.principal, edge.endpoint, edge.grant, msg) } {
-                    IPC_OK => out.result.value = request.bytes.into(),
-                    IPC_FULL => return Err(wire::AGAIN),
-                    _ => return Err(wire::IO),
-                }
+        if side == Side::Send && peer.is_none() { return Err(wire::CLOSED); }
+        if let Some(address) = address {
+            // The same verified task owns the process slot and the sealed
+            // map. The manager checks the captured local role again and
+            // preflights the whole destination before consuming anything.
+            let transfer = Transfer {
+                lease: table.lease(side), endpoint: edge.endpoint, grant: edge.grant,
+                address, bytes: request.bytes, reserved: 0,
+            };
+            let space = process_native::sealed(i, current.space);
+            let r = unsafe { os_user_space_native_message_v1(space, current.task, transfer) };
+            match r.status {
+                delivery::DELIVERED => out.result.value = r.bytes.into(),
+                delivery::BAD_LEASE => return Err(wire::DENIED),
+                delivery::BAD_BUFFER => return Err(wire::RANGE),
+                delivery::NOT_READY if peer.is_none() => return Err(wire::CLOSED),
+                delivery::NOT_READY => return Err(wire::AGAIN),
+                _ => return Err(wire::IO),
             }
-            Side::Recv => {
-                let read = unsafe { os_ipc_receive_v1(current.principal, edge.endpoint, edge.grant) };
-                match read.status {
-                    IPC_OK => {
-                        let msg = read.message;
-                        if read.reserved != 0 || msg.reserved != 0 ||
-                            !(1..=wire::IPC_BYTES).contains(&msg.bytes) { invariant(); }
-                        out.result.value = msg.bytes.into();
-                        // No fallible step after receive. Keep the remainder
-                        // zero even if the kernel transport ever grows tails.
-                        unsafe {
-                            core::ptr::copy_nonoverlapping(msg.data.as_ptr(), out.data.as_mut_ptr(),
-                                                           msg.bytes as usize);
-                        }
-                    }
-                    IPC_EMPTY if peer.is_none() => return Err(wire::CLOSED),
-                    IPC_EMPTY => return Err(wire::AGAIN),
-                    _ => return Err(wire::IO),
-                }
-            }
+        } else {
+            out = kernel_value(current, request, side, edge, peer.is_some())?;
         }
         if let Some((p, _)) = peer { wake(p.task, false); }
         Ok(out)
     }
+}
+
+fn kernel_value(current: Owner, request: &Transaction, side: Side, edge: Edge,
+                connected: bool) -> Result<Packet, u32> {
+    let mut out = Packet::status(wire::OK);
+    match side {
+        Side::Send => {
+            let msg = Message { bytes: request.bytes, reserved: 0, data: request.data };
+            match unsafe { os_ipc_send_v1(current.principal, edge.endpoint, edge.grant, msg) } {
+                IPC_OK => out.result.value = request.bytes.into(),
+                IPC_FULL => return Err(wire::AGAIN),
+                _ => return Err(wire::IO),
+            }
+        }
+        Side::Recv => {
+            let read = unsafe { os_ipc_receive_v1(current.principal, edge.endpoint, edge.grant) };
+            match read.status {
+                IPC_OK => {
+                    let msg = read.message;
+                    if read.reserved != 0 || msg.reserved != 0 ||
+                        !(1..=wire::IPC_BYTES).contains(&msg.bytes) { invariant(); }
+                    out.result.value = msg.bytes.into();
+                    // No fallible step after receive. Keep the remainder
+                    // zero even if the kernel transport ever grows tails.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(msg.data.as_ptr(), out.data.as_mut_ptr(),
+                                                       msg.bytes as usize);
+                    }
+                }
+                IPC_EMPTY if !connected => return Err(wire::CLOSED),
+                IPC_EMPTY => return Err(wire::AGAIN),
+                _ => return Err(wire::IO),
+            }
+        }
+    }
+    Ok(out)
 }
 
 static CHANNEL_WAIT: u8 = 3;
@@ -351,6 +389,22 @@ pub(super) fn cancel(g: &mut Guard, pid: u64) -> bool {
 }
 
 pub(super) fn exchange(g: &mut Guard, request: Transaction) -> Packet {
+    transfer(g, request, None)
+}
+
+// Entry after the common version/shape decoder. The real gate and any
+// future admitted program must retain their own origin checks. Neither a
+// register word nor an image name selects the channel-enabled class.
+pub(super) fn mapped(g: &mut Guard, plan: super::native_values::Plan) -> Reply {
+    if bindings(g).is_none() { return Packet::status(wire::UNAVAILABLE).result; }
+    let request = Transaction {
+        handle: plan.subject, deadline: plan.deadline, operation: plan.operation,
+        bytes: plan.bytes, data: [0; BYTES],
+    };
+    transfer(g, request, Some(plan.address)).result
+}
+
+fn transfer(g: &mut Guard, request: Transaction, address: Option<u64>) -> Packet {
     match request.operation {
         wire::SEND if (1..=wire::IPC_BYTES).contains(&request.bytes) => (),
         wire::RECV if request.bytes == wire::IPC_BYTES => (),
@@ -362,7 +416,7 @@ pub(super) fn exchange(g: &mut Guard, request: Transaction) -> Packet {
             Ok(actor) => actor,
             Err(status) => return Packet::status(status),
         };
-        match g.store().handles.attempt(actor, &request) {
+        match g.store().handles.attempt(actor, &request, address) {
             Ok(result) => return result,
             Err(wire::AGAIN) if request.deadline != 0 => (),
             Err(status) => return Packet::status(status),
@@ -372,7 +426,10 @@ pub(super) fn exchange(g: &mut Guard, request: Transaction) -> Packet {
         // and checks the absolute deadline before descheduling.
         match unsafe { super::os_thread_park_v1(core::ptr::addr_of!(CHANNEL_WAIT).cast(),
                                               request.deadline) } {
-            super::PARK_WAKE => (),
+            super::PARK_WAKE => {
+                #[cfg(os_native_wait_ipc)]
+                super::process_native::family::ipc::woke(g);
+            }
             super::PARK_TIMEOUT => return Packet::status(wire::TIMEOUT),
             super::PARK_CANCEL => return Packet::status(wire::CANCELLED),
             _ => return Packet::status(wire::IO),

@@ -17,7 +17,10 @@ struct os_process_start_v1 os_process_native_prepare_v1(
 
 /* Values only, from that continuation with the kernel root current and
  * no outer guard. INFO describes this private dispatcher, not an installed
- * gate. On successful EXIT the task never returns; its parent observes the
+ * gate. Only a trusted channel task with an assigned direction also
+ * supports CLOSE/SEND/RECV. Addresses in those calls are integer VAs
+ * in its own sealed mapping. Only the actual received prefix is written.
+ * On successful EXIT the task never returns; its parent observes the
  * private reason below via os_process_wait_v1. A continuation returning
  * normally still gives OS_PROCESS_RETURNED, not a native exit. */
 enum { OS_PROCESS_NATIVE_EXITED = 0x101 }; /* NOT a wire WAIT reason */
@@ -31,6 +34,11 @@ struct os_process_wait_trace_v1 {
     uint64_t child, result, wakes, calls, child_calls, repeated;
 };
 struct os_process_wait_trace_v1 os_process_native_wait_trace_v1(uint64_t parent);
+#if OS_NATIVE_WAIT_IPC
+/* Supervisor readout, success counts only. No message bytes or handles. */
+struct os_process_wait_ipc_v1 { uint64_t sent, received, closes, wakes; };
+struct os_process_wait_ipc_v1 os_process_native_wait_ipc_v1(uint64_t parent);
+#endif
 #endif
 
 #if OS_NATIVE_GATE
