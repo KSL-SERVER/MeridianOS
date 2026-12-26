@@ -756,5 +756,7 @@ mod ext4_dir_self;
 // module-table, or system-call transport provides this capability.
 #[cfg(all(os_ext4_ordered, any(os_installed_system, os_ext4_journal_check, os_ext4_rsc_check)))]
 compile_error!("offline ordered writes must be built separately");
+#[cfg(all(os_ext4_recovery, any(not(os_ext4_ordered), os_ext4_dir_diag, os_vfs_ext4_data)))]
+compile_error!("offline recovery requires the independent ordered library");
 #[cfg(os_ext4_ordered)]
 pub use ext4_journal::ordered;

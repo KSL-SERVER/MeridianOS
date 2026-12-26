@@ -180,20 +180,25 @@ pub(super) fn prepare(v: &mut Volume<'_>, id: &Binding, op: &Update<'_>,
     Ok(Target { journal, sequence, data: file.block, table })
 }
 
-// Reopen through the same checked path after the final clean barrier.
-// Prove that the intended directory entry still identifies the new data;
-// a clean journal header alone says nothing about the target file.
-pub(super) fn confirm(v: &mut Volume<'_>, id: &Binding, op: &Update<'_>,
-                      target: &Target, pages: &mut Images) -> Check<()> {
+// This is a present-state check. After log retirement there is no
+// commit record from which to reconstruct the history of a clean file.
+pub(super) fn completed(v: &mut Volume<'_>, id: &Binding, op: &Update<'_>, expected: u32,
+                        pages: &mut Images) -> Check<Target> {
     let (sb, gd, journal, sequence) = clean(v, id, pages)?;
     let (table, file) = regular(v, &sb, &gd, id, op, &mut pages.table)?;
     let raw = record(&mut pages.table, op, op.version + 1)?;
-    if journal != target.journal || sequence != target.sequence + 1 ||
-        table != target.table || file.block != target.data ||
-        file.size as usize != op.replacement.len() ||
+    if sequence != expected + 1 || file.size as usize != op.replacement.len() ||
         u32le(raw, 12)? != op.unix_seconds || u32le(raw, 16)? != op.unix_seconds ||
-        !same_name(&v.block(0, file.block)?[..op.replacement.len()], op.replacement) {
-        return Err(Identity);
-    }
-    Ok(())
+        raw[132..140].iter().any(|&b| b != 0) { return Err(Identity); }
+    let bytes = v.block(0, file.block)?;
+    if !same_name(&bytes[..op.replacement.len()], op.replacement) ||
+        bytes[op.replacement.len()..].iter().any(|&b| b != 0) { return Err(Identity); }
+    Ok(Target { journal, sequence: expected, data: file.block, table })
+}
+
+// Reopen through the same checked path after the final clean barrier.
+pub(super) fn confirm(v: &mut Volume<'_>, id: &Binding, op: &Update<'_>,
+                      target: &Target, pages: &mut Images) -> Check<()> {
+    let seen = completed(v, id, op, target.sequence, pages)?;
+    if seen == *target { Ok(()) } else { Err(Identity) }
 }

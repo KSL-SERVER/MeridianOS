@@ -4,6 +4,8 @@ use crate::{same_name, Block, Check, Guid, Invalid, View, Volume};
 use core::ffi::c_void;
 
 pub mod audit;
+#[cfg(os_ext4_recovery)]
+pub mod recovery;
 mod plan;
 mod log;
 

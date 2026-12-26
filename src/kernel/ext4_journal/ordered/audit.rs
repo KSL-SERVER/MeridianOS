@@ -124,13 +124,12 @@ fn observe(v: &mut Volume<'_>, id: &Binding, op: &Update<'_>, expected: u32,
     Ok((t, position, sb.checksum))
 }
 
-fn verify(v: &mut Volume<'_>, id: &Binding, op: &Update<'_>, expected: u32,
-          images: &mut Images) -> Check<Report> {
+pub(super) fn verify(v: &mut Volume<'_>, id: &Binding, op: &Update<'_>, expected: u32,
+                     images: &mut Images) -> Check<(Target, Position)> {
     let first = observe(v, id, op, expected, images)?;
     let second = observe(v, id, op, expected, images)?;
     if first != second { return Err(Identity); }
-    Ok(Report { position: second.1, sequence: expected,
-                version: op.version + 1, bytes: op.replacement.len() as u32 })
+    Ok((second.0, second.1))
 }
 
 /// Verify one independently known operation twice on an immutable,
@@ -143,6 +142,8 @@ pub fn inspect(source: &mut dyn Source, id: &Binding, op: &Update<'_>, expected:
     } else {
         inspect_with(id, &mut work.read, |n, b| source.read(id, n, b),
             |v| verify(v, id, op, expected, &mut work.images))
+            .map(|(_, position)| Report { position, sequence: expected,
+                version: op.version + 1, bytes: op.replacement.len() as u32 })
     };
     work.clear();
     result.map_err(|status| match status {

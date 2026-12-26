@@ -72,10 +72,20 @@ pub(super) fn commit(a: &mut Access<'_>, t: &Target, time: u32, p: &mut Images)
     p.temp[0x30..0x38].copy_from_slice(&u64::from(time).to_be_bytes());
     single(a, Commit, j + 4, &p.temp)?;
 
-    // No home write before the commit barrier. No reuse of the log
-    // before BOTH destination blocks have been flushed and observed.
-    a.write(Checkpoint, t.data, &p.data)?;
-    a.write(Checkpoint, t.table, &p.table)?;
+    finish(a, t, p, true)
+}
+
+// No home write before the commit barrier. Never reuse the log before
+// BOTH destination blocks have been flushed and read back. Even when
+// both home images already match, explicitly confirm their ordering.
+pub(super) fn finish(a: &mut Access<'_>, t: &Target, p: &mut Images, rewrite: bool)
+                     -> Result<(), Error> {
+    use Step::*;
+    let j = t.journal;
+    if rewrite {
+        a.write(Checkpoint, t.data, &p.data)?;
+        a.write(Checkpoint, t.table, &p.table)?;
+    }
     a.flush(Checkpoint)?;
     a.verify(Checkpoint, t.data, &p.data)?;
     a.verify(Checkpoint, t.table, &p.table)?;
