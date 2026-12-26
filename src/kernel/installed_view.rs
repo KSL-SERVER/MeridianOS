@@ -6,6 +6,8 @@ use core::{cell::UnsafeCell, ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicBo
 
 #[path = "installed_programs.rs"]
 mod programs;
+#[path = "installed_storage.rs"]
+mod storage;
 
 type ReadOnly = unsafe extern "C" fn(*const Location) -> bool;
 type Visit = unsafe extern "C" fn(*const c_char, u32, *const Request) -> i32;
@@ -13,6 +15,7 @@ const IO: i32 = -7;
 const UNAVAILABLE: i32 = -3;
 
 struct Mounted {
+    generation: storage::Generation,
     record: [u8; SIZE],
     item: Deployment,
     selected: Candidates,
@@ -25,6 +28,9 @@ struct Mounted {
 
 struct State {
     attempted: bool,
+    last: u64,
+    #[cfg(os_installed_broker)]
+    registry: storage::Registry,
     mounted: Option<Mounted>,
     seals: [Seal; 2],
 }
@@ -36,7 +42,9 @@ unsafe impl Sync for Storage {}
 unsafe impl Sync for Images {}
 static BUSY: AtomicBool = AtomicBool::new(false);
 static STORAGE: Storage = Storage(UnsafeCell::new(State {
-    attempted: false, mounted: None, seals: [Seal::EMPTY, Seal::EMPTY],
+    #[cfg(os_installed_broker)]
+    registry: storage::Registry::empty(),
+    attempted: false, last: 0, mounted: None, seals: [Seal::EMPTY, Seal::EMPTY],
 }));
 // Keep the bounded scratch space in zero-fill storage, not the PE file.
 static IMAGES: Images = Images(UnsafeCell::new(
@@ -50,9 +58,21 @@ fn exclusive<T>(busy: T, f: impl FnOnce(&mut State) -> T) -> T {
     result
 }
 
+impl State {
+    fn retire(&mut self) {
+        #[cfg(os_installed_broker)]
+        self.registry.revoke();
+        self.mounted = None;
+    }
+}
+
 impl Mounted {
+    #[inline(never)] // A complete second inventory must not share the publisher's stack frame.
     fn stable(&self) -> bool {
-        let mut latest = Inventory::default();
+        self.recheck(&mut Inventory::default())
+    }
+
+    fn recheck(&self, latest: &mut Inventory) -> bool {
         // This first profile permits one immutable, controlled device.
         // HOME B must belong to that very device, not an independently
         // changing target. No ordinal-only lookup or writable downgrade.
@@ -62,7 +82,7 @@ impl Mounted {
                 (self.selected.root.disk == self.selected.home.disk &&
                  unsafe { (self.read_only)(&self.selected.home) })) &&
             matches_selection(&self.inventory, self.inspect, &self.item, &self.selected) &&
-            unsafe { (self.observe)(&mut latest) } && self.inventory.same(&latest)
+            unsafe { (self.observe)(latest) } && self.inventory.same(latest)
     }
 
     fn request(&self, seal: &mut Seal, home: bool, action: u32) -> Request {
@@ -102,14 +122,18 @@ impl Mounted {
         Some(result)
     }
 
+    fn route<'a>(&self, path: &'a [u8]) -> (bool, &'a [u8]) {
+        if self.item.home.is_none() { return (false, path); }
+        if path == b"/home" { return (true, b"/"); }
+        if let Some(rest) = path.strip_prefix(b"/home").filter(|p| p.first() == Some(&b'/')) {
+            (true, rest)
+        } else { (false, path) }
+    }
+
     fn resolve(&self, seals: &mut [Seal; 2], path: &[u8],
                file: *mut c_void, meta: *mut c_void, dir: *mut c_void) -> i32 {
         if !self.stable() { return IO; }
-        let (home, local) = if self.item.home.is_none() { (false, path) }
-            else if path == b"/home" { (true, &b"/"[..]) }
-            else if let Some(rest) = path.strip_prefix(b"/home").filter(|p| p.first() == Some(&b'/')) {
-                (true, rest)
-            } else { (false, path) };
+        let (home, local) = self.route(path);
         let mut req = self.request(&mut seals[usize::from(home)], home,
                                    if dir.is_null() { FILE } else { DIRECTORY });
         req.path = local.as_ptr();
@@ -146,7 +170,9 @@ pub unsafe extern "C" fn os_installed_publish_v1(
         let Some(item) = Deployment::decode(&record) else { return c"deployment record invalid".as_ptr(); };
         let mut inventory = Inventory::default();
         if !unsafe { observe(&mut inventory) } { return c"root inventory unavailable".as_ptr(); }
-        let view = Mounted { record, item, selected, inventory, observe, inspect, read_only, visit };
+        let Some(generation) = storage::Generation::issue(&mut state.last, item.home.is_some())
+            else { return c"root generation exhausted".as_ptr(); };
+        let view = Mounted { generation, record, item, selected, inventory, observe, inspect, read_only, visit };
         if !view.stable() { return c"root media not confirmed".as_ptr(); }
         if !view.check_both(&mut state.seals, PREPARE) {
             return c"immutable ROOT or HOME not prepared".as_ptr();
@@ -172,7 +198,7 @@ pub unsafe extern "C" fn os_installed_lookup_v1(
     exclusive(-12, |state| {
         let Some(view) = &state.mounted else { return UNAVAILABLE; };
         let rc = view.resolve(&mut state.seals, path, file, meta, dir);
-        if rc == IO { state.mounted = None; }
+        if rc == IO { state.retire(); }
         rc
     })
 }
@@ -187,8 +213,17 @@ pub extern "C" fn os_installed_programs_v1() -> programs::Report {
         // SAFETY: BUSY holds the exclusive loan. Every field accepts
         // zero; scrub partial transfers without a boot-stack-sized copy.
         let result = unsafe { view.programs(&mut state.seals, &mut *images) };
+        let result = result.filter(|report| !report.all_paired() || view.check_storage(&mut state.seals));
+        #[cfg(os_installed_broker)]
+        if result.as_ref().is_some_and(programs::Report::all_paired) {
+            // The verified slots are still in this exclusive loan. Only
+            // role-specific expectations, never file bytes, are retained.
+            state.registry.pin(view, unsafe { &*images });
+        } else {
+            state.registry.revoke();
+        }
         unsafe { images.write_bytes(0, 1); }
-        if result.is_none() { state.mounted = None; }
+        if result.is_none() { state.retire(); }
         result.unwrap_or(programs::Report::EMPTY)
     })
 }
@@ -198,6 +233,6 @@ pub extern "C" fn os_installed_programs_v1() -> programs::Report {
 pub extern "C" fn os_installed_stop_v1() {
     exclusive((), |state| {
         state.attempted = true;
-        state.mounted = None;
+        state.retire();
     });
 }

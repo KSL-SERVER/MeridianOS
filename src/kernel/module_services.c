@@ -2148,7 +2148,9 @@ static bool system_read_only(const struct storage_module_v1 *blk,
            blk->geometry(root->partition.ordinal, &g) == OS_BLOCK_GEOMETRY_OK &&
            g.source == OS_BLOCK_FROM_VIRTIO_LEGACY_V1 && g.ordinal == root->partition.ordinal &&
            g.bus == d->bus && g.device == d->device && g.function == d->function && g.port == d->port &&
-           g.reported_units == d->sectors && (g.known & g.capabilities & ro) != 0;
+           g.reported_units == d->sectors && (g.known & g.capabilities & ro) != 0 &&
+           (g.known & OS_BLOCK_KNOWN_BYTES_V1) && g.request_unit_bytes == 512 &&
+           g.capacity_bytes == (uint64_t)d->sectors * 512;
 }
 
 const char *os_storage_check_system_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],

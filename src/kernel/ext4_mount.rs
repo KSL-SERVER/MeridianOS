@@ -135,6 +135,12 @@ unsafe fn dispatch(view: *const View, req: &Request) -> Check<i32> {
             }
             Ok(abi::OK)
         }
+        RECHECK => {
+            // Revisit the exact anchors against the published seal; never
+            // repin a replacement or list protected directories to a client.
+            anchors(&mut source, uuid, req.role)?;
+            confirm(&mut source, seal).map(|_| abi::OK)
+        }
         CONFIRM => confirm(&mut source, seal).map(|_| abi::OK),
         PROGRAMS => {
             if req.role == HOME || !req.path.is_null() || req.length != 0 ||

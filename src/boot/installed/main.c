@@ -115,6 +115,7 @@ static void inspect_programs(void) {
         missing_programs(r.paired);
     } else {
         os_log("INSTALLED: ROOT static ELF and build matched: init mountd deviced logind mrdsh\n");
+        os_log("INSTALLED: storage queries checked: mounts and device; no process delivery\n");
     }
     os_log("INSTALLED: no service grants; launch denied\n");
     os_log("INSTALLED: storage view only; no services; stopped\n");

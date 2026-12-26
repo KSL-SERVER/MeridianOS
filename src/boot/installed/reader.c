@@ -98,6 +98,63 @@ struct os_installed_review_v1 os_boot_review_programs_v1(void) {
     return review;
 }
 
+#if OS_NATIVE_GATE && OS_SERVICE_TASKS
+#include "../../kernel/installed_storage.h"
+#include <os/log.h>
+_Static_assert(sizeof(struct os_process_start_v1) == 16 &&
+               sizeof(struct os_storage_epoch_v1) == 16 &&
+               sizeof(struct os_storage_actor_v1) == 72 &&
+               sizeof(struct os_storage_lease_v1) == 224 &&
+               offsetof(struct os_storage_lease_v1, worker) == 96 &&
+               offsetof(struct os_storage_lease_v1, reader) == 168 &&
+               sizeof(struct os_storage_request_v1) == 128 &&
+               offsetof(struct os_storage_request_v1, current) == 32 &&
+               offsetof(struct os_storage_request_v1, data) == 120 &&
+               sizeof(struct os_storage_reply_v1) == 192 &&
+               sizeof(struct os_storage_source_v1) == 32, "installed storage broker v1");
+extern int32_t os_installed_storage_step_v1(void);
+
+extern struct os_process_start_v1 os_installed_lend_init_v1(os_installed_init_v1);
+struct os_process_start_v1 os_installed_borrow_init_v1(os_installed_init_v1 launch) {
+    struct os_process_start_v1 result = {.status = OS_PROCESS_IDENTITY};
+    const uint32_t size = offsetof(struct os_vfs_module_v1, write_file_path);
+    struct os_module_ref_v1 ref;
+    if (!launch || !os_scheduler_service_context_v1() || !os_installed_storage_epoch_v1().view ||
+        os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1, size, &ref) != OS_MODULE_OK)
+        return result;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    if (vfs->abi.size == size && vfs->open_path == os_vfs_open_installed_v1)
+        result = os_installed_lend_init_v1(launch);
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+        // A published task must never be mistaken for a failed attempt.
+        os_installed_stop_v1();
+        os_vfs_reset_v1();
+        if (result.pid) os_panic("installed init VFS release failed");
+        result.status = OS_PROCESS_IDENTITY;
+    } else if (!os_installed_storage_epoch_v1().view) {
+        os_vfs_reset_v1();
+    }
+    return result;
+}
+
+bool os_boot_storage_step_v1(void) {
+    struct os_module_ref_v1 ref;
+    const uint32_t size = offsetof(struct os_vfs_module_v1, write_file_path);
+    if (!os_scheduler_service_context_v1() ||
+        os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1, size, &ref) != OS_MODULE_OK)
+        return false;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    const int32_t rc = vfs->abi.size == size && vfs->open_path == os_vfs_open_installed_v1
+                       ? os_installed_storage_step_v1() : -1;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK || rc < 0) {
+        os_installed_stop_v1();
+        os_vfs_reset_v1();
+        return false;
+    }
+    return rc == 1;
+}
+#endif
+
 bool os_installed_sha256_v1(const uint8_t *data, uint32_t length, uint8_t out[32]) {
     if (!data || !length || length > 65536 || !out) return false;
     br_sha256_context ctx;

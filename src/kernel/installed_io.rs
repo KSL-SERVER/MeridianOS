@@ -8,6 +8,7 @@ pub const CONFIRM: u32 = 2;
 pub const FILE: u32 = 3;
 pub const DIRECTORY: u32 = 4;
 pub const PROGRAMS: u32 = 5;
+pub const RECHECK: u32 = 6;
 pub const ROOT_A: u32 = 1;
 pub const ROOT_B: u32 = 2;
 pub const HOME: u32 = 3;

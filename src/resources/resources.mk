@@ -84,11 +84,14 @@ $(MRD_BOOT_CODEC): src/resources/installed_root.rs src/resources/system_manifest
 	    $(if $(filter 1,$(EXT4_PROBE)),--cfg mrd_system_manifest_v1 -C codegen-units=1) --crate-name meridian_installed_root $< -o $@
 
 $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selection.rs \
-                           src/kernel/installed_view.rs src/kernel/installed_io.rs \
+                           src/kernel/installed_view.rs src/kernel/installed_io.rs src/kernel/installed_storage.rs \
+                           src/kernel/installed_storage_broker.rs src/kernel/installed_storage_ipc.rs \
                            src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
 	$(if $(filter 1,$(EXT4_PROBE)),$(mrd_program_pins)) \
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
-	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
+	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) \
+	    $(if $(filter 111,$(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS)),--cfg os_installed_broker) \
+	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 
 # Only the template replaces the maintenance entry. Link the existing
 # SHA-256 implementation and notice once, with or without RNG.
