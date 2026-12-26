@@ -190,6 +190,15 @@ enum Phase {
     Done(Event),
 }
 
+/// Trusted, process-local handoff. Neither the deployment nor the binding
+/// may be reconstructed from a startup record or from the broker's reply.
+/// Deliberately no public constructor. A callback alone is not a handoff.
+pub struct Installed<'a> {
+    expected: Deployment,
+    binding: Binding,
+    broker: &'a mut dyn BrokerV1,
+}
+
 #[must_use = "Drive cleanup to completion; a lost driver requires broker-side revocation"]
 pub struct Service<'a> {
     broker: &'a mut dyn BrokerV1,
@@ -215,6 +224,20 @@ impl<'a> Service<'a> {
     pub fn open(expected: Deployment, broker: Option<&'a mut dyn BrokerV1>) -> Result<Self> {
         let broker = broker.ok_or(Unavailable)?;
         let binding = broker.binding()?;
+        Self::start(expected, binding, broker)
+    }
+
+    /// No default deployment, terminal or verifier. The broker must match
+    /// the independently provisioned binding *before* advertising readiness.
+    pub fn open_installed(assignment: Option<Installed<'a>>, tick_hz: u32) -> Result<Self> {
+        let Installed { expected, binding, broker } = assignment.ok_or(Unavailable)?;
+        if binding.tick_hz.get() != tick_hz || broker.binding()? != binding {
+            return Err(Unavailable);
+        }
+        Self::start(expected, binding, broker)
+    }
+
+    fn start(expected: Deployment, binding: Binding, broker: &'a mut dyn BrokerV1) -> Result<Self> {
         expected.validate(binding.view).map_err(|_| Unavailable)?;
         let mut service = Self {
             broker,
@@ -264,6 +287,16 @@ impl<'a> Service<'a> {
         match self.advance() {
             Ok(event) => event,
             Err(_) => self.finish(Event::Failed),
+        }
+    }
+
+    /// Shutdown requested while parked between polls. Do not turn an
+    /// earlier failure into a successful stop or forget pending cleanup.
+    pub fn stop(&mut self) -> Event {
+        match self.phase {
+            Phase::Done(event) => event,
+            Phase::Releasing(Event::Failed) => self.finish(Event::Failed),
+            _ => self.finish(Event::Stopped),
         }
     }
 

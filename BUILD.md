@@ -190,6 +190,8 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 `make native-init` 用 Clang 和 ld.lld 19 另建[普通进程 init](src/user/init/README.md)，输出 `build/native-init/init`。这是带 D-028 入口的静态 ELF，尚无服务映像授权表，不能启动服务。不在宿主执行，不进入系统镜像。
 
+`make native-logind` 另建[独立登录服务程序](src/user/logind/README.md#独立程序)，输出 `build/native-logind/logind`。需要上述目标 Rust core、Clang 和 ld.lld。该静态 ELF 未接入受信登录提供方，不能就绪或登录；不在宿主执行，不进入系统镜像。
+
 ## 相关文档
 
 - [项目首页](README.md)
