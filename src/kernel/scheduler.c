@@ -653,8 +653,8 @@ bool os_scheduler_native_current_v1(os_thread_id task, struct os_user_space_v1 s
 }
 #endif
 
-#if OS_SERVICE_TASKS
-/* The service ledger must notice EXITED even before the FIFO is polled. */
+#if OS_SERVICE_TASKS || OS_NATIVE_SESSIONS
+/* Session and service ledgers must notice EXITED before the FIFO is polled. */
 bool os_scheduler_process_live_v1(os_thread_id id) {
     if (!os_thread_can_park_v1()) return false;
     os_interrupts_disable();

@@ -62,14 +62,21 @@ pub(super) struct Input {
     #[cfg(os_native_handles)]
     pub(super) request: Option<super::native_handles::Request>,
 }
-#[cfg(os_native_handles)]
 impl Input {
-    pub(super) fn channel(start: *const u8, bytes: u32, request: super::native_handles::Request) -> Self {
-        Self { start, bytes, request: Some(request),
+    // Inactive preparation never inherits a built-in role or channel.
+    pub(super) fn plain(start: *const u8, bytes: u32) -> Self {
+        Self { start, bytes,
+            #[cfg(os_native_gate)]
+            clock: false,
             #[cfg(os_native_wait_diag)]
             role: family::Role::None,
-            #[cfg(os_native_gate)]
-            clock: false }
+            #[cfg(os_native_handles)]
+            request: None }
+    }
+
+    #[cfg(os_native_handles)]
+    pub(super) fn channel(start: *const u8, bytes: u32, request: super::native_handles::Request) -> Self {
+        Self { request: Some(request), ..Self::plain(start, bytes) }
     }
 }
 // Avoid placing a 4160-byte temporary on each short kernel worker stack.
@@ -122,15 +129,7 @@ pub unsafe extern "C" fn os_process_native_prepare_v1(
     image: *const u8, bytes: usize, start: *const u8, start_bytes: u32,
     continuation: Option<Entry>,
 ) -> Start {
-    create(image, bytes, continuation, ptr::null(), Some(Input {
-        start, bytes: start_bytes,
-        #[cfg(os_native_gate)]
-        clock: false,
-        #[cfg(os_native_wait_diag)]
-        role: family::Role::None,
-        #[cfg(os_native_handles)]
-        request: None,
-    }))
+    create(image, bytes, continuation, ptr::null(), Some(Input::plain(start, start_bytes)))
 }
 
 // Only a prepared, running, non-service worker. Neither arguments nor the

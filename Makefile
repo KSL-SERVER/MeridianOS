@@ -522,6 +522,16 @@ OBJECTS += $(BUILD)/obj/src/kernel/native_abi.rs.obj
 else ifneq ($(NATIVE_CONTEXT),0)
 $(error NATIVE_CONTEXT must be 0 or 1)
 endif
+# Private process credentials. No authority is registered by default.
+NATIVE_SESSIONS ?= 0
+ifeq ($(NATIVE_SESSIONS),1)
+ifneq ($(NATIVE_CONTEXT),1)
+$(error NATIVE_SESSIONS=1 requires NATIVE_CONTEXT=1)
+endif
+SHELL_FLAGS += -DOS_NATIVE_SESSIONS=1
+else ifneq ($(NATIVE_SESSIONS),0)
+$(error NATIVE_SESSIONS must be 0 or 1)
+endif
 # Private by-value IPC for prepared kernel callbacks. No implicit caller.
 NATIVE_HANDLES ?= 0
 ifeq ($(NATIVE_HANDLES),1)
@@ -1345,6 +1355,19 @@ endif
 ifneq ($(filter 1,$(NATIVE_HANDLES) $(NATIVE_WAIT_DIAG)),)
 # Compact the registries and synchronization code in both copies of the Live PE.
 $(BUILD)/obj/src/kernel/sync.rs.obj $(BUILD)/obj/src/kernel/module.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+endif
+ifeq ($(NATIVE_SESSIONS),1)
+$(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_sessions.rs
+$(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_sessions
+# Both copies of the Live image carry account metadata and PTY support.
+$(BUILD)/obj/src/kernel/accounts.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+ifeq ($(NATIVE_WAIT_DIAG)$(NATIVE_HANDLES),11)
+# Keep the pair's -z for PTY. Compact two additional, unchanged modules
+# only when the session ledger and the family/handle code occur together.
+$(BUILD)/obj/src/kernel/anon_object.rs.obj $(BUILD)/obj/src/kernel/config.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+else
+$(BUILD)/obj/src/kernel/pty.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+endif
 endif
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
 ifeq ($(SERVICE_TASKS),1)

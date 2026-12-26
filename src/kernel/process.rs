@@ -7,6 +7,8 @@ use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 
 #[cfg(os_service_tasks)]
 mod process_service;
+#[cfg(os_native_sessions)]
+mod native_sessions;
 #[cfg(os_native_context)]
 mod process_native;
 #[cfg(os_native_handles)]
@@ -139,6 +141,8 @@ const EMPTY: Record = Record {
 };
 struct Store {
     issued: u64, slots: [Record; CAPACITY],
+    #[cfg(os_native_sessions)]
+    sessions: native_sessions::Ledger,
     #[cfg(os_native_context)]
     scratch: process_native::Scratch,
     #[cfg(os_native_handles)]
@@ -150,6 +154,8 @@ struct Bsp(UnsafeCell<Store>);
 unsafe impl Sync for Bsp {}
 static BSP: Bsp = Bsp(UnsafeCell::new(Store {
     issued: 0, slots: [EMPTY; CAPACITY],
+    #[cfg(os_native_sessions)]
+    sessions: native_sessions::Ledger::new(),
     #[cfg(os_native_context)]
     scratch: process_native::Scratch::empty(),
     #[cfg(os_native_handles)]
@@ -421,6 +427,8 @@ pub extern "C" fn os_process_poll_v1() -> bool {
     let Some((i, r)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.task == task)
         else { invariant(); };
     let (pid, parent) = (r.pid, r.parent);
+    #[cfg(os_native_sessions)]
+    s.sessions.detach(i, r);
     #[cfg(os_native_handles)]
     s.handles.detach(i, r);
     retire(r.principal);
