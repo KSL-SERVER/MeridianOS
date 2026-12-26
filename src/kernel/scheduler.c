@@ -643,19 +643,17 @@ os_thread_id os_scheduler_native_start_v1(struct os_user_space_v1 space) {
 }
 
 #if OS_INSTALLED_FIRST
-/* One permanent-console transaction, entirely under its single guard.
+/* One unpublished transaction, entirely under its single guard. The
+ * console alone reserves all fixed roles. Optional command reservations
+ * instead require the current worker and an independent parent check.
  * Reserve a real stack, native association and never-reused task ID but
  * do not put the task in a runnable group until every grant is committed.
  * A refused request must be invisible even to a scheduler snapshot. */
 static struct thread *pending_init;
 static uint32_t pending_role;
 
-os_thread_id os_scheduler_installed_reserve_v1(struct os_user_space_v1 space, uint32_t role) {
-    const char *name = role == 1 ? "mrdsh" : role == 4 ? "init" : role == 6 ? "mountd" :
-                       role == 3 ? "deviced" : role == 5 ? "logind" : NULL;
-    if (!name) return 0;
-    if (current != &systems[CONSOLE] || !os_thread_can_park_v1() ||
-        pending_init || !space.owner || !space.token || !next_id ||
+static os_thread_id reserve_installed(struct os_user_space_v1 space, uint32_t role, const char *name) {
+    if (!os_thread_can_park_v1() || pending_init || !space.owner || !space.token || !next_id ||
         worker_stack_pages > OS_WORKER_STACK_PAGES_V1 - OS_STACK_MIN_PAGES_V1) return 0;
     os_interrupts_disable();
     const uint32_t free = ~initial_group.occupied;
@@ -669,6 +667,13 @@ os_thread_id os_scheduler_installed_reserve_v1(struct os_user_space_v1 space, ui
     } else discard_locked(t, NULL);
     os_arch_interrupts_enable_v1();
     return pending_init ? pending_init->id : 0;
+}
+
+os_thread_id os_scheduler_installed_reserve_v1(struct os_user_space_v1 space, uint32_t role) {
+    const char *name = role == 1 ? "mrdsh" : role == 4 ? "init" : role == 6 ? "mountd" :
+                       role == 3 ? "deviced" : role == 5 ? "logind" : NULL;
+    if (!name || current != &systems[CONSOLE]) return 0;
+    return reserve_installed(space, role, name);
 }
 
 os_thread_id os_scheduler_init_reserve_v1(struct os_user_space_v1 space) {
@@ -694,20 +699,23 @@ bool os_scheduler_installed_parked_v1(os_thread_id task, struct os_user_space_v1
     return ok;
 }
 
-bool os_scheduler_init_reserved_v1(os_thread_id task, struct os_user_space_v1 space) {
+static bool reserved_installed(os_thread_id task, struct os_user_space_v1 space) {
     const struct thread *t = pending_init;
-    return current == &systems[CONSOLE] && os_thread_can_park_v1() && t && task &&
+    return os_thread_can_park_v1() && t && task &&
            t->id == task && t->native.token == space.token && t->native.owner == space.owner &&
            t->state == READY && t->entry == process_entry && !t->dispatches &&
            t->slot >= FIRST_WORKER && t->slot < GROUP_SLOTS && !thread_at(t->slot);
+}
+
+bool os_scheduler_init_reserved_v1(os_thread_id task, struct os_user_space_v1 space) {
+    return current == &systems[CONSOLE] && pending_role != 0 && reserved_installed(task, space);
 }
 
 bool os_scheduler_installed_reserved_v1(os_thread_id task, struct os_user_space_v1 space, uint32_t role) {
     return pending_role == role && os_scheduler_init_reserved_v1(task, space);
 }
 
-void os_scheduler_init_finish_v1(os_thread_id task, struct os_user_space_v1 space, bool commit) {
-    if (!os_scheduler_init_reserved_v1(task, space)) os_panic("init reservation lost");
+static void finish_installed(bool commit) {
     os_interrupts_disable();
     struct thread *t = pending_init;
     pending_init = NULL;
@@ -716,6 +724,42 @@ void os_scheduler_init_finish_v1(os_thread_id task, struct os_user_space_v1 spac
     else discard_locked(t, NULL);
     os_arch_interrupts_enable_v1();
 }
+
+void os_scheduler_init_finish_v1(os_thread_id task, struct os_user_space_v1 space, bool commit) {
+    if (!os_scheduler_init_reserved_v1(task, space)) os_panic("init reservation lost");
+    finish_installed(commit);
+}
+
+#if OS_INSTALLED_COMMAND
+/* A disjoint, non-MRDSYS reservation. The caller must be the bound
+ * running worker on its kernel stack, never the console. The manager
+ * verifies the matching sealed shell and its session independently. */
+static os_thread_id command_parent;
+static bool command_context(os_thread_id parent) {
+    return parent && current != &systems[CONSOLE] && ledger_context() && current->id == parent;
+}
+
+os_thread_id os_scheduler_command_reserve_v1(os_thread_id parent, struct os_user_space_v1 space) {
+    if (command_parent || !command_context(parent)) return 0;
+    os_thread_id task = reserve_installed(space, 0, "mrdargs");
+    if (task) command_parent = parent;
+    return task;
+}
+
+bool os_scheduler_command_reserved_v1(os_thread_id parent, os_thread_id task,
+                                      struct os_user_space_v1 space) {
+    return pending_role == 0 && command_parent == parent && command_context(parent) &&
+           reserved_installed(task, space);
+}
+
+void os_scheduler_command_finish_v1(os_thread_id parent, os_thread_id task,
+                                    struct os_user_space_v1 space, bool commit) {
+    if (!os_scheduler_command_reserved_v1(parent, task, space))
+        os_panic("ordinary command reservation lost");
+    command_parent = 0;
+    finish_installed(commit);
+}
+#endif
 #endif
 
 /* Unlike the liveness query, this rejects even a queued EXITED task.

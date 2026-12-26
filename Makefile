@@ -1012,6 +1012,7 @@ $(MSH)/shell.o: $(MSH)/loop.o $(MSH)/parse.o $(SDK_BYTES_ARCHIVE) $(MSH_TARGET)/
 	mv -f "$@.tmp" "$@"
 
 include src/user/shell/native.mk
+include src/user/args/native.mk
 include src/user/init/native.mk
 include src/user/logind/native.mk
 include src/user/login_password/native.mk

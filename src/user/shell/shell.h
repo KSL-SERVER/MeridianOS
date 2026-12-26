@@ -40,6 +40,10 @@ struct msh_session_v1 {
     struct meridian_native_handles_v1 streams;
     struct msh_command_v1 command;
     uint64_t image, writer, pid;
+#ifdef MRD_INSTALLED_COMMAND
+    /* One session-owned reference, not the per-command image above. */
+    uint64_t command_image;
+#endif
     uint32_t last, envc, used, overflow, eof, ready;
     uint8_t env[MERIDIAN_START_BYTES_V1];
     uint8_t line[MERIDIAN_START_BYTES_V1 + 1]; /* allow CR before LF */

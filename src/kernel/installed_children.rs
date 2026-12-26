@@ -397,6 +397,8 @@ pub extern "C" fn os_process_installed_drained_v1() -> bool {
     if !g.supervisor || g.store().first.member.is_some() { return false; }
     #[cfg(os_native_streams)]
     if g.store().slots.iter().any(|r| r.shell) { return false; }
+    #[cfg(os_installed_command)]
+    if g.store().slots.iter().any(|r| r.command) { return false; }
     let mut done = true;
     for (i,r) in g.store().slots.iter_mut().enumerate() {
         if r.worker == 0 { continue; }

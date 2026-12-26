@@ -262,6 +262,23 @@ static void launch(Session *s, Field *args, size_t argc, Field *env, size_t envc
         fail(s, 2, MSH_LIMIT_V1, 0);
         return;
     }
+#ifdef MRD_INSTALLED_COMMAND
+    /* The trusted launcher lent the session one reusable reference.
+     * Never pass the name as the authority, nor grant stdin to a writer.
+     * The per-command image/close transaction below stays independent. */
+    if (s->command_image && (IS(args[0], "mrdargs") || IS(args[0], "/bin/mrdargs"))) {
+        if (!redirect(s, t)) return;
+        const struct meridian_native_handles_v1 output = {
+            .output = s->writer ? s->writer : s->streams.output,
+        };
+        Reply child = call(s, MERIDIAN_NATIVE_SPAWN_V1, s->command_image,
+                           (uintptr_t)s->parse.words, start.size, (uintptr_t)&output);
+        if (child.status) fail(s, 126, MSH_SPAWN_V1, child.status);
+        else if (!child.value) fail(s, 125, MSH_PROTOCOL_V1, 0);
+        else s->pid = child.value;
+        return;
+    }
+#endif
     if (!s->ops.image) {
         fail(s, 127, MSH_IMAGE_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
         return;
@@ -384,6 +401,15 @@ static Stop settle(Session *s)
 static Stop end(Session *s, uint32_t reason)
 {
     Stop stop = {reason, s->last, 0};
+#ifdef MRD_INSTALLED_COMMAND
+    if (s->command_image) {
+        Reply r = call(s, MERIDIAN_NATIVE_CLOSE_V1, s->command_image, 0, 0, 0);
+        if (r.status || r.value) {
+            /* The terminating process still owns any failed close. */
+            stop.code = 125;
+        }
+    }
+#endif
     meridian_memset_v1(s, 0, sizeof *s);
     return stop;
 }

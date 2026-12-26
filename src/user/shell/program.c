@@ -1,6 +1,9 @@
 #include "program.h"
 #include "shell.h"
 #include <meridian/bytes.h>
+#ifdef MRD_INSTALLED_COMMAND
+#include <meridian/decimal.h>
+#endif
 
 typedef struct meridian_native_entry_v1 Entry;
 typedef struct meridian_native_call_v1 Call;
@@ -63,6 +66,10 @@ static void diagnostic(uint64_t error, uint32_t id)
         [MSH_SYNTAX_V1] = {"mrdsh: syntax error\n", "mrdsh: 语法错误\n", "mrdsh: 語法錯誤\n"},
         [MSH_LIMIT_V1] = {"mrdsh: command limit exceeded\n", "mrdsh: 命令超限\n", "mrdsh: 命令超限\n"},
         [MSH_IMAGE_V1] = {"mrdsh: no program grant\n", "mrdsh: 未获程序启动授权\n", "mrdsh: 未獲程式啟動授權\n"},
+#ifdef MRD_INSTALLED_COMMAND
+        [MSH_SPAWN_V1] = {"mrdsh: program start failed\n", "mrdsh: 程序启动失败\n", "mrdsh: 程式啟動失敗\n"},
+        [MSH_WAIT_V1] = {"mrdsh: child unavailable\n", "mrdsh: 子进程不可用\n", "mrdsh: 子行程不可用\n"},
+#endif
         [MSH_OPEN_V1] = {"mrdsh: file service unavailable\n", "mrdsh: 文件服务不可用\n", "mrdsh: 檔案服務無法使用\n"},
         [MSH_ECHO_V1] = {"mrdsh: terminal echo control unavailable\n",
                          "mrdsh: 无法切换终端回显\n", "mrdsh: 無法切換終端回顯\n"},
@@ -97,6 +104,23 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
     struct meridian_start_result_v1 arg = meridian_start_arg_v1(args, bytes - sizeof *entry, 1);
     int interactive = !arg.status && arg.argc == 2 && arg.length == 2 &&
                       !meridian_memcmp_v1(args + arg.offset, "-i", 2);
+#ifdef MRD_INSTALLED_COMMAND
+    /* The number only locates a slot issued to this actual shell. A
+     * normal stream-only session gets no number, even with this build. */
+    if (!arg.status && arg.argc == 3 && arg.length == 2 &&
+        !meridian_memcmp_v1(args + arg.offset, "-i", 2)) {
+        struct meridian_start_result_v1 slot = meridian_start_arg_v1(args, bytes - sizeof *entry, 2);
+        if (slot.status || slot.length != 20) return 64;
+        struct meridian_decimal_u64_v1 local = meridian_parse_u64_dec_v1(args + slot.offset, slot.length);
+        const Call call = meridian_native_request_v1(MERIDIAN_NATIVE_INFO_V1, 0, 0, 0, 0);
+        Reply info = mrdsh_call_v1(&call);
+        if (info.status || (info.value & 0x1ff) != 0x1ff || local.status || !local.value ||
+            local.value == session.streams.input || local.value == session.streams.output ||
+            local.value == session.streams.error) return 125;
+        session.command_image = local.value;
+        interactive = 1;
+    }
+#endif
     if (!interactive && arg.status != MERIDIAN_START_MISSING_V1) {
         diagnostic(error, USAGE);
         return 64;
@@ -105,11 +129,26 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
     for (;;) {
         /* An explicit -i requests prompts, not PTY access or authorization.
          * One read per slice detects even empty lines without prefetching. */
-        if (interactive && !session.used && !session.overflow && !message(error, "mrdsh> "))
+        if (interactive && !session.used && !session.overflow &&
+#ifdef MRD_INSTALLED_COMMAND
+            !session.pid &&
+#endif
+            !message(error, "mrdsh> "))
             return 125;
-        struct msh_stop_v1 stop = msh_run_v1(&session, interactive ? 1 : 256);
+        uint32_t budget = interactive ? 1 : 256;
+#ifdef MRD_INSTALLED_COMMAND
+        if (session.pid) budget = 0; /* retry WAIT only, then show the next prompt */
+#endif
+        struct msh_stop_v1 stop = msh_run_v1(&session, budget);
         switch (stop.reason) {
         case MSH_SLICE_V1: continue;
+#ifdef MRD_INSTALLED_COMMAND
+        case MSH_WAIT_PENDING_V1:
+            if (stop.detail == MERIDIAN_NATIVE_RETRY_V1 || stop.detail == MERIDIAN_NATIVE_CANCELLED_V1)
+                continue;
+            diagnostic(error, MSH_WAIT_V1);
+            return 125;
+#endif
         case MSH_EOF_V1:
         case MSH_EXIT_V1: return stop.code;
         case MSH_INPUT_V1: diagnostic(error, INPUT_FAILED); return 125;

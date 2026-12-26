@@ -25,6 +25,8 @@ const ALL: u32 = {
 };
 
 extern "C" {
+    #[cfg(os_installed_command)]
+    static os_installed_command_pin_v1: [u8; 32];
     fn os_early_elf_plan_v1(data: *const u8, bytes: usize) -> Plan;
     fn os_installed_sha256_v1(data: *const u8, length: u32, out: *mut [u8; 32]) -> bool;
 }
@@ -76,6 +78,20 @@ pub(super) fn review(images: &Programs) -> Option<Report> {
             result.init_loads = plan.count;
             result.init_sha256 = digest;
         }
+    }
+    #[cfg(os_installed_command)]
+    {
+        let pin = unsafe { &os_installed_command_pin_v1 };
+        let image = images.get(ROLES.len())?;
+        let data = image.data.get(..image.len as usize)?;
+        let mut digest = [0; 32];
+        if !(1..=8192).contains(&data.len()) ||
+            !unsafe { os_installed_sha256_v1(data.as_ptr(), image.len, &mut digest) } ||
+            digest.iter().zip(&image.sha256).any(|(a,b)| a != b) ||
+            digest.iter().zip(pin).any(|(a,b)| a != b) ||
+            digest.iter().zip(&installed_pins::COMMAND).any(|(a,b)| a != b) { return None; }
+        let plan = unsafe { os_early_elf_plan_v1(data.as_ptr(), data.len()) };
+        if plan.count == 0 || !(1..=64).contains(&plan.pages) { return None; }
     }
     Some(result)
 }

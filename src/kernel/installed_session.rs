@@ -7,6 +7,10 @@ use crate::{reaper, retire, Record, Space, IMAGE, LIMIT, THREAD};
 use crate::process_init::{children::{ready_login, Login}, values::{Epoch, Identity, Owner as Subject}};
 use core::{ffi::c_void, mem::size_of, ptr};
 
+#[cfg(os_installed_command)]
+#[path = "installed_command.rs"]
+pub(crate) mod command;
+
 const SHELL: u32 = 1; // MRDSYS fixed role
 const LINE_ECHO: u32 = 2; // fresh ordinary PTY, never the secure input buffer
 const ARGS: &[u8] = b"\x01\0\x18\0\x02\0\0\0\x0a\0/bin/mrdsh\x02\0-i";
@@ -52,11 +56,15 @@ extern "C" {
 }
 
 pub(in crate::native_sessions) struct State {
+    #[cfg(os_installed_command)]
+    image: command::Image,
     source: Option<Source>, service: u64, sequence: u64,
     pending: Option<Claim>, staged: Option<Space>, live: Option<Binding>,
 }
 impl State {
     pub(in crate::native_sessions) const EMPTY: Self = Self {
+        #[cfg(os_installed_command)]
+        image: command::Image::EMPTY,
         source: None, service: 0, sequence: 0, pending: None, staged: None, live: None,
     };
     pub(in crate::native_sessions) fn registered(&self) -> bool { self.source.is_some() }
@@ -64,6 +72,8 @@ impl State {
     pub(in crate::native_sessions) fn revoke(&mut self, id: u64) {
         if self.live.is_some_and(|b| b.login.grant.session == id) {
             let (Some(binding), Some(source)) = (self.live.take(), self.source) else { invariant(); };
+            #[cfg(os_installed_command)]
+            self.image.clear();
             source.cancel(&binding.login);
         }
     }
@@ -208,6 +218,8 @@ pub(crate) fn poll() {
     let pid = {
         let Some(mut g) = Guard::enter() else { return; };
         if !g.supervisor || !g.store().sessions.installed.registered() { return; }
+        #[cfg(os_installed_command)]
+        if !command::collect_orphans(&mut g) { return; }
         g.store().slots.iter().find(|r| r.shell).map(|r| r.pid)
     };
     if let Some(pid) = pid {
@@ -224,6 +236,8 @@ fn open() -> Start {
         else { return err(IDENTITY); };
     // No process guard, authority borrow or user pointers across VFS.
     let ok = unsafe { os_installed_borrow_shell_v1(login.logind.epoch, login.init.owner.pid, stage) };
+    #[cfg(os_installed_command)]
+    let ok = ok && command::prepare(&login);
     let Some(mut g) = Guard::enter() else { invariant(); };
     if !g.supervisor { invariant(); }
     let state = &mut g.store().sessions.installed;
@@ -240,6 +254,8 @@ fn open() -> Start {
         }
         if !unsafe { crate::os_user_space_destroy_v1(space) } { invariant(); }
     }
+    #[cfg(os_installed_command)]
+    g.store().sessions.installed.image.clear();
     source.cancel(&login);
     err(status)
 }
@@ -257,7 +273,13 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
     let id = login.grant.session;
     let terminal = Terminal::open(index, id, LINE_ECHO)?;
     let streams = Lease::issue(g, id, terminal.generation, 7)?;
-    let args = process_native::Input::plain(ARGS.as_ptr(), ARGS.len() as u32);
+    #[cfg(os_installed_command)]
+    let extended = g.store().sessions.installed.image.arguments(&login)?;
+    #[cfg(os_installed_command)]
+    let block = extended.as_ref().map_or(ARGS, |data| &data[..]);
+    #[cfg(not(os_installed_command))]
+    let block = ARGS;
+    let args = process_native::Input::plain(block.as_ptr(), block.len() as u32);
     let native_bytes = g.store().scratch.stage_bound(staging, pid, args, streams.handles())?;
     let peer = crate::os_ipc_register_v1();
     if peer.status != OK { return Err(IDENTITY); }

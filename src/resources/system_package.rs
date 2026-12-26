@@ -106,11 +106,29 @@ fn tree(manifest: &Manifest, installed_copy: Option<Artifact>) -> io::Result<()>
                         let p = Path::new(candidate);
                         p.parent() == Some(Path::new(entry.path)) && p.file_name() == Some(&name)
                     });
+                #[cfg(os_installed_command)]
+                let known = known || (entry.path == "/bin" && name == "mrdargs");
                 if !known { return Err(io::Error::other(format!("{path}: unexpected entry"))); }
             }
         }
     }
     if files.next().is_some() { return Err(io::Error::other("unused file slot")); }
+    #[cfg(os_installed_command)]
+    {
+        // Only the strict build matching this PE admits this extra path.
+        // / and /bin have just been checked with the ordinary layout.
+        let path = "root/bin/mrdargs";
+        check(path, 0o555, false)?;
+        let size = fs::symlink_metadata(path)?.len();
+        if !(1..=8192).contains(&size) {
+            return Err(io::Error::other("mrdargs: invalid size"));
+        }
+        let mut data = vec![0; size as usize];
+        regular(path, size)?.read_exact(&mut data)?;
+        if sha256(&data[..])? != pins::COMMAND || !meridian_elf::deployment_program(&data) {
+            return Err(io::Error::other("mrdargs: program build or static ELF mismatch"));
+        }
+    }
     if let Some(copy) = installed_copy {
         let path = format!("root{MANIFEST_PATH}");
         check(&path, MANIFEST_MODE, false)?;

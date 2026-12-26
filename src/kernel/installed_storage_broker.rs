@@ -519,6 +519,21 @@ pub unsafe extern "C" fn os_installed_lend_child_v1(
     epoch: Epoch, init_pid: u64, role: u32, entry: Option<Stage>,
 ) -> bool {
     let index = match role { 1 => 0, 6 => 4, 3 => 1, 5 => 3, _ => return false };
+    ROLES[index].0 == role && lend_program(epoch, init_pid, index, role, entry)
+}
+
+/// # Safety
+/// Same synchronous, guarded loan, for a redeemed login transaction.
+/// Never add a selector to the original service loader for this file.
+#[cfg(os_installed_command)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_lend_command_v1(
+    epoch: Epoch, init_pid: u64, entry: Option<Stage>,
+) -> bool {
+    lend_program(epoch, init_pid, ROLES.len(), 0, entry)
+}
+
+unsafe fn lend_program(epoch: Epoch, init_pid: u64, index: usize, role: u32, entry: Option<Stage>) -> bool {
     if !os_scheduler_service_context_v1() || init_pid == 0 { return false; }
     exclusive(false, |s| {
         let (Some(stage), Some(pins), Some(view)) = (entry, s.registry.pins, &s.mounted)
@@ -526,15 +541,15 @@ pub unsafe extern "C" fn os_installed_lend_child_v1(
         if s.registry.source.is_none() || s.registry.init_pid != init_pid ||
             pins.epoch != epoch || epoch != os_installed_storage_epoch_v1() { return false; }
         let images = IMAGES.0.get();
-        // Reacquire all five immutable files, not just the requested path.
+        // Reacquire every immutable program, not just the requested path.
         // review() separately matches each slot to its build digest.
         let paired = view.programs(&mut s.seals, &mut *images).is_some_and(|r| r.all_paired()) &&
             view.check_storage(&mut s.seals) && epoch == os_installed_storage_epoch_v1() &&
-            Digest((*images)[2].sha256) == pins.init && ROLES[index].0 == role;
+            Digest((*images)[2].sha256) == pins.init;
         #[cfg(os_installed_authority)]
         let paired = paired && approved(view,&*images);
-        let image = &(*images)[index];
-        let staged = paired && stage(epoch, role, image.data.as_ptr(), image.len as usize);
+        let staged = paired && (&*images).get(index)
+            .is_some_and(|image| stage(epoch, role, image.data.as_ptr(), image.len as usize));
         images.write_bytes(0, 1);
         if !paired { s.retire(); }
         staged

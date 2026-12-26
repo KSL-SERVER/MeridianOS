@@ -7,7 +7,9 @@ pub const PREPARE: u32 = 1;
 pub const CONFIRM: u32 = 2;
 pub const FILE: u32 = 3;
 pub const DIRECTORY: u32 = 4;
-pub const PROGRAMS: u32 = 5;
+// Different private output bounds must never share a visitor opcode.
+// A mixed reader/visitor build fails before forming a mutable slice.
+pub const PROGRAMS: u32 = if cfg!(os_installed_command) { 8 } else { 5 };
 pub const RECHECK: u32 = 6;
 #[cfg(os_installed_login_files)]
 pub const LOGIN_FILES: u32 = 7;
@@ -49,7 +51,10 @@ pub struct Program {
     pub sha256: [u8; 32],
     pub data: [u8; IMAGE_LIMIT],
 }
-pub type Programs = [Program; ROLES.len()];
+// Private buffer only; no additional public role, bit or MRDSYS row.
+// The extra slot is always after the five system files.
+pub const SLOTS: usize = ROLES.len() + cfg!(os_installed_command) as usize;
+pub type Programs = [Program; SLOTS];
 
 #[repr(C)]
 pub struct Request {

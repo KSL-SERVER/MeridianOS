@@ -48,7 +48,7 @@ static STORAGE: Storage = Storage(UnsafeCell::new(State {
 }));
 // Keep the bounded scratch space in zero-fill storage, not the PE file.
 static IMAGES: Images = Images(UnsafeCell::new(
-    [const { Program { len: 0, sha256: [0; 32], data: [0; IMAGE_LIMIT] } }; ROLES.len()],
+    [const { Program { len: 0, sha256: [0; 32], data: [0; IMAGE_LIMIT] } }; SLOTS],
 ));
 
 fn exclusive<T>(busy: T, f: impl FnOnce(&mut State) -> T) -> T {

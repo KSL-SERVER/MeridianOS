@@ -10,12 +10,18 @@ use meridian_installed_root::{
     Deployment, SIZE as RECORD_SIZE,
 };
 
-const NODES: usize = LAYOUT.len() + 1; // Includes the manifest, not listed within itself.
+#[cfg(os_installed_command)]
+#[path = "../resources/installed_pins.rs"]
+mod pins;
+
+const MANIFEST: usize = LAYOUT.len();
+const NODES: usize = MANIFEST + 1 + cfg!(os_installed_command) as usize;
 const DIRS: usize = LAYOUT.len() - FILE_COUNT;
 // Four fixed metadata blocks, at most 15 peers, one inode table block per
 // node, one block per directory, one manifest and 16 blocks per file.
-const CAP: usize = 4 + 15 + NODES + DIRS + 1 + FILE_COUNT * (LIMIT / 4096);
-const _: () = assert!(SIZE <= 4096 && CAP == 173);
+const CAP: usize = 4 + 15 + NODES + DIRS + 1 + FILE_COUNT * (LIMIT / 4096) +
+    if cfg!(os_installed_command) { 2 } else { 0 };
+const _: () = assert!(SIZE <= 4096 && CAP <= 176);
 
 pub(super) struct Pages {
     keys: [(u32, u32); CAP],
@@ -80,6 +86,8 @@ fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree) -> Check<()> {
     let (sb, gd, root) = begin(volume, Some(uuid))?;
     let entries = LAYOUT.iter().map(|e| (e.path, e.mode, e.role.is_none()))
         .chain(core::iter::once((MANIFEST_PATH, MANIFEST_MODE, false)));
+    #[cfg(os_installed_command)]
+    let entries = entries.chain(core::iter::once(("/bin/mrdargs", 0o555, false)));
     for (i, (path, mode, dir)) in entries.enumerate() {
         let prior = tree.get(..i).ok_or(Corrupt)?;
         let current = if i == 0 {
@@ -108,7 +116,9 @@ fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree) -> Check<()> {
         if inode.uid != 0 || inode.gid != 0 || inode.mode != u32::from(mode) {
             return Err(NotPublic);
         }
-        if i == LAYOUT.len() && inode.size != SIZE as u32 { return Err(Unsupported); }
+        if i == MANIFEST && inode.size != SIZE as u32 { return Err(Unsupported); }
+        #[cfg(os_installed_command)]
+        if i > MANIFEST && !(1..=8192).contains(&inode.size) { return Err(Unsupported); }
         let end = inode.block.checked_add(inode.blocks).ok_or(Corrupt)?;
         for seen in prior.iter().flatten() {
             let other = seen.inode;
@@ -151,12 +161,17 @@ pub(super) fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
 #[inline(never)]
 fn check(pages: &Pages, tree: &Tree, data: &mut [u8; LIMIT], item: &Deployment,
          mut programs: Option<&mut Programs>) -> Option<()> {
-    let manifest = tree.last()?.as_ref()?;
+    let manifest = tree.get(MANIFEST)?.as_ref()?;
     let approved = Manifest::decode(pages.file(manifest, data)?, item, digest)?;
     let mut files = approved.files.iter().enumerate();
     for (entry, node) in LAYOUT.iter().zip(tree) {
         if entry.role.is_none() { continue; }
         let (index, expected) = files.next()?;
+        #[cfg(os_installed_command)]
+        if entry.mode == 0o555 {
+            let (_, pinned) = pins::PINS.iter().find(|&&(role,_)| role == index as u32 + 1)?;
+            if expected.sha256.iter().zip(pinned).any(|(a,b)| a != b) { return None; }
+        }
         // A mounted request receives the exact spans hashed below, not
         // names to open later or copies of a reused scratch buffer.
         let mut slot = None;
@@ -178,6 +193,21 @@ fn check(pages: &Pages, tree: &Tree, data: &mut [u8; LIMIT], item: &Deployment,
         if let Some(out) = slot {
             out.len = expected.bytes as u32;
             out.sha256 = expected.sha256;
+        }
+    }
+    #[cfg(os_installed_command)]
+    {
+        // Same protected capture, single-link and disjoint extent checks.
+        // Not an executable selected from arbitrary public VFS snapshots.
+        let node = tree.get(MANIFEST + 1)?.as_ref()?;
+        let bytes = pages.file(node, data)?;
+        if digest(bytes)?.iter().zip(&pins::COMMAND).any(|(a,b)| a != b) { return None; }
+        if let Some(set) = programs.as_deref_mut() {
+            let out = set.get_mut(ROLES.len())?;
+            if out.len != 0 { return None; }
+            out.data.get_mut(..bytes.len())?.copy_from_slice(bytes);
+            out.len = node.inode.size;
+            out.sha256 = pins::COMMAND;
         }
     }
     if programs.is_some_and(|s| s.iter().any(|p| p.len == 0)) { return None; }

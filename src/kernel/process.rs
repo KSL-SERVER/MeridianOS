@@ -119,6 +119,8 @@ struct Record {
     worker: u32, // fixed MRDSYS role, never selected by argv
     #[cfg(all(os_installed_init, os_native_streams))]
     shell: bool, // separate ordinary session, never a service role
+    #[cfg(os_installed_command)]
+    command: bool, // explicit child, not the session leader or a service
     #[cfg(os_native_gate)]
     clock: bool, // explicit admission, never inferred from a name, ELF or callback
     #[cfg(os_native_wait_diag)]
@@ -137,6 +139,8 @@ impl Record {
         if self.initial || self.worker != 0 { return true; }
         #[cfg(all(os_installed_init, os_native_streams))]
         if self.shell { return true; }
+        #[cfg(os_installed_command)]
+        if self.command { return true; }
         self.clock
     }
     fn owned_by(&self, owner: *const c_void) -> bool {
@@ -156,6 +160,8 @@ const EMPTY: Record = Record {
     worker: 0,
     #[cfg(all(os_installed_init, os_native_streams))]
     shell: false,
+    #[cfg(os_installed_command)]
+    command: false,
     #[cfg(os_native_gate)]
     clock: false,
     #[cfg(os_native_wait_diag)]
@@ -413,6 +419,8 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
                      worker: 0,
                      #[cfg(all(os_installed_init, os_native_streams))]
                      shell: false,
+                     #[cfg(os_installed_command)]
+                     command: false,
                      #[cfg(os_native_gate)]
                      clock,
                      #[cfg(os_native_wait_diag)]

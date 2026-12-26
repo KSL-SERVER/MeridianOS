@@ -113,3 +113,52 @@ pub unsafe extern "C" fn os_user_space_shell_live_v1(
         slot.task == task && slot.installed == 1 && slot.admitted &&
         slot.streams.session == session && slot.streams.generation == pty && slot.map.intact())
 }
+
+// Only the foreground program's independently reserved native task. No
+// MRDSYS role, generic prepared context, IPC frame, stdin or service data.
+#[cfg(os_installed_command)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_command_seal_v1(
+    parent: Handle, leader: u64, output: u64, handle: Handle, owner: *const core::ffi::c_void,
+    reaper: *const core::ffi::c_void, task: u64, streams: pty::Lease,
+) -> bool {
+    extern "C" {
+        fn os_scheduler_command_reserved_v1(leader: u64, task: u64, handle: Handle) -> bool;
+    }
+    let sealed = Handle { owner, token: handle.token };
+    if !streams.valid() || streams.local[0] | streams.local[2] != 0 ||
+        owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
+        reaper == handle.owner || !os_thread_can_park_v1() ||
+        !os_scheduler_command_reserved_v1(leader, task, sealed) { return false; }
+    let store = &mut *super::BSP.0.get();
+    let Ok(shell) = store.find(parent, Access::Current(leader)) else { return false; };
+    if !shell.admitted || shell.installed != 1 || !shell.streams.valid() ||
+        shell.streams.session != streams.session || shell.streams.generation != streams.generation ||
+        output == 0 || shell.streams.local[1] != output ||
+        shell.streams.local.contains(&streams.local[1]) { return false; }
+    let Ok(slot) = store.find(handle, Access::Staging) else { return false; };
+    slot.handle = sealed;
+    slot.task = task;
+    slot.reaper = reaper;
+    slot.admitted = true;
+    slot.streams = streams;
+    true
+}
+
+// An active program is an admitted non-role mapping with exactly the
+// original write-only lease. A closed local direction stays closed in the
+// process ledger; this check does not restore it.
+#[cfg(os_installed_command)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_command_live_v1(
+    handle: Handle, task: u64, streams: pty::Lease,
+) -> bool {
+    if !os_thread_can_park_v1() || task == 0 { return false; }
+    let Ok(slot) = (&mut *super::BSP.0.get()).find(handle, Access::Current(task))
+        else { return false; };
+    let [i, o, e] = slot.streams.local;
+    slot.admitted && slot.installed == 0 && slot.streams.valid() &&
+        slot.streams.session == streams.session && slot.streams.generation == streams.generation &&
+        i | e | streams.local[0] | streams.local[2] == 0 &&
+        (streams.local[1] == 0 || streams.local[1] == o)
+}

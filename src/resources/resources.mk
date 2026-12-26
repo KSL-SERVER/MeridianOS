@@ -25,6 +25,21 @@ RES_RULES := Makefile src/resources/resources.mk
 
 # D-029: separate deployment build. Neither Live nor root-stage selects
 # these objects or implicitly puts them on an ESP.
+INSTALLED_COMMAND ?= 0
+override MRD_COMMAND_RUST :=
+override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh/mrdsh
+ifeq ($(INSTALLED_COMMAND),1)
+ifneq ($(NATIVE_CLOCK_DIAG)$(NATIVE_WAIT_DIAG),00)
+$(error INSTALLED_COMMAND=1 cannot use built-in diagnostic process profiles)
+endif
+ifneq ($(EARLY_ELF)$(EARLY_RUN)$(EXT4_PROBE)$(SHELL_LOCALE)$(NATIVE_GATE)$(SERVICE_TASKS)$(NATIVE_STREAMS),1011111)
+$(error INSTALLED_COMMAND=1 requires the complete installed session and pinned deployment profile)
+endif
+override MRD_COMMAND_RUST := --cfg os_installed_command
+override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh-command/mrdsh
+else ifneq ($(INSTALLED_COMMAND),0)
+$(error INSTALLED_COMMAND must be 0 or 1)
+endif
 MRD_INSTALL := $(BUILD)/installed-root
 INSTALLED_AUTHORITY ?= 0
 ifeq ($(INSTALLED_AUTHORITY),1)
@@ -80,8 +95,9 @@ MRD_BOOT_SYSTEM := $(MRD_BOOT)/ext4-system.obj
 $(MRD_BOOT)/ext4-system.obj: src/kernel/ext4_probe.rs src/kernel/ext4_system.rs src/kernel/ext4_mount.rs \
                     src/kernel/installed_io.rs src/kernel/vfs_read_abi.rs src/kernel/ext4_login.rs \
                     $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
+	$(if $(filter 1,$(INSTALLED_COMMAND)),$(mrd_program_pins)) \
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
-	    $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) --cfg os_installed_system $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
+	    $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) --cfg os_installed_system $(MRD_COMMAND_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
 	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 MRD_BOOT_SYSTEM += $(MRD_BOOT)/vfs.obj
 $(MRD_BOOT)/vfs.obj: src/kernel/vfs_read.rs $(RES_RULES)
@@ -95,12 +111,18 @@ $(MRD_BOOT)/modules.obj $(MRD_BOOT)/storage.obj: private CFLAGS += -DOS_INSTALLE
 # No ordinary, Live or storage-free build uses these tools or user targets.
 # Pin every role from its own build output. Recheck on each deployment
 # build, even if a cached file's mtime is older than the previous reader.
-override MRD_PROGRAM_FILES := $(foreach name,mrdsh deviced init logind mountd,$(BUILD)/native-$(name)/$(name))
+override MRD_PROGRAM_FILES := $(MRD_DEPLOYED_SHELL) $(foreach name,deviced init logind mountd,$(BUILD)/native-$(name)/$(name))
+ifeq ($(INSTALLED_COMMAND),1)
+override MRD_PROGRAM_FILES += $(BUILD)/native-mrdargs/mrdargs
+$(MRD_BOOT)/ext4-system.obj: $(MRD_PROGRAM_FILES) src/resources/installed_pins.rs
+$(MRD_BOOT)/reader.obj $(MRD_BOOT)/scheduler.obj: private CFLAGS += -DOS_INSTALLED_COMMAND=1
+endif
 override mrd_pin = test ! -L '$(2)' && test -f '$(2)' && test -s '$(2)' && \
     test "$$(stat -c %h '$(2)')" = 1 || { echo 'missing or linked build input: $(2)' >&2; exit 1; }; \
     digest=$$(sha256sum < '$(2)'); export MERIDIAN_DEPLOYED_$(1)_SHA256=$${digest%% *};
 override mrd_program_pins = set -eu; \
-    $(call mrd_pin,MRDSH,$(BUILD)/native-mrdsh/mrdsh) \
+    $(call mrd_pin,MRDSH,$(MRD_DEPLOYED_SHELL)) \
+    $(if $(filter 1,$(INSTALLED_COMMAND)),$(call mrd_pin,MRDARGS,$(BUILD)/native-mrdargs/mrdargs)) \
     $(call mrd_pin,DEVICED,$(BUILD)/native-deviced/deviced) \
     $(call mrd_pin,INIT,$(BUILD)/native-init/init) \
     $(call mrd_pin,LOGIND,$(BUILD)/native-logind/logind) \
@@ -155,14 +177,13 @@ $(MRD_BOOT)/ipc.obj: src/kernel/ipc.rs $(SHELL_CONFIG) $(RES_RULES) mrd-program-
 	    $(if $(filter 1,$(IPC_DISCOVERY)),--cfg os_ipc_discovery) \
 	    $(if $(filter 1,$(IPC_RECV_WORKER)),--cfg os_ipc_recv_worker) $< -o $@
 MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes -C opt-level=s \
-                 --cfg os_installed_init --cfg os_native_context --cfg os_native_gate --cfg os_service_tasks \
+                 --cfg os_installed_init --cfg os_native_context --cfg os_native_gate --cfg os_service_tasks $(MRD_COMMAND_RUST) \
                  $(if $(filter 1,$(NATIVE_HANDLES)),--cfg os_native_handles) \
                  $(if $(filter 1,$(NATIVE_WAIT_IPC)),--cfg os_native_wait_ipc) \
                  $(if $(filter 1,$(NATIVE_STREAMS)),--cfg os_native_streams)
-ifeq ($(NATIVE_STREAMS),1)
-$(MRD_BOOT)/process.obj: src/kernel/installed_session.rs
-endif
 $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/kernel/process_init_calls.rs \
+                       $(if $(filter 1,$(NATIVE_STREAMS)),src/kernel/installed_session.rs) \
+                       $(if $(filter 1,$(INSTALLED_COMMAND)),src/kernel/installed_command.rs) \
                        src/kernel/installed_children.rs src/kernel/installed_child_io.rs \
                        src/kernel/installed_storage_ipc.rs src/kernel/installed_authority.rs \
                        src/kernel/installed_providers.rs src/kernel/installed_supervisor.rs \
@@ -205,7 +226,7 @@ $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selec
                            src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
 	$(if $(filter 1,$(EXT4_PROBE)),$(mrd_program_pins)) \
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
-	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
+	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) $(MRD_COMMAND_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
 	    $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 111,$(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS)),--cfg os_installed_broker) \
 	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
@@ -216,6 +237,9 @@ $(MRD_BOOT)/reader.obj: private CFLAGS += $(if $(filter 1,$(INSTALLED_LOGIN_FILE
 $(MRD_BOOT)/reader.obj $(MRD_BOOT)/ext4-system.obj: mrd-program-force
 # Recheck the private entry even when only the deployment option changes.
 $(MRD_BOOT)/main.obj: mrd-program-force
+# Switching the optional command profile must not reuse incompatible
+# visitor buffers, reservations or maps, even in the same build directory.
+$(MRD_BOOT)/scheduler.obj $(MRD_BOOT)/space.obj: mrd-program-force
 ifeq ($(PROTECTED_CONSOLE),1)
 $(MRD_BOOT)/main.obj: private CFLAGS += -DOS_PROTECTED_CONSOLE=1
 MRD_BOOT_SYSTEM += $(MRD_BOOT)/protected-console.obj
@@ -274,7 +298,7 @@ $(MRD_INSTALL)/mrd-installed-programs: src/resources/install_bundle.rs src/resou
 	$(call mrd_pin,LICENSE,LICENSE) \
 	$(call mrd_pin,TTY,$(RES_FILE)) \
 	version=$$(cut -d '"' -f2 < '$(VERSION_HEADER)'); export MERIDIAN_DEPLOYED_VERSION="$$version"; \
-	$(RUSTC) --edition=2021 -D warnings --cfg mrd_pinned_programs \
+	$(RUSTC) --edition=2021 -D warnings --cfg mrd_pinned_programs $(MRD_COMMAND_RUST) \
 	    --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib \
 	    --extern meridian_elf=$(MRD_INSTALL)/libmeridian_elf.rlib $< -o $@
 else

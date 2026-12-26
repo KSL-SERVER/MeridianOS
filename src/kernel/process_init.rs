@@ -6,6 +6,8 @@ use core::mem::size_of;
 #[path = "../resources/installed_pins.rs"]
 mod pins;
 pub(crate) use pins::PINS;
+#[cfg(os_installed_command)]
+pub(crate) use pins::COMMAND;
 #[path = "init_values.rs"]
 pub(crate) mod values;
 pub(super) use values::PROCESS_SLOTS;

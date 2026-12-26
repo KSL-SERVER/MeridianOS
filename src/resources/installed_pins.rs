@@ -44,3 +44,18 @@ const _: () = {
         i += 1;
     }
 };
+
+// An optional ordinary command is not a sixth MRDSYS role. Pin it
+// separately from the five fixed system programs, never from target bytes.
+#[cfg(os_installed_command)]
+pub const COMMAND: [u8; 32] = decode(env!("MERIDIAN_DEPLOYED_MRDARGS_SHA256"));
+#[cfg(os_installed_command)]
+const _: () = {
+    let mut i = 0;
+    while i < PINS.len() {
+        let mut k = 0;
+        while k < 32 && PINS[i].1[k] == COMMAND[k] { k += 1; }
+        assert!(k != 32);
+        i += 1;
+    }
+};
