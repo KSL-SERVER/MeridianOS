@@ -193,6 +193,8 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 `make native-logind` 另建[独立登录服务程序](src/user/logind/README.md#独立程序)，输出 `build/native-logind/logind`。需要上述目标 Rust core、Clang 和 ld.lld。该静态 ELF 未接入受信登录提供方，不能就绪或登录；不在宿主执行，不进入系统镜像。
 
+`make native-login-password` 独立构建[普通登录密码记录核验库](src/user/login_password/README.md)及其许可声明，不链接到登录客户端或镜像。还需要支持确定性归档的 ar；尚无生产凭据库、熵源交接或真实登录。
+
 ## 相关文档
 
 - [项目首页](README.md)

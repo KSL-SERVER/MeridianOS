@@ -1014,6 +1014,7 @@ $(MSH)/shell.o: $(MSH)/loop.o $(MSH)/parse.o $(SDK_BYTES_ARCHIVE) $(MSH_TARGET)/
 include src/user/shell/native.mk
 include src/user/init/native.mk
 include src/user/logind/native.mk
+include src/user/login_password/native.mk
 
 # Optional sysroot for static components. Reuse the three existing archives;
 # ship neither host tools nor startup objects nor a Rust toolchain sysroot.

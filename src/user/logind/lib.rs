@@ -30,6 +30,7 @@ pub struct Identity {
 }
 
 impl Identity {
+    #[inline]
     fn ordinary(&self) -> bool {
         let valid = |id: u32| (1000..u32::MAX).contains(&id);
         if !valid(self.uid) || !valid(self.gid) || self.umask > 0o777 {
@@ -69,7 +70,10 @@ pub struct Account {
 }
 
 impl Account {
-    fn matches(&self, name: Name) -> bool {
+    /// Validate ordinary subject metadata only. Does not prove that the
+    /// account is enabled, protected, current, or authorized for login.
+    #[inline]
+    pub fn matches(&self, name: Name) -> bool {
         self.name == name
             && self.identity.ordinary()
             && self.attrs == CATALOGUE
