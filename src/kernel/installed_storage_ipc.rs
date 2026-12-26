@@ -6,8 +6,14 @@ use core::mem::size_of;
 
 #[repr(C)]
 struct Token { id: u64, status: u32, reserved: u32 }
+// The deployed process object can already import the same IPC ABI for
+// ordinary channels. Reuse the exact types, not a second declaration.
+#[cfg(all(os_installed_init, os_native_handles))]
+use crate::native_delivery::{Message, Received as Read, os_ipc_send_v1, os_ipc_receive_v1};
+#[cfg(not(all(os_installed_init, os_native_handles)))]
 #[repr(C)]
 struct Message { bytes: u32, reserved: u32, data: [u8; 64] }
+#[cfg(not(all(os_installed_init, os_native_handles)))]
 #[repr(C)]
 struct Read { status: u32, reserved: u32, message: Message }
 const _: () = assert!(size_of::<Token>() == 16 && size_of::<Read>() == 80);
@@ -15,7 +21,9 @@ extern "C" {
     fn os_ipc_register_v1() -> Token;
     fn os_ipc_open_v1(owner: u64) -> Token;
     fn os_ipc_grant_v1(owner: u64, endpoint: u64, peer: u64, side: u32) -> Token;
+    #[cfg(not(all(os_installed_init, os_native_handles)))]
     fn os_ipc_send_v1(sender: u64, endpoint: u64, grant: u64, message: Message) -> u32;
+    #[cfg(not(all(os_installed_init, os_native_handles)))]
     fn os_ipc_receive_v1(receiver: u64, endpoint: u64, grant: u64) -> Read;
     fn os_ipc_retire_v1(owner: u64) -> u32;
 }
@@ -61,7 +69,7 @@ impl Signal {
     pub(super) fn send(&mut self, bytes: u32, data: [u8; 8]) -> Result<(), u32> {
         if !self.open_for_send() || bytes != self.bytes || data != self.text { return Err(DENIED); }
         let mut m = Message { bytes, reserved: 0, data: [0; 64] };
-        m.data[..8].copy_from_slice(&data);
+        for (dst, b) in m.data.iter_mut().zip(data) { *dst = b; }
         if unsafe { os_ipc_send_v1(self.sender, self.endpoint, self.send, m) } != 0 { return Err(IO); }
         self.phase = Phase::Queued;
         Ok(())

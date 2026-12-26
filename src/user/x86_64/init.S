@@ -11,8 +11,8 @@ _start:
     testb $15, %dil
     jne .Lbad
     movl 8(%rdi), %esi
-    /* The v1 header has no provisioned service image or channel table.
-     * Do not derive one from a PID, path, argument, or arbitrary input. */
+    /* Never pass a private table pointer. The C init core can decode
+     * local indices from D-028 data; no argument conveys authority. */
     xorl %edx, %edx
     call mrd_init_v1
     movl %eax, %edi

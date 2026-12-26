@@ -1,0 +1,353 @@
+// Only the resident process ledger produces storage requests. The
+// private rendezvous never hands a storage lease, raw capability, mapped
+// pointer or user address to a scheduler callback or storage provider.
+use super::*;
+use wire::{CLOSED, DENIED, IO, LIMIT};
+
+#[path = "installed_storage_ipc.rs"]
+mod ipc;
+fn failed() -> ! { invariant() }
+
+const BIND: u32 = 0;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Actor { owner: Owner, uid: u32, gid: u32, digest: Digest }
+impl From<Identity> for Actor {
+    fn from(i: Identity) -> Self {
+        Self { owner: i.owner, uid: i.uid, gid: i.gid, digest: i.digest }
+    }
+}
+#[repr(C)]
+struct Lease {
+    generation: u64, epoch: Epoch, init: Actor, worker: Actor,
+    reader: u64, error: u64, ready_send: u64, stop_recv: u64, ready_recv: u64, stop_send: u64,
+    role: u32, reserved: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Offer {
+    serial: u64, generation: u64, handle: u64, deadline: u64, current: Actor,
+    role: u32, op: u32, bytes: u32, reserved: u32, data: [u8; 8],
+}
+#[repr(C)]
+struct Answer { status: u32, bytes: u32, data: [u8; 184] }
+#[repr(C)]
+struct Source {
+    version: u32, size: u32,
+    live: unsafe extern "C" fn(u32) -> Lease,
+    pending: unsafe extern "C" fn() -> Offer,
+    finish: unsafe extern "C" fn(u64, *const Answer),
+}
+const _: () = assert!(size_of::<Actor>() == 72 && size_of::<Lease>() == 224 &&
+    size_of::<Offer>() == 128 && size_of::<Answer>() == 192 && size_of::<Source>() == 32);
+
+extern "C" {
+    fn os_installed_storage_source_v1(source: Source) -> bool;
+    fn os_boot_storage_step_v1() -> bool;
+    fn os_ticks() -> u64;
+    fn os_native_reply_valid_v1(call: wire::Call, reply: wire::Reply) -> bool;
+    fn os_user_space_installed_output_v1(space: Space, task: u64, role: u32, queue: *const c_void,
+        address: u64, capacity: u32, bytes: u32, data: *const u8) -> bool;
+}
+
+pub(super) unsafe fn register() -> bool {
+    os_installed_storage_source_v1(Source { version: 1, size: size_of::<Source>() as u32,
+                                            live: lease, pending, finish })
+}
+
+// Called synchronously by Registry::step, only while the external
+// console owns the sole BSP preemption hold. The caller of step retains
+// no ledger borrow. There is no asynchronous access from an ISR.
+unsafe extern "C" fn lease(role: u32) -> Lease {
+    if !os_scheduler_installed_console_v1() || !matches!(role,1 | 2) {
+        return core::mem::zeroed();
+    }
+    let Some(g) = live(&mut *crate::BSP.0.get(), (role - 1) as usize) else {
+        return core::mem::zeroed();
+    };
+    Lease {
+        generation: g.worker.generation, epoch: g.init.epoch,
+        init: g.init.into(), worker: g.worker.into(), reader: g.reader,
+        error: g.local.error, ready_send: g.local.send, stop_recv: g.local.recv,
+        ready_recv: g.ready_recv, stop_send: g.stop_send, role, reserved: 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Exchange {
+    caller: usize, n: usize, address: u64, capacity: u32, deadline: u64,
+    offer: Offer, reply: Option<wire::Reply>,
+}
+static QUEUES: [u8; 4] = [6; 4];
+fn wait_key(caller: usize) -> *const c_void {
+    QUEUES.as_ptr().wrapping_add(caller).cast()
+}
+impl Exchange {
+    fn check(&self, s: &mut Store) -> Result<Space,u32> {
+        let g = live(s,self.n).ok_or(DENIED)?;
+        let actor = self.offer.current.owner;
+        let task = actor.task;
+        let space = if self.caller == 0 && actor == g.init.owner {
+            sealed(0,actor.space)
+        } else if self.caller == self.n+1 && actor == g.worker.owner {
+            mapped(s,g).ok_or(DENIED)?
+        } else { return Err(DENIED); };
+        if g.worker.generation != self.offer.generation ||
+           !unsafe { os_scheduler_installed_parked_v1(task,space,wait_key(self.caller)) } {
+            return Err(DENIED);
+        }
+        if self.deadline != 0 && unsafe { os_ticks() } >= self.deadline { return Err(wire::TIMEOUT); }
+        if self.offer.op != wire::SEND && !self.output(space,0,ptr::null()) { return Err(wire::RANGE); }
+        Ok(space)
+    }
+
+    fn output(&self, space: Space, bytes: u32, data: *const u8) -> bool {
+        let kind = if self.caller == 0 { 4 } else { role(self.n) };
+        unsafe {
+            os_user_space_installed_output_v1(space,self.offer.current.owner.task,kind,
+                wait_key(self.caller),self.address,self.capacity,bytes,data)
+        }
+    }
+
+    fn complete(&self, s: &mut Store, space: Space, answer: &Answer) -> wire::Reply {
+        if answer.status != 0 { return err(answer.status); }
+        let n = answer.bytes;
+        match self.offer.op {
+            BIND if n == 160 => {
+                let Some(bound) = s.first.workers.io.bound.get_mut(self.n) else { invariant(); };
+                *bound = true;
+            }
+            wire::READ if n == self.capacity => (),
+            wire::SEND if n == self.capacity => return ok(n.into()),
+            wire::RECV if self.caller == 0 && n == 8 && answer.data[..8] == *b"ready-v1" => {
+                let Some(m) = s.first.member.as_mut() else { invariant(); };
+                m.ready |= 1 << self.n;
+            }
+            wire::RECV if self.caller != 0 && n == 7 && answer.data[..7] == *b"stop-v1" => (),
+            _ => invariant(),
+        }
+        if !self.output(space,n,answer.data.as_ptr()) { invariant(); }
+        ok(n.into())
+    }
+}
+
+pub(super) struct State {
+    seq: u64, selected: Option<usize>, slots: [Option<Exchange>; 4],
+    attempted: [bool; 2], bound: [bool; 2], login: Option<ipc::Pipes>,
+}
+impl State {
+    pub(super) const EMPTY: Self = Self {
+        seq: 0, selected: None, slots: [None;4], attempted: [false;2], bound: [false;2], login: None,
+    };
+    pub(super) fn reserve(&mut self, n: usize, grant: &Grant) -> Result<(),u32> {
+        if n == 2 {
+            self.login = Some(ipc::Pipes::new(grant.init.owner.principal,grant.worker.owner.principal)?);
+        }
+        Ok(())
+    }
+    pub(super) fn rollback(&mut self, n: usize) {
+        if n == 2 { self.login = None; }
+    }
+    pub(super) fn login_open(&self) -> bool {
+        self.login.as_ref().is_some_and(|p| p.ready.delivered() && p.stop.open_for_send())
+    }
+    pub(super) fn detach(&mut self,n: usize) {
+        if self.slots.get(n+1).is_none_or(Option::is_some) { invariant(); }
+        self.rollback(n);
+    }
+    fn selected(&self) -> Option<Exchange> { *self.slots.get(self.selected?)? }
+    fn reply(&mut self,x: Exchange,r: wire::Reply) {
+        let Some(slot) = self.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
+        if slot.offer.serial != x.offer.serial || slot.reply.replace(r).is_some() { invariant(); }
+    }
+}
+
+unsafe extern "C" fn pending() -> Offer {
+    if !os_scheduler_installed_console_v1() { return core::mem::zeroed(); }
+    let s = &mut *crate::BSP.0.get();
+    let Some(x) = s.first.workers.io.selected() else { return core::mem::zeroed(); };
+    if x.n >= 2 || x.reply.is_some() { return core::mem::zeroed(); }
+    // This runs once before I/O and again after. A timeout or withdrawal
+    // on the second call must prevent the registry's apply(), in particular
+    // for a one-shot BIND whose internal transport has no deadline.
+    if let Err(code) = x.check(s) {
+        s.first.workers.io.reply(x,err(code));
+        return core::mem::zeroed();
+    }
+    x.offer
+}
+
+unsafe extern "C" fn finish(serial: u64, answer: *const Answer) {
+    if !os_scheduler_installed_console_v1() || answer.is_null() { invariant(); }
+    let s = &mut *crate::BSP.0.get();
+    let Some(x) = s.first.workers.io.selected() else { invariant(); };
+    if x.n >= 2 || x.offer.serial != serial || x.reply.is_some() { invariant(); }
+    // The final pending check was the linearization point. A timer
+    // interrupt after apply must not turn a committed send into a failure.
+    let reply = match (Exchange { deadline: 0, ..x }).check(s) {
+        Ok(space) => x.complete(s,space,&*answer),
+        Err(code) => err(code),
+    };
+    s.first.workers.io.reply(x,reply);
+}
+
+// Login gets two real, private, one-use directions only. This is not
+// the login provider, a password channel or a way to start a session.
+fn control(s: &mut Store, x: Exchange) -> wire::Reply {
+    let space = match x.check(s) { Ok(v) => v, Err(e) => return err(e) };
+    let Some(pipes) = &mut s.first.workers.io.login else { return err(DENIED); };
+    let sending = x.offer.op == wire::SEND;
+    let signal = if sending == (x.caller == 0) { &mut pipes.stop } else { &mut pipes.ready };
+    if sending {
+        return match signal.send(x.capacity,x.offer.data) {
+            Ok(()) => ok(x.capacity.into()), Err(e) => err(e),
+        };
+    }
+    if signal.delivered() { return err(CLOSED); }
+    if !signal.queued() { return err(wire::AGAIN); }
+    let (n,text) = match signal.receive() { Ok(v) => v, Err(e) => return err(e) };
+    let mut a = Answer { status: 0, bytes: n, data: [0;184] };
+    for (dst, b) in a.data.iter_mut().zip(text) { *dst = b; }
+    x.complete(s,space,&a)
+}
+
+// Oldest serial first, at most one storage observation per pass. The
+// registry also needs an idle refresh to release its own IPC managers
+// after a task has left. No ledger guard crosses this call.
+pub(super) fn poll() {
+    let selected = {
+        let Some(mut g) = Guard::enter() else { return; };
+        if !g.supervisor || g.store().first.workers.source.is_none() { return; }
+        let s = g.store();
+        let io = &mut s.first.workers.io;
+        if io.selected.is_some() { invariant(); }
+        let choice = io.slots.iter().flatten().filter(|x| x.reply.is_none())
+            .min_by_key(|x| x.offer.serial).copied();
+        if let Some(x) = choice {
+            io.selected = Some(x.caller);
+            // Init may be the first to poll. That does not confer BIND.
+            if x.n == 2 {
+                let r = control(s,x);
+                s.first.workers.io.reply(x,r);
+            } else if x.caller == 0 && io.bound.get(x.n) == Some(&false) {
+                let r = match x.check(s) { Ok(_) => err(wire::AGAIN), Err(e) => err(e) };
+                s.first.workers.io.reply(x,r);
+            }
+        }
+        choice
+    };
+    let delivered = unsafe { os_boot_storage_step_v1() };
+    let Some(x) = selected else { return; };
+    let Some(mut g) = Guard::enter() else { invariant(); };
+    if !g.supervisor { invariant(); }
+    let s = g.store();
+    let w = &mut s.first.workers.io;
+    let Some(now) = w.selected() else { invariant(); };
+    if now.offer.serial != x.offer.serial { invariant(); }
+    w.selected = None;
+    if now.reply.is_none() { w.reply(x,err(DENIED)); }
+    // Never let a failed VFS release serve as an authorization.
+    if now.reply.is_some_and(|r| r.status == 0) &&
+       ((x.n < 2 && !delivered) || !unsafe { os_installed_storage_committed_v1(s.first.member.map_or(
+           Epoch {view:0,inventory:0},|m| m.identity.epoch)) }) {
+        let Some(slot) = w.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
+        slot.reply = Some(err(DENIED));
+    }
+    if !unsafe { crate::os_thread_wake_v1(x.offer.current.owner.task,wait_key(x.caller),false) } {
+        invariant();
+    }
+}
+
+fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -> wire::Reply {
+    let binding = plan.operation == wire::READ && plan.bytes == 160;
+    if plan.deadline == u64::MAX { return err(DENIED); }
+    loop {
+        let Some(grant) = live(g.store(),n) else { return err(DENIED); };
+        let actor = if caller == 0 { grant.init } else { grant.worker };
+        if actor.owner.task != g.task { return err(DENIED); }
+        if plan.deadline != 0 && unsafe { os_ticks() } >= plan.deadline { return err(wire::TIMEOUT); }
+        let w = &mut g.store().first.workers.io;
+        if binding {
+            let Some(used) = w.attempted.get_mut(n) else { return err(DENIED); };
+            if core::mem::replace(used,true) { return err(DENIED); }
+        } else if caller != 0 && n < 2 && w.bound.get(n) != Some(&true) { return err(DENIED); }
+        let Some(serial) = w.seq.checked_add(1) else { return err(LIMIT); };
+        w.seq = serial;
+        // BIND and both SEND directions are nonblocking inside the
+        // provider. The caller's absolute bound still covers the offer.
+        let offer = Offer {
+            serial, generation: grant.worker.generation, current: actor.into(),
+            role: n as u32 + 1, reserved: 0, data,
+            op: if binding { BIND } else { plan.operation },
+            handle: if binding { 0 } else { plan.subject },
+            bytes: if binding { 0 } else { plan.bytes },
+            deadline: if binding || plan.operation == wire::SEND { 0 } else { plan.deadline },
+        };
+        let x = Exchange { caller,n,address:plan.address,capacity:plan.bytes,
+                           deadline:plan.deadline,offer,reply:None };
+        let Some(slot) = w.slots.get_mut(caller) else { invariant(); };
+        if slot.replace(x).is_some() { invariant(); }
+        let rc = unsafe { crate::os_thread_park_v1(wait_key(caller), u64::MAX) };
+        let Some(done) = g.store().first.workers.io.slots.get_mut(caller).and_then(Option::take)
+            else { invariant(); };
+        if done.offer.serial != serial { invariant(); }
+        if rc != crate::PARK_WAKE { return err(wire::CANCELLED); }
+        let r = done.reply.unwrap_or_else(|| err(DENIED));
+        if r.status != u64::from(wire::AGAIN) || plan.deadline == 0 ||
+           !matches!(plan.operation,wire::RECV|wire::SEND) { return r; }
+        // Finite caller, fresh serial, exact same deadline and actor.
+    }
+}
+
+pub(in super::super) fn parent_io(g: &mut Guard, n: usize, plan: &Plan,
+                                   bytes: &[u8;256]) -> wire::Reply {
+    let Some(grant) = live(g.store(),n) else { return err(DENIED); };
+    let mut data = [0;8];
+    match plan.operation {
+        wire::SEND if plan.subject == grant.stop_send && plan.bytes == 7 &&
+            bytes[..7] == *b"stop-v1" => {
+            if g.store().first.workers.jobs.iter().skip(n+1).any(Option::is_some) {
+                return err(DENIED);
+            }
+            data = *b"stop-v1\0";
+        }
+        wire::RECV if plan.subject == grant.ready_recv && plan.bytes == 64 => (),
+        _ => return err(DENIED),
+    }
+    exchange(g,n,0,plan,data)
+}
+
+pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Reply {
+    let Some(r) = g.bound() else { return err(DENIED); };
+    let n = number(r.worker);
+    let Some(grant) = live(g.store(),n) else { return err(DENIED); };
+    let Some(space) = mapped(g.store(),grant) else { return err(DENIED); };
+    let mut data = [0;8];
+    match plan.operation {
+        wire::INFO => {
+            let basic = 15 | (1<<wire::WRITE) | (1<<wire::SEND) | (1<<wire::RECV);
+            return ok(if n == 2 { basic } else { basic | (1<<wire::READ) });
+        }
+        wire::WRITE if plan.subject == grant.local.error => {
+            let Some(write) = g.store().first.workers.source.and_then(|s| s.write)
+                else { return err(DENIED); };
+            let Some(data) = read(space,plan.address,plan.bytes as usize) else { return err(wire::RANGE); };
+            let request = Request { identity:grant.worker, subject:plan.subject, deadline:plan.deadline,
+                op:wire::WRITE, slot:2, bytes:plan.bytes, reserved:0, data };
+            let reply = unsafe { write(&request) };
+            let r = wire::Reply { status:reply.status, value:reply.value };
+            if !unsafe { os_native_reply_valid_v1(call,r) } { invariant(); }
+            return r;
+        }
+        wire::READ if n < 2 && plan.subject == grant.reader && plan.deadline != 0 &&
+            (plan.bytes == 160 || plan.bytes == if n == 0 {184} else {120}) => (),
+        wire::SEND if plan.subject == grant.local.send && plan.bytes == 8 && plan.deadline == 0 => {
+            let Some(bytes) = read(space,plan.address,8) else { return err(wire::RANGE); };
+            if bytes[..8] != *b"ready-v1" { return err(DENIED); }
+            data = *b"ready-v1";
+        }
+        wire::RECV if plan.subject == grant.local.recv && plan.bytes == 64 => (),
+        _ => return err(DENIED),
+    }
+    exchange(g,n,n+1,&plan,data)
+}

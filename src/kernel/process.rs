@@ -1,7 +1,7 @@
 #![no_std]
 
-// Single-BSP ownership of a private process task. Only explicit built-ins
-// have an execution admission. No process principal or kernel address in a
+// Single-BSP ownership of a private process task. Only explicitly admitted
+// roles may execute. No process principal or kernel address in a
 // caller-visible result. See process.h for the trusted entry contract.
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 
@@ -29,7 +29,12 @@ mod native_arch;
 #[cfg(all(os_native_gate, target_arch = "x86_64"))]
 #[path = "../arch/x86_64/native_frame.rs"]
 pub mod native_frame;
+#[cfg(os_installed_init)]
+mod process_init;
 
+#[cfg(os_installed_init)]
+const CAPACITY: usize = process_init::PROCESS_SLOTS;
+#[cfg(not(os_installed_init))]
 const CAPACITY: usize = 4;
 const SUPERVISOR: u64 = 0; // Permanent console only, not a process ID.
 const OK: u32 = 0;
@@ -108,6 +113,10 @@ struct Record {
     entry: Option<Entry>, reason: u32, value: u32,
     #[cfg(os_native_context)]
     native_bytes: u32, // zero unless the v1 record was committed to this space
+    #[cfg(os_installed_init)]
+    initial: bool,
+    #[cfg(os_installed_init)]
+    worker: u32, // fixed MRDSYS role, never selected by argv
     #[cfg(os_native_gate)]
     clock: bool, // explicit admission, never inferred from a name, ELF or callback
     #[cfg(os_native_wait_diag)]
@@ -122,6 +131,8 @@ impl Record {
     fn executable(&self) -> bool {
         #[cfg(os_native_wait_diag)]
         if self.family.role.is_program() { return true; }
+        #[cfg(os_installed_init)]
+        if self.initial || self.worker != 0 { return true; }
         self.clock
     }
     fn owned_by(&self, owner: *const c_void) -> bool {
@@ -135,6 +146,10 @@ const EMPTY: Record = Record {
     pid: 0, parent: 0, task: 0, principal: 0, space: 0, entry: None, reason: 0, value: 0,
     #[cfg(os_native_context)]
     native_bytes: 0,
+    #[cfg(os_installed_init)]
+    initial: false,
+    #[cfg(os_installed_init)]
+    worker: 0,
     #[cfg(os_native_gate)]
     clock: false,
     #[cfg(os_native_wait_diag)]
@@ -146,6 +161,8 @@ const EMPTY: Record = Record {
 };
 struct Store {
     issued: u64, slots: [Record; CAPACITY],
+    #[cfg(os_installed_init)]
+    first: process_init::Ledger,
     #[cfg(os_native_sessions)]
     sessions: native_sessions::Ledger,
     #[cfg(os_native_context)]
@@ -159,6 +176,8 @@ struct Bsp(UnsafeCell<Store>);
 unsafe impl Sync for Bsp {}
 static BSP: Bsp = Bsp(UnsafeCell::new(Store {
     issued: 0, slots: [EMPTY; CAPACITY],
+    #[cfg(os_installed_init)]
+    first: process_init::Ledger::EMPTY,
     #[cfg(os_native_sessions)]
     sessions: native_sessions::Ledger::new(),
     #[cfg(os_native_context)]
@@ -382,6 +401,10 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
                      entry, reason: NO_RETURN, value: 0,
                      #[cfg(os_native_context)]
                      native_bytes,
+                     #[cfg(os_installed_init)]
+                     initial: false,
+                     #[cfg(os_installed_init)]
+                     worker: 0,
                      #[cfg(os_native_gate)]
                      clock,
                      #[cfg(os_native_wait_diag)]
@@ -453,6 +476,10 @@ pub extern "C" fn os_process_poll_v1() -> bool {
     let Some((i, r)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.task == task)
         else { invariant(); };
     let (pid, parent) = (r.pid, r.parent);
+    #[cfg(os_installed_init)]
+    if r.initial { s.first.detach(r); }
+    #[cfg(os_installed_init)]
+    if r.worker != 0 { s.first.workers.detach(r); }
     #[cfg(os_native_sessions)]
     s.sessions.detach(i, r);
     #[cfg(os_native_handles)]

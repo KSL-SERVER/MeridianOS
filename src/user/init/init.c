@@ -230,6 +230,37 @@ static uint32_t drain(struct run *s, uint32_t rc)
     return rc;
 }
 
+/* The D-028 header carries the five ordinary local indices. The fixed
+ * init profile also receives three groups of five local indices as
+ * argv, not identity, tokens or a pointer to kernel storage. No number
+ * can authorize any operation; the kernel checks its own live table. */
+static int startup_indices(const uint8_t *data, uint32_t bytes,
+                           struct meridian_start_result_v1 name, Binding *out)
+{
+    static const char init[] = "/sbin/init";
+    if (name.argc != 1 + 5 * MRD_INIT_COUNT || name.envc ||
+        name.length != sizeof init - 1 || meridian_memcmp_v1(data + name.offset, init, name.length))
+        return 0;
+    for (size_t i = 0; i < MRD_INIT_COUNT; ++i) {
+        uint64_t group[5];
+        for (size_t j = 0; j < 5; ++j) {
+            struct meridian_start_result_v1 a = meridian_start_arg_v1(data, bytes, 1 + 5 * i + j);
+            if (a.status || a.length != 16) return 0;
+            uint64_t value = 0;
+            for (size_t k = 0; k < a.length; ++k) {
+                unsigned c = data[a.offset + k];
+                if (c >= '0' && c <= '9') c -= '0';
+                else if (c >= 'a' && c <= 'f') c -= 'a' - 10;
+                else return 0;
+                value = (value << 4) | c;
+            }
+            group[j] = value;
+        }
+        out[i] = (Binding){group[0], group[1], group[2], group[3], group[4]};
+    }
+    return 1;
+}
+
 #define BIT(op) (UINT64_C(1) << MERIDIAN_NATIVE_##op##_V1)
 
 uint32_t mrd_init_v1(const Entry *entry, uint32_t bytes, const Binding *bindings)
@@ -247,6 +278,9 @@ uint32_t mrd_init_v1(const Entry *entry, uint32_t bytes, const Binding *bindings
     Reply pid = call(MERIDIAN_NATIVE_PID_V1, 0, 0, 0, 0);
     if (pid.status || pid.value != entry->pid) return MRD_INIT_IDENTITY;
 
+    Binding local[MRD_INIT_COUNT];
+    if (!bindings && startup_indices((const uint8_t *)entry + sizeof *entry,
+                                    bytes - sizeof *entry, name, local)) bindings = local;
     uint32_t rc = check_bindings(&entry->handles, bindings);
     if (!rc && (info.value & needed) != needed) rc = MRD_INIT_ABI;
     if (!rc) {

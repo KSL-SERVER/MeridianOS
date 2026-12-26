@@ -65,6 +65,44 @@ override mrd_program_pins = set -eu; \
 .PHONY: mrd-program-force
 $(MRD_BOOT)/reader.rs.obj: src/kernel/installed_programs.rs src/kernel/early_plan.rs \
                            src/resources/installed_pins.rs $(MRD_PROGRAM_FILES) mrd-program-force
+
+# D-029 first process: separate objects, never built into Live or the
+# maintenance PE. Preserve the optional native profiles of this build.
+ifeq ($(NATIVE_GATE)$(SERVICE_TASKS),11)
+MRD_BOOT_REPLACED += $(addprefix $(BUILD)/obj/src/kernel/,scheduler.c.obj process.rs.obj user_space.rs.obj ipc.rs.obj)
+MRD_BOOT_C += $(MRD_BOOT)/scheduler.obj
+MRD_BOOT_SYSTEM += $(MRD_BOOT)/process.obj $(MRD_BOOT)/space.obj $(MRD_BOOT)/ipc.obj
+$(MRD_BOOT)/scheduler.obj: src/kernel/scheduler.c
+$(MRD_BOOT_C): private CFLAGS += -DOS_INSTALLED_FIRST=1
+$(MRD_BOOT)/ipc.obj: src/kernel/ipc.rs $(SHELL_CONFIG) $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes -C opt-level=s \
+	    --cfg os_installed_init $(if $(filter 1,$(IPC_EVENTS)),--cfg os_ipc_events) \
+	    $(if $(filter 1,$(IPC_WRITABLE)),--cfg os_ipc_writable) \
+	    $(if $(filter 1,$(IPC_DISCOVERY)),--cfg os_ipc_discovery) \
+	    $(if $(filter 1,$(IPC_RECV_WORKER)),--cfg os_ipc_recv_worker) $< -o $@
+MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes -C opt-level=s \
+                 --cfg os_installed_init --cfg os_native_context --cfg os_native_gate --cfg os_service_tasks \
+                 $(if $(filter 1,$(NATIVE_HANDLES)),--cfg os_native_handles) \
+                 $(if $(filter 1,$(NATIVE_WAIT_IPC)),--cfg os_native_wait_ipc) \
+                 $(if $(filter 1,$(NATIVE_STREAMS)),--cfg os_native_streams)
+$(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/kernel/process_init_calls.rs \
+                       src/kernel/installed_children.rs src/kernel/installed_child_io.rs \
+                       src/kernel/installed_storage_ipc.rs \
+                       src/kernel/init_values.rs src/resources/installed_pins.rs $(RES_RULES) \
+                       $(BUILD)/obj/src/kernel/process.rs.obj $(MRD_PROGRAM_FILES) mrd-program-force
+	@mkdir -p '$(@D)'
+	$(mrd_program_pins) \
+	MERIDIAN_NATIVE_CLOCK='$(abspath $(BUILD)/native-clock.elf)' \
+	MERIDIAN_NATIVE_PARENT='$(abspath $(BUILD)/native-parent.elf)' \
+	MERIDIAN_NATIVE_CHILD='$(abspath $(BUILD)/native-child.elf)' \
+	$(RUSTC) $(MRD_INIT_RUST) $(if $(filter 1,$(NATIVE_WAIT_DIAG)),--cfg os_native_wait_diag) \
+	    $(if $(filter 1,$(NATIVE_SESSIONS)),--cfg os_native_sessions) $< -o $@
+$(MRD_BOOT)/space.obj: src/kernel/user_space.rs src/kernel/init_values.rs \
+                     $(BUILD)/obj/src/kernel/user_space.rs.obj $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) $(MRD_INIT_RUST) $< -o $@
+endif
 endif
 MRD_BOOT_HASH := $(addprefix $(BUILD)/obj/src/vendor/bearssl/,dec32be.c.obj enc32be.c.obj sha2small.c.obj notice.S.obj)
 DEPS += $(MRD_BOOT_C:.obj=.d) $(MRD_BOOT_HASH:.obj=.d)

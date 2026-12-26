@@ -92,6 +92,40 @@ static void missing_programs(uint32_t present) {
     os_log("\n");
 }
 
+#if OS_INSTALLED_FIRST
+#include "../../kernel/process_init.h"
+
+/* Absence of the permanent authorities is the normal result for this
+ * catalog. A published main task does not imply service readiness. */
+static bool start_init(void) {
+    const struct os_process_start_v1 p = os_process_installed_init_v1();
+    if (p.status != OS_PROCESS_OK) {
+        os_log("INSTALLED: init not published; status="); os_log_uint(p.status); os_log("\n");
+        return false;
+    }
+    os_log("INSTALLED: init task scheduled; awaiting service outcome\n");
+    for (;;) {
+        (void)os_process_poll_v1();
+        os_process_init_poll_v1();
+        const struct os_process_wait_v1 result = os_process_wait_v1(p.pid, 0);
+        if (result.status == OS_PROCESS_PENDING || result.status == OS_PROCESS_RETRY) {
+            os_thread_yield();
+            continue;
+        }
+        if (result.status != OS_PROCESS_OK) os_panic("installed init ownership lost");
+        os_installed_stop_v1();
+        while (!os_process_installed_drained_v1()) {
+            (void)os_process_poll_v1();
+            os_process_init_poll_v1();
+            os_thread_yield();
+        }
+        os_log("INSTALLED: init departed; reason="); os_log_uint(result.reason);
+        os_log(" code="); os_log_uint(result.value); os_log("; stopped\n");
+        return true;
+    }
+}
+#endif
+
 /* This boot catalog has no runtime service grants. Neither a valid ELF
  * nor a build match is an authorization to execute it. */
 static void inspect_programs(void) {
@@ -116,6 +150,9 @@ static void inspect_programs(void) {
     } else {
         os_log("INSTALLED: ROOT static ELF and build matched: init mountd deviced logind mrdsh\n");
         os_log("INSTALLED: storage queries checked: mounts and device; no process delivery\n");
+#if OS_INSTALLED_FIRST
+        if (r.elf == OS_INSTALLED_PROGRAMS && start_init()) return;
+#endif
     }
     os_log("INSTALLED: no service grants; launch denied\n");
     os_log("INSTALLED: storage view only; no services; stopped\n");

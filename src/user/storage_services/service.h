@@ -82,8 +82,14 @@ bool mrd_storage_matches_v1(const struct mrd_storage_binding_v1 *binding,
 /* SysV adapter. All buffers are borrowed only for this call. */
 struct meridian_native_reply_v1 mrd_storage_call_v1(const struct meridian_native_call_v1 *request);
 
-/* Single run on a stable, complete entry and immutable private binding
- * (NULL in the current startup adapter). Caller must EXIT on return. */
+/* Actual D-028 entry. Fetches a single kernel-issued record on the
+ * non-delegable reader slot. The adapter must EXIT on return. */
+uint32_t mrd_storage_entry_v1(const struct meridian_native_entry_v1 *entry, uint32_t bytes);
+
+#ifndef MRD_STORAGE_ELF
+/* Direct core for a trusted in-process caller with a stable binding.
+ * No automatic discovery on NULL. Not compiled into either program. */
 uint32_t mrd_storage_v1(const struct meridian_native_entry_v1 *entry, uint32_t bytes,
                         const struct mrd_storage_binding_v1 *binding);
+#endif
 #endif

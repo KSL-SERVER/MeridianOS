@@ -18,6 +18,15 @@ _Static_assert(MRD_STORAGE_ENTRY == 1 &&
                "exit adapter");
 _Static_assert(offsetof(Sample, body) == 48 && sizeof(Sample) <= MERIDIAN_NATIVE_IO_BYTES_V1,
                "bounded query");
+_Static_assert(sizeof(Binding) == 160 && offsetof(Binding, view) == 32 &&
+               offsetof(Binding, role) == 56 && offsetof(Binding, expected) == 64 &&
+               sizeof(struct mrd_storage_disk_v1) == 24 &&
+               sizeof(Binding) <= MERIDIAN_NATIVE_IO_BYTES_V1, "binding wire layout");
+
+/* Local lookup key in the installed storage role only. The kernel must
+ * authorize the current main task and projection before exposing a byte.
+ * Neither the key nor the returned record is a transferable capability. */
+enum { QUERY_READER = 1 };
 
 static Reply call(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 {
@@ -53,11 +62,15 @@ static void report(uint64_t error, const char *s)
     }
 }
 
+static bool channels(const Handles *h)
+{
+    return !h->input && !h->output && h->error && h->send && h->recv &&
+           h->error != h->send && h->error != h->recv && h->send != h->recv;
+}
+
 static uint32_t check_binding(const Handles *h, const Binding *b)
 {
-    if (h->input || h->output || !h->error || !h->send || !h->recv ||
-        h->error == h->send || h->error == h->recv || h->send == h->recv)
-        return MRD_STORAGE_CHANNELS;
+    if (!channels(h)) return MRD_STORAGE_CHANNELS;
     if (!b || !b->reader || b->reader == h->error || b->reader == h->send ||
         b->reader == h->recv || !b->view || !b->inventory || !b->disk ||
         b->role != mrd_storage_role_v1 ||
@@ -74,6 +87,29 @@ static bool clock_now(uint64_t *floor)
     if (r.status || r.value < *floor) return false;
     *floor = r.value;
     return true;
+}
+
+/* An initial READ returns the independent deployment expectations, not
+ * an observation. Never complete a partial binding with a second READ or
+ * bootstrap from the first sample. The provider rechecks every operation. */
+static uint32_t acquire(Binding *out, uint32_t hz, uint64_t *floor)
+{
+    if (!clock_now(floor) || *floor >= UINT64_MAX - hz) return MRD_STORAGE_CLOCK;
+    const uint64_t end = *floor + hz;
+    meridian_memset_v1(out, 0, sizeof *out);
+    Reply r = call(MERIDIAN_NATIVE_READ_V1, QUERY_READER, (uintptr_t)out, sizeof *out, end);
+    if (r.status == MERIDIAN_NATIVE_CANCELLED_V1 && !r.value) return MRD_STORAGE_CANCELLED;
+    if (r.status == MERIDIAN_NATIVE_TIMEOUT_V1 && !r.value) return MRD_STORAGE_CLOCK;
+    if (r.status || r.value != sizeof *out || out->reader != QUERY_READER)
+        return MRD_STORAGE_PROVIDER;
+    if (!clock_now(floor) || *floor >= end) return MRD_STORAGE_CLOCK;
+    if (mrd_storage_role_v1 == MRD_STORAGE_DEVICE) {
+        const uint8_t *bytes = (const uint8_t *)out;
+        for (size_t i = offsetof(Binding, expected) + sizeof out->expected.device;
+             i < sizeof *out; ++i)
+            if (bytes[i]) return MRD_STORAGE_PROVIDER;
+    }
+    return 0;
 }
 
 #define CONTINUE UINT32_MAX
@@ -95,7 +131,8 @@ static uint32_t control(uint64_t handle, uint64_t end, bool running)
     return MRD_STORAGE_CONTROL;
 }
 
-static uint32_t observe(const Binding *b, uint64_t sequence, uint64_t end, uint64_t *floor)
+static uint32_t observe(const Binding *b, uint64_t sequence, uint64_t end, uint64_t *floor,
+                        bool whole)
 {
     Sample s;
     meridian_memset_v1(&s, 0, sizeof s);
@@ -104,7 +141,8 @@ static uint32_t observe(const Binding *b, uint64_t sequence, uint64_t end, uint6
     while (left) {
         Reply r = call(MERIDIAN_NATIVE_READ_V1, b->reader, (uintptr_t)p, left, end);
         if (r.status == MERIDIAN_NATIVE_CANCELLED_V1 && !r.value) return MRD_STORAGE_CANCELLED;
-        if (r.status || !r.value || r.value > left) return MRD_STORAGE_IO;
+        if (r.status || !r.value || r.value > left || (whole && r.value != left))
+            return MRD_STORAGE_IO;
         left -= r.value;
         p += r.value;
     }
@@ -119,15 +157,14 @@ static uint32_t observe(const Binding *b, uint64_t sequence, uint64_t end, uint6
     return CONTINUE;
 }
 
-static uint32_t serve(const Binding *b, uint32_t hz)
+static uint32_t serve(const Binding *b, uint32_t hz, uint64_t floor, bool whole)
 {
     static const char ready[] = "ready-v1";
-    uint64_t floor = 0;
     for (uint64_t sequence = 1; sequence; ++sequence) {
         uint32_t rc = control(b->stop_recv, 0, sequence != 1);
         if (rc != CONTINUE) return rc;
         if (!clock_now(&floor) || floor >= UINT64_MAX - hz) return MRD_STORAGE_CLOCK;
-        rc = observe(b, sequence, floor + hz, &floor);
+        rc = observe(b, sequence, floor + hz, &floor, whole);
         if (rc != CONTINUE) return rc;
         /* Do not advertise if even the first finite control wait would
          * overflow after time spent reading the observation. */
@@ -149,7 +186,7 @@ static uint32_t serve(const Binding *b, uint32_t hz)
 
 #define BIT(op) (UINT64_C(1) << MERIDIAN_NATIVE_##op##_V1)
 
-uint32_t mrd_storage_v1(const Entry *entry, uint32_t bytes, const Binding *binding)
+static uint32_t run(const Entry *entry, uint32_t bytes, const Binding *binding, bool fetch)
 {
     if (!entry || ((uintptr_t)entry & 15) || bytes < sizeof *entry ||
         !meridian_native_entry_valid_v1(entry, bytes)) return MRD_STORAGE_ENTRY;
@@ -169,9 +206,21 @@ uint32_t mrd_storage_v1(const Entry *entry, uint32_t bytes, const Binding *bindi
     if (pid.status || pid.value != entry->pid) return MRD_STORAGE_IDENTITY;
 
     const Handles *h = &entry->handles;
+    Binding issued;
+    uint64_t floor = 0;
+    if (fetch) {
+        if (!channels(h) || h->error == QUERY_READER || h->send == QUERY_READER ||
+            h->recv == QUERY_READER) return MRD_STORAGE_CHANNELS;
+        if ((info.value & needed) != needed) return MRD_STORAGE_ABI;
+        uint32_t result = acquire(&issued, entry->tick_hz, &floor);
+        if (result) return result;
+        binding = &issued;
+    }
     uint32_t rc = check_binding(h, binding);
+    /* Don't try even stderr until its binding was verified. */
+    if (fetch && rc) return rc;
     if (!rc && (info.value & needed) != needed) rc = MRD_STORAGE_ABI;
-    if (!rc) rc = serve(binding, entry->tick_hz);
+    if (!rc) rc = serve(binding, entry->tick_hz, floor, fetch);
     if (rc && (info.value & BIT(WRITE)) && h->error && h->error != h->input &&
         h->error != h->output && h->error != h->send && h->error != h->recv &&
         (!binding || (h->error == binding->error && h->error != binding->reader &&
@@ -181,3 +230,15 @@ uint32_t mrd_storage_v1(const Entry *entry, uint32_t bytes, const Binding *bindi
     }
     return rc;
 }
+
+uint32_t mrd_storage_entry_v1(const Entry *entry, uint32_t bytes)
+{
+    return run(entry, bytes, NULL, true);
+}
+
+#ifndef MRD_STORAGE_ELF
+uint32_t mrd_storage_v1(const Entry *entry, uint32_t bytes, const Binding *binding)
+{
+    return run(entry, bytes, binding, false);
+}
+#endif

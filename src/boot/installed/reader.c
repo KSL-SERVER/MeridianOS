@@ -137,6 +137,37 @@ struct os_process_start_v1 os_installed_borrow_init_v1(os_installed_init_v1 laun
     return result;
 }
 
+extern bool os_installed_lend_child_v1(struct os_storage_epoch_v1, uint64_t,
+                                       uint32_t, os_installed_child_stage_v1);
+static bool borrow_program(struct os_storage_epoch_v1 epoch, uint64_t init_pid,
+                           uint32_t role, os_installed_child_stage_v1 stage) {
+    const uint32_t size = offsetof(struct os_vfs_module_v1, write_file_path);
+    struct os_module_ref_v1 ref;
+    if (!stage || !init_pid || !epoch.view || !epoch.inventory ||
+        !os_scheduler_service_context_v1() ||
+        os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1, size, &ref) != OS_MODULE_OK)
+        return false;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    const bool staged = vfs->abi.size == size && vfs->open_path == os_vfs_open_installed_v1 &&
+                        os_installed_lend_child_v1(epoch, init_pid, role, stage);
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK || !os_installed_storage_epoch_v1().view) {
+        os_installed_stop_v1();
+        os_vfs_reset_v1();
+        return false; /* the ledger still owns an unpublished staging map */
+    }
+    return staged;
+}
+
+bool os_installed_borrow_child_v1(struct os_storage_epoch_v1 epoch, uint64_t init_pid,
+                                  uint32_t role, os_installed_child_stage_v1 stage) {
+    return (role == 6 || role == 3 || role == 5) && borrow_program(epoch, init_pid, role, stage);
+}
+
+bool os_installed_borrow_shell_v1(struct os_storage_epoch_v1 epoch, uint64_t init_pid,
+                                  os_installed_child_stage_v1 stage) {
+    return borrow_program(epoch, init_pid, 1, stage);
+}
+
 bool os_boot_storage_step_v1(void) {
     struct os_module_ref_v1 ref;
     const uint32_t size = offsetof(struct os_vfs_module_v1, write_file_path);

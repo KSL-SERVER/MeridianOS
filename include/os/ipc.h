@@ -8,8 +8,15 @@
  * not credentials, and must never be exposed as such or passed from users.
  * Each principal must be explicitly retired by its kernel lifecycle owner.
  * No calls block, allocate, or borrow caller memory beyond the call. */
-enum { OS_IPC_PRINCIPALS_V1 = 16, OS_IPC_ENDPOINTS_V1 = 8, OS_IPC_DEPTH_V1 = 8,
-       OS_IPC_BYTES_V1 = 64 };
+enum {
+    OS_IPC_PRINCIPALS_V1 = 16,
+#if OS_INSTALLED_FIRST
+    OS_IPC_ENDPOINTS_V1 = 16, /* private installed-kernel object only */
+#else
+    OS_IPC_ENDPOINTS_V1 = 8,
+#endif
+    OS_IPC_DEPTH_V1 = 8, OS_IPC_BYTES_V1 = 64
+};
 enum { OS_IPC_SEND_V1 = 1, OS_IPC_RECV_V1 = 2 };
 enum {
     OS_IPC_OK = 0, OS_IPC_CONTEXT = 1, OS_IPC_INVALID = 2, OS_IPC_STALE = 3,

@@ -90,6 +90,11 @@ impl Scratch {
         let handles = wire::Handles { input: 0, output: 0, error: 0, send: 0, recv: 0 };
         #[cfg(os_native_handles)]
         let handles = local.unwrap_or(handles);
+        self.stage_bound(space, pid, input, handles)
+    }
+
+    pub(super) unsafe fn stage_bound(&mut self, space: Space, pid: u64, input: Input,
+                                    handles: wire::Handles) -> Result<u32, u32> {
         let binding = Binding { pid, tick_hz: os_process_tick_hz_v1, reserved: 0, handles };
         let prepared = os_native_prepare_v1(binding, input.start, input.bytes,
                                              self.0.as_mut_ptr(), CAPACITY as u32);
@@ -132,8 +137,8 @@ pub unsafe extern "C" fn os_process_native_prepare_v1(
     create(image, bytes, continuation, ptr::null(), Some(Input::plain(start, start_bytes)))
 }
 
-// Only a prepared, running, non-service worker. Neither arguments nor the
-// copied startup header supply identity. Recheck the space on each use.
+// Only a prepared running worker outside the private kernel service
+// bridge. Recheck its space on each use; never trust argv or the header.
 pub(super) fn current(g: &mut Guard) -> Option<(&mut Record, Layout)> {
     if g.supervisor { return None; }
     let task = g.task;
@@ -164,6 +169,20 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     if r.executable() != _gate { return error(wire::DENIED); }
     let plan = unsafe { os_native_decode_v1(call) };
     if plan.status != wire::OK { return error(plan.status); }
+    #[cfg(os_installed_init)]
+    if r.initial {
+        if !crate::process_init::active(&mut g) { return error(wire::DENIED); }
+        if !matches!(plan.operation, wire::PID | wire::TICKS | wire::EXIT) {
+            return crate::process_init::dispatch(&mut g, call, plan);
+        }
+    } else if r.worker != 0 {
+        if !crate::process_init::children::active(&mut g) { return error(wire::DENIED); }
+        if !matches!(plan.operation, wire::PID | wire::TICKS | wire::EXIT) {
+            return crate::process_init::children::dispatch(&mut g, call, plan);
+        }
+    }
+    #[cfg(os_installed_init)]
+    let Some(r) = g.bound() else { return error(wire::DENIED); };
     #[cfg(os_native_wait_diag)]
     if r.family.role.is_program() {
         match plan.operation {
@@ -221,7 +240,7 @@ impl Usage {
 }
 
 #[cfg(os_native_gate)]
-mod builtin {
+pub(super) mod builtin {
     use super::*;
     use crate::{invariant, native_arch::CLOCK, native_frame::{self, Frame}};
     pub(super) const UNAVAILABLE: u32 = 0x102;
@@ -232,7 +251,7 @@ mod builtin {
     }
 
     // No image or callback parameter. Only this registration can set the
-    // execution bit. The generic preparation path never inherits it.
+    // clock bit. The generic preparation path never inherits it.
     #[no_mangle]
     pub extern "C" fn os_process_native_clock_v1() -> Start {
         static ARGS: &[u8] = b"\x01\0\x0f\0\x01\0\0\0\x05\0clock";
@@ -264,7 +283,7 @@ mod builtin {
         unsafe { os_thread_exit() }
     }
 
-    pub(super) unsafe extern "C" fn run() -> u32 {
+    pub(crate) unsafe extern "C" fn run() -> u32 {
         let mut g = guard();
         let Some((r, layout)) = current(&mut g) else { drop(g); stop(UNAVAILABLE); };
         if !r.executable() { invariant(); }
@@ -279,6 +298,14 @@ mod builtin {
             if !r.executable() || r.reason != NO_RETURN || r.entry.is_some() || !r.owned_by(ptr::null()) ||
                 !valid_size(r.native_bytes) || r.pid == 0 || r.principal == 0 { invariant(); }
             let space = sealed(i, r.space);
+            #[cfg(os_installed_init)]
+            let approved = if r.initial { crate::process_init::active(&mut g) }
+                else { r.worker == 0 || crate::process_init::children::active(&mut g) };
+            #[cfg(os_installed_init)]
+            if !approved {
+                drop(g);
+                stop(UNAVAILABLE);
+            }
             // No store borrow across execution. The guard pins this worker
             // until the HAL returns and the manager revokes activation.
             let result = os_user_space_native_turn_v1(space, task, &mut frame);

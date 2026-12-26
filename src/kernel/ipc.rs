@@ -2,7 +2,9 @@
 use core::{cell::UnsafeCell, ffi::c_char, mem::size_of, ptr};
 
 const PRINCIPALS: usize = 16;
-const ENDPOINTS: usize = 8;
+// The installed supervisor and its three services can occupy eight
+// directional endpoints before any session channel is granted.
+const ENDPOINTS: usize = if cfg!(os_installed_init) { 16 } else { 8 };
 const DEPTH: usize = 8;
 const BYTES: usize = 64;
 const OK: u32 = 0;

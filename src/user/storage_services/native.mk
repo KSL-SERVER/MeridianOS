@@ -12,14 +12,15 @@ native-storage-services: native-mountd native-deviced
 native-mountd: $(BUILD)/native-mountd/mountd
 native-deviced: $(BUILD)/native-deviced/deviced
 
-# Reuse init's D-028 adapter (including its explicit NULL private argument).
-# Only the two process-local symbol names differ. Do not link the init core.
+# Reuse the D-028 adapter. The storage entry takes only the start record
+# and its length. No private binding pointer crosses the startup boundary.
 $(STORAGE_OUT)/entry.o: src/user/x86_64/init.S $(STORAGE_USER)/native.mk Makefile
 	@mkdir -p "$(@D)"
-	$(CLANG) --target=$(SDK_TARGET) -Dmrd_init_v1=mrd_storage_v1 \
+	$(CLANG) --target=$(SDK_TARGET) -Dmrd_init_v1=mrd_storage_entry_v1 \
 	    -Dmrd_init_call_v1=mrd_storage_call_v1 -c "$<" -o "$@"
 
 $(STORAGE_OUT)/service.o: $(STORAGE_USER)/service.c
+$(STORAGE_OUT)/service.o: private STORAGE_FLAGS += -DMRD_STORAGE_ELF=1
 $(STORAGE_OUT)/mountd.o: $(STORAGE_USER)/mountd.c
 $(STORAGE_OUT)/deviced.o: $(STORAGE_USER)/deviced.c
 $(STORAGE_OUT)/bytes.o: sdk/src/bytes.c

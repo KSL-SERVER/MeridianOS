@@ -33,7 +33,7 @@ enum {
 struct meridian_native_reply_v1 mrd_init_call_v1(const struct meridian_native_call_v1 *request);
 
 /* One run only. Pass the complete, stable, aligned entry and either NULL
- * or MRD_INIT_COUNT dedicated, fresh pairs of channels and image handles.
+ * for the installed argv format or MRD_INIT_COUNT predecoded local groups.
  * The caller must exit immediately on return. UNREAPED requires external
  * supervision; it never means that all children have stopped. */
 uint32_t mrd_init_v1(const struct meridian_native_entry_v1 *entry, uint32_t bytes,

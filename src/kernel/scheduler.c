@@ -213,7 +213,11 @@ static bool prepare(struct thread *t, unsigned slot, const char *name, os_thread
 __attribute__((noinline))
 static os_thread_id publish(struct thread_group *g, struct thread *t) {
     const unsigned index = t->slot % GROUP_SLOTS;
-    t->id = next_id++;
+#if OS_INSTALLED_FIRST
+    // Only the private, still-invisible init reservation already has an ID.
+    if (!t->id)
+#endif
+        t->id = next_id++;
     g->slots[index] = t;
     g->occupied |= UINT32_C(1) << index;
     if (t->slot >= FIRST_WORKER) worker_stack_pages += (unsigned)t->stack.pages;
@@ -637,6 +641,82 @@ os_thread_id os_scheduler_native_start_v1(struct os_user_space_v1 space) {
     }
     return task;
 }
+
+#if OS_INSTALLED_FIRST
+/* One permanent-console transaction, entirely under its single guard.
+ * Reserve a real stack, native association and never-reused task ID but
+ * do not put the task in a runnable group until every grant is committed.
+ * A refused request must be invisible even to a scheduler snapshot. */
+static struct thread *pending_init;
+static uint32_t pending_role;
+
+os_thread_id os_scheduler_installed_reserve_v1(struct os_user_space_v1 space, uint32_t role) {
+    const char *name = role == 1 ? "mrdsh" : role == 4 ? "init" : role == 6 ? "mountd" :
+                       role == 3 ? "deviced" : role == 5 ? "logind" : NULL;
+    if (!name) return 0;
+    if (current != &systems[CONSOLE] || !os_thread_can_park_v1() ||
+        pending_init || !space.owner || !space.token || !next_id ||
+        worker_stack_pages > OS_WORKER_STACK_PAGES_V1 - OS_STACK_MIN_PAGES_V1) return 0;
+    os_interrupts_disable();
+    const uint32_t free = ~initial_group.occupied;
+    struct thread *t = free ? os_slab_alloc_locked_v1(sizeof *t) : NULL;
+    if (t && prepare(t, (unsigned)__builtin_ctz(free), name, process_entry,
+                     NULL, OS_PRIORITY_NORMAL, OS_STACK_MIN_PAGES_V1)) {
+        t->id = next_id++;
+        t->native = space;
+        pending_init = t;
+        pending_role = role;
+    } else discard_locked(t, NULL);
+    os_arch_interrupts_enable_v1();
+    return pending_init ? pending_init->id : 0;
+}
+
+os_thread_id os_scheduler_init_reserve_v1(struct os_user_space_v1 space) {
+    return os_scheduler_installed_reserve_v1(space, 4);
+}
+
+/* Private D-029 console transactions. Idle or unrelated worker guards
+ * cannot inspect a parked service or authorize a deferred memory copy. */
+bool os_scheduler_installed_console_v1(void) {
+    return current == &systems[CONSOLE] && os_thread_can_park_v1();
+}
+
+bool os_scheduler_installed_parked_v1(os_thread_id task, struct os_user_space_v1 space,
+                                       const void *queue) {
+    if (!os_scheduler_installed_console_v1() || !task || !space.token || !space.owner || !queue)
+        return false;
+    os_interrupts_disable();
+    const struct thread *t = lookup(task);
+    const bool ok = t && t->entry == process_entry && t->state == PARKED &&
+                    t->deadline == UINT64_MAX && t->queue == queue && !t->mutex_wait &&
+                    t->native.token == space.token && t->native.owner == space.owner;
+    os_arch_interrupts_enable_v1();
+    return ok;
+}
+
+bool os_scheduler_init_reserved_v1(os_thread_id task, struct os_user_space_v1 space) {
+    const struct thread *t = pending_init;
+    return current == &systems[CONSOLE] && os_thread_can_park_v1() && t && task &&
+           t->id == task && t->native.token == space.token && t->native.owner == space.owner &&
+           t->state == READY && t->entry == process_entry && !t->dispatches &&
+           t->slot >= FIRST_WORKER && t->slot < GROUP_SLOTS && !thread_at(t->slot);
+}
+
+bool os_scheduler_installed_reserved_v1(os_thread_id task, struct os_user_space_v1 space, uint32_t role) {
+    return pending_role == role && os_scheduler_init_reserved_v1(task, space);
+}
+
+void os_scheduler_init_finish_v1(os_thread_id task, struct os_user_space_v1 space, bool commit) {
+    if (!os_scheduler_init_reserved_v1(task, space)) os_panic("init reservation lost");
+    os_interrupts_disable();
+    struct thread *t = pending_init;
+    pending_init = NULL;
+    pending_role = 0;
+    if (commit) publish(&initial_group, t);
+    else discard_locked(t, NULL);
+    os_arch_interrupts_enable_v1();
+}
+#endif
 
 /* Unlike the liveness query, this rejects even a queued EXITED task.
  * Only the permanent service removes a process record, under a guard,

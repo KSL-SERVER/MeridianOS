@@ -69,6 +69,10 @@ struct os_storage_epoch_v1 os_installed_storage_epoch_v1(void);
 /* Under a single process guard: same checked publication and a resident
  * ledger source. NOT authority to spawn a child or run a program. */
 bool os_installed_storage_committed_v1(struct os_storage_epoch_v1 epoch);
+/* Same single-guard requirement. Descriptive mount generations only;
+ * zero root on failure, zero home for layout A. Not a write lease. */
+struct os_storage_mounts_v1 { uint64_t root, home; };
+struct os_storage_mounts_v1 os_installed_storage_mounts_v1(struct os_storage_epoch_v1 epoch);
 
 /* One successful init loan per boot. Permanent console only, no guard.
  * The trusted launch routine may enter a process guard and observe the
@@ -77,6 +81,21 @@ bool os_installed_storage_committed_v1(struct os_storage_epoch_v1 epoch);
 typedef struct os_process_start_v1 (*os_installed_init_v1)(
     struct os_storage_epoch_v1, const uint8_t *, size_t);
 struct os_process_start_v1 os_installed_borrow_init_v1(os_installed_init_v1 launch);
+
+/* Private one-step handoff of an independently pinned MRDSYS service
+ * (mountd, deviced or logind). An active init PID and the expected epoch
+ * are additional constraints, never credentials. The resident ledger
+ * callback must independently match an actual parked request. Stage an
+ * inactive address space only; no publication until after VFS release. */
+typedef bool (*os_installed_child_stage_v1)(struct os_storage_epoch_v1,
+                                           uint32_t, const uint8_t *, size_t);
+bool os_installed_borrow_child_v1(struct os_storage_epoch_v1, uint64_t init_pid,
+                                  uint32_t role, os_installed_child_stage_v1);
+/* Separate fixed role 1, never selected through a service ticket. The
+ * registered launcher must independently approve the actual login,
+ * ordinary session and pending terminal reservation before staging. */
+bool os_installed_borrow_shell_v1(struct os_storage_epoch_v1, uint64_t init_pid,
+                                  os_installed_child_stage_v1);
 
 /* Permanent console, no guard. Process at most one pending request.
  * False: no dispatch; recheck the epoch before retrying. On media loss

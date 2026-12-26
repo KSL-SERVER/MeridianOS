@@ -25,6 +25,9 @@ mod arch;
 #[path = "../arch/x86_64/native_frame.rs"]
 pub mod native_frame;
 
+#[cfg(os_installed_init)]
+const SPACES: usize = init_values::PROCESS_SLOTS;
+#[cfg(not(os_installed_init))]
 const SPACES: usize = 4;
 const IMAGE_PAGES: usize = 64;
 const STACK_PAGES: usize = 4;
@@ -62,6 +65,8 @@ struct Slot {
     task: u64, // nonzero pins this generation until the scheduler retires its stack
     #[cfg(os_native_context)]
     reaper: *const c_void, // private ledger slot; not a scheduler or staging identity
+    #[cfg(os_installed_init)]
+    installed: u32, // independently approved MRDSYS role or zero
     #[cfg(os_native_gate)]
     admitted: bool, // generic prepared callbacks remain non-executable
     #[cfg(os_native_handles)]
@@ -96,6 +101,8 @@ static BSP: Bsp = Bsp(UnsafeCell::new(Store {
         task: 0,
         #[cfg(os_native_context)]
         reaper: ptr::null(),
+        #[cfg(os_installed_init)]
+        installed: 0,
         #[cfg(os_native_gate)]
         admitted: false,
         #[cfg(os_native_handles)]
@@ -193,6 +200,8 @@ unsafe fn destroy(handle: Handle, access: Access) -> bool {
         slot.map.discard();
         #[cfg(os_native_context)]
         { slot.task = 0; slot.reaper = ptr::null(); }
+        #[cfg(os_installed_init)]
+        { slot.installed = 0; }
         #[cfg(os_native_gate)]
         { slot.admitted = false; }
         #[cfg(os_native_handles)]
@@ -300,6 +309,104 @@ unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _ad
         { slot.streams = streams; }
     }
     task
+}
+
+#[cfg(os_installed_init)]
+mod init_values;
+
+// Init is neither a PTY session nor a diagnostic channel. Only its actual
+// sealed main task may receive one control message. Resolve both pages
+// before letting the nonblocking provider remove anything from its FIFO.
+#[cfg(os_installed_init)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_init_receive_v1(
+    handle: Handle, address: u64, request: *const init_values::Request, take: init_values::Perform,
+) -> init_values::Answer {
+    let err = |status| init_values::Answer { status, value: 0, data: [0; 64] };
+    if request.is_null() || !request.is_aligned() || !os_thread_can_park_v1() { return err(6); }
+    let r = &*request;
+    let owner = r.identity.owner;
+    if owner.space != handle.token || owner.task == 0 || r.op != 10 || r.bytes != 64 ||
+        !matches!(r.slot, 4 | 7 | 12 | 17) { return err(6); }
+    let Ok(span) = guarded(|s| {
+        let slot = s.find(handle, Access::Current(owner.task))?;
+        if slot.installed != 4 || !slot.admitted { return Err(PERMISSION); }
+        slot.map.copy_span(address, 64, true)
+    }) else { return err(4); };
+    let a = take(request);
+    if a.status == 0 {
+        if !(1..=64).contains(&a.value) { os_panic(c"init receive size".as_ptr()); }
+        span.write_message(&a.data, a.value as usize);
+    }
+    a
+}
+
+// Dedicated deployed-root transaction. A provisional task cannot run
+// before the process ledger commits; it does not borrow the clock hook.
+#[cfg(os_installed_init)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_init_seal_v1(
+    handle: Handle, owner: *const c_void, reaper: *const c_void, task: u64,
+) -> bool {
+    os_user_space_installed_seal_v1(handle, owner, reaper, task, 4)
+}
+
+#[cfg(os_installed_init)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_installed_seal_v1(
+    handle: Handle, owner: *const c_void, reaper: *const c_void, task: u64, role: u32,
+) -> bool {
+    extern "C" { fn os_scheduler_installed_reserved_v1(task: u64, handle: Handle, role: u32) -> bool; }
+    if !matches!(role, 3..=6) { return false; }
+    let sealed = Handle { owner, token: handle.token };
+    if owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
+        reaper == handle.owner || !os_thread_can_park_v1() ||
+        !os_scheduler_installed_reserved_v1(task, sealed, role) { return false; }
+    let Ok(slot) = (&mut *BSP.0.get()).find(handle, Access::Staging) else { return false; };
+    slot.handle = sealed;
+    slot.task = task;
+    slot.reaper = reaper;
+    slot.admitted = true;
+    slot.installed = role;
+    true
+}
+
+// A published immutable mapping can be checked while another worker
+// holds the BSP guard. This does not grant access to another task's bytes.
+#[cfg(os_installed_init)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_installed_live_v1(
+    handle: Handle, task: u64, role: u32,
+) -> bool {
+    if !os_thread_can_park_v1() || task == 0 || !matches!(role, 3..=6) { return false; }
+    let s = &*BSP.0.get();
+    s.active == NONE && s.slots.iter().any(|slot| slot.handle == handle && slot.task == task &&
+        slot.admitted && slot.installed == role && slot.map.intact())
+}
+
+// The parked task owns an immutable, sealed address space. No raw mapping
+// or Rust reference survives the VFS wait. Recheck even a short receive's
+// whole destination both before consuming anything and on final copy.
+#[cfg(os_installed_init)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_installed_output_v1(
+    handle: Handle, task: u64, role: u32, queue: *const c_void, address: u64,
+    capacity: u32, bytes: u32, source: *const u8,
+) -> bool {
+    extern "C" {
+        fn os_scheduler_installed_parked_v1(task: u64, handle: Handle, queue: *const c_void) -> bool;
+    }
+    if !(1..=184).contains(&capacity) || bytes > capacity || (bytes == 0) != source.is_null() ||
+       !os_scheduler_installed_parked_v1(task, handle, queue) ||
+       !os_user_space_installed_live_v1(handle, task, role) { return false; }
+    let Some(slot) = (&*BSP.0.get()).slots.iter().find(|s| s.handle == handle) else { return false; };
+    if slot.map.copy_span(address, capacity as usize, true).is_err() { return false; }
+    if bytes == 0 { return true; }
+    let Ok(span) = slot.map.copy_span(address, bytes as usize, true) else { return false; };
+    let mut temp = Buffer { data: [0; COPY_BYTES] };
+    ptr::copy_nonoverlapping(source, temp.data.as_mut_ptr(), bytes as usize);
+    span.write_from(&temp);
+    true
 }
 
 // Return only placement, never the root. Neither the staging diagnostic nor

@@ -43,8 +43,8 @@ pub(super) struct CopySpan {
 impl CopySpan {
     // The caller validated a full message's writable span and the prefix
     // length before entry. Never write padding past the delivered prefix.
-    #[cfg(os_native_handles)]
-    pub(super) unsafe fn write_message(&self, input: &[u8; super::native_delivery::BYTES],
+    #[cfg(any(os_native_handles, os_installed_init))]
+    pub(super) unsafe fn write_message(&self, input: &[u8; 64],
                                        bytes: usize) {
         for f in &self.fragments {
             if f.offset >= bytes || f.bytes == 0 { continue; }

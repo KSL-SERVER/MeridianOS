@@ -178,6 +178,8 @@ impl Registry {
             device: Digest(images[1].sha256),
         });
         INVENTORY.store(view.generation.inventory, Ordering::Relaxed);
+        ROOT_GEN.store(view.generation.root, Ordering::Relaxed);
+        HOME_GEN.store(view.generation.home, Ordering::Relaxed);
         REGISTERED.store(self.source.is_some(), Ordering::Relaxed);
         VIEW.store(view.generation.view, Ordering::Release);
     }
@@ -376,11 +378,20 @@ pub unsafe extern "C" fn os_installed_storage_source_v1(source: Source) -> bool 
     })
 }
 
+// Register the separate first-process issuer before any publication
+// attempt. Only the same permanent console can attempt publication.
+#[unsafe(no_mangle)]
+pub extern "C" fn os_installed_init_source_open_v1() -> bool {
+    (unsafe { os_scheduler_service_context_v1() }) && exclusive(false, |s| !s.attempted)
+}
+
 // One BSP, one publication and no rebind. The console serializes
 // updates. Readers are the permanent console or a single ledger guard,
 // never an IRQ. Do not borrow STORAGE again from a synchronous launcher.
 static VIEW: AtomicU64 = AtomicU64::new(0);
 static INVENTORY: AtomicU64 = AtomicU64::new(0);
+static ROOT_GEN: AtomicU64 = AtomicU64::new(0);
+static HOME_GEN: AtomicU64 = AtomicU64::new(0);
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
@@ -397,6 +408,14 @@ pub extern "C" fn os_installed_storage_epoch_v1() -> Epoch {
 pub extern "C" fn os_installed_storage_committed_v1(epoch: Epoch) -> bool {
     epoch.view != 0 && unsafe { os_thread_can_park_v1() } &&
         epoch == os_installed_storage_epoch_v1() && REGISTERED.load(Ordering::Relaxed)
+}
+
+#[repr(C)]
+pub struct Mounts { root: u64, home: u64 }
+#[unsafe(no_mangle)]
+pub extern "C" fn os_installed_storage_mounts_v1(epoch: Epoch) -> Mounts {
+    if !os_installed_storage_committed_v1(epoch) { return Mounts { root: 0, home: 0 }; }
+    Mounts { root: ROOT_GEN.load(Ordering::Relaxed), home: HOME_GEN.load(Ordering::Relaxed) }
 }
 
 #[repr(C)]
@@ -433,6 +452,37 @@ pub unsafe extern "C" fn os_installed_lend_init_v1(entry: Option<Launch>) -> Sta
         if result.reserved != 0 || (result.pid != 0) != (result.status == 0) { failed(); }
         state.registry.init_pid = result.pid;
         result
+    })
+}
+
+type Stage = unsafe extern "C" fn(Epoch, u32, *const u8, usize) -> bool;
+
+/// # Safety
+/// A resident stage callback with an independently verified pending init
+/// request. No user callback, retained image reference, path or rebinding.
+/// No task may be published here: VFS release is still fallible.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_lend_child_v1(
+    epoch: Epoch, init_pid: u64, role: u32, entry: Option<Stage>,
+) -> bool {
+    let index = match role { 1 => 0, 6 => 4, 3 => 1, 5 => 3, _ => return false };
+    if !os_scheduler_service_context_v1() || init_pid == 0 { return false; }
+    exclusive(false, |s| {
+        let (Some(stage), Some(pins), Some(view)) = (entry, s.registry.pins, &s.mounted)
+            else { return false; };
+        if s.registry.source.is_none() || s.registry.init_pid != init_pid ||
+            pins.epoch != epoch || epoch != os_installed_storage_epoch_v1() { return false; }
+        let images = IMAGES.0.get();
+        // Reacquire all five immutable files, not just the requested path.
+        // review() separately matches each slot to its build digest.
+        let paired = view.programs(&mut s.seals, &mut *images).is_some_and(|r| r.all_paired()) &&
+            view.check_storage(&mut s.seals) && epoch == os_installed_storage_epoch_v1() &&
+            Digest((*images)[2].sha256) == pins.init && ROLES[index].0 == role;
+        let image = &(*images)[index];
+        let staged = paired && stage(epoch, role, image.data.as_ptr(), image.len as usize);
+        images.write_bytes(0, 1);
+        if !paired { s.retire(); }
+        staged
     })
 }
 
