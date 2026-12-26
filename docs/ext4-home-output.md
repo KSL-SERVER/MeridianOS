@@ -30,3 +30,5 @@ rustc --edition=2021 --crate-type=rlib --crate-name=meridian_home \
 ```
 
 省去目标参数只编宿主库。可同时编入独立的 `os_ext4_first_slot`，不能与部署、Live 诊断或两页替换恢复混编。没有生产构建开关。
+
+另有[受限 HOME 输出提供方](home-provider.md)复核独立 GPT、账户槽、前台授权与刷盘，仍限离线普通文件盘。

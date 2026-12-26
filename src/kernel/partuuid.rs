@@ -4,6 +4,11 @@
 // visible rows and primary-only probe cannot establish global uniqueness.
 use core::{cell::UnsafeCell, slice, sync::atomic::{AtomicBool, Ordering}};
 
+#[cfg(all(os_home_provider, any(os_gpt_copy_diag, os_installed_system)))]
+compile_error!("HOME output provider requires a separate partition library");
+#[cfg(all(os_home_provider, not(any(os_gpt_copy_diag, os_installed_system))))]
+pub mod home_provider;
+
 #[cfg(os_gpt_copy_diag)]
 mod gpt_copy_diag;
 
