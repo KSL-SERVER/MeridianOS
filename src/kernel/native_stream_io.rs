@@ -75,3 +75,41 @@ pub unsafe extern "C" fn os_user_space_native_stream_v1(
         _ => err(TRANSPORT),
     }
 }
+
+// Only the fixed role-1 scheduler reservation from a post-login handoff.
+// A generic stream, service or diagnostic preparation cannot activate it.
+#[cfg(os_installed_init)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_shell_seal_v1(
+    handle: Handle, owner: *const core::ffi::c_void, reaper: *const core::ffi::c_void,
+    task: u64, streams: pty::Lease,
+) -> bool {
+    extern "C" {
+        fn os_scheduler_installed_reserved_v1(task: u64, handle: Handle, role: u32) -> bool;
+    }
+    let sealed = Handle { owner, token: handle.token };
+    if !streams.valid() || streams.local.contains(&0) ||
+        owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
+        reaper == handle.owner || !os_thread_can_park_v1() ||
+        !os_scheduler_installed_reserved_v1(task, sealed, 1) { return false; }
+    let Ok(slot) = (&mut *super::BSP.0.get()).find(handle, Access::Staging) else { return false; };
+    slot.handle = sealed;
+    slot.task = task;
+    slot.reaper = reaper;
+    slot.admitted = true;
+    slot.installed = 1;
+    slot.streams = streams;
+    true
+}
+
+#[cfg(os_installed_init)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_shell_live_v1(
+    handle: Handle, task: u64, session: u64, pty: u64,
+) -> bool {
+    if !os_thread_can_park_v1() || task == 0 || session == 0 || pty == 0 { return false; }
+    let s = &*super::BSP.0.get();
+    s.active == super::NONE && s.slots.iter().any(|slot| slot.handle == handle &&
+        slot.task == task && slot.installed == 1 && slot.admitted &&
+        slot.streams.session == session && slot.streams.generation == pty && slot.map.intact())
+}

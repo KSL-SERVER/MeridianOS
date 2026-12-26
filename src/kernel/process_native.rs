@@ -167,6 +167,8 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     let Some((r, _)) = current(&mut g) else { return error(wire::DENIED); };
     #[cfg(os_native_gate)]
     if r.executable() != _gate { return error(wire::DENIED); }
+    #[cfg(all(os_installed_init, os_native_streams))]
+    let shell = r.shell;
     let plan = unsafe { os_native_decode_v1(call) };
     if plan.status != wire::OK { return error(plan.status); }
     #[cfg(os_installed_init)]
@@ -180,6 +182,10 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
         if !matches!(plan.operation, wire::PID | wire::TICKS | wire::EXIT) {
             return crate::process_init::children::dispatch(&mut g, call, plan);
         }
+    }
+    #[cfg(all(os_installed_init, os_native_streams))]
+    if shell && !crate::native_sessions::pty::installed::active(&mut g) {
+        return error(wire::DENIED);
     }
     #[cfg(os_installed_init)]
     let Some(r) = g.bound() else { return error(wire::DENIED); };
@@ -298,9 +304,13 @@ pub(super) mod builtin {
             if !r.executable() || r.reason != NO_RETURN || r.entry.is_some() || !r.owned_by(ptr::null()) ||
                 !valid_size(r.native_bytes) || r.pid == 0 || r.principal == 0 { invariant(); }
             let space = sealed(i, r.space);
+            #[cfg(all(os_installed_init, os_native_streams))]
+            let shell = r.shell;
             #[cfg(os_installed_init)]
             let approved = if r.initial { crate::process_init::active(&mut g) }
                 else { r.worker == 0 || crate::process_init::children::active(&mut g) };
+            #[cfg(all(os_installed_init, os_native_streams))]
+            let approved = approved && (!shell || crate::native_sessions::pty::installed::active(&mut g));
             #[cfg(os_installed_init)]
             if !approved {
                 drop(g);

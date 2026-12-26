@@ -10,6 +10,10 @@ use crate::{native_delivery as delivery, native_stream as pty, native_values::{P
 use pty::{Api, Data, Handle, Lease, Read};
 use wire::{Handles, Reply};
 
+#[cfg(os_installed_init)]
+#[path = "installed_session.rs"]
+pub(crate) mod installed;
+
 const MOD_PTY: u32 = 14; // include/os/module_services.h
 const PREFIX: u32 = core::mem::size_of::<Api>() as u32;
 const _: () = assert!(wire::IO_BYTES as usize == crate::user_copy::COPY_BYTES);
@@ -126,10 +130,9 @@ fn refresh(g: &mut Guard, id: u64) -> bool {
     let s = g.store();
     let Some(m) = s.sessions.slots.iter().find(|m| m.streams.session == id && m.own == m.leader)
         .copied() else { s.sessions.cleanup(id); return false; };
-    let source = s.sessions.source;
     let live = s.slots.iter().any(|r| Owner::of(r) == m.own && r.parent == SUPERVISOR &&
         r.reason == NO_RETURN) && unsafe { os_scheduler_process_live_v1(m.own.task) };
-    if live && source.and_then(|a| a.lookup(id)).is_some_and(|a| a.same(&m.original)) {
+    if live && super::authorized(g, m) {
         return true;
     }
     let sessions = &mut g.store().sessions;

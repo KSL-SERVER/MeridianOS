@@ -180,11 +180,20 @@ impl Registry {
         INVENTORY.store(view.generation.inventory, Ordering::Relaxed);
         ROOT_GEN.store(view.generation.root, Ordering::Relaxed);
         HOME_GEN.store(view.generation.home, Ordering::Relaxed);
-        REGISTERED.store(self.source.is_some(), Ordering::Relaxed);
+        let armed = self.source.is_some();
+        #[cfg(os_installed_authority)]
+        let armed = {
+            let verified = approved(view,images);
+            if !verified { RETIRED.store(true, Ordering::Relaxed); }
+            armed && verified
+        };
+        REGISTERED.store(armed, Ordering::Relaxed);
         VIEW.store(view.generation.view, Ordering::Release);
     }
 
     pub(in super::super) fn revoke(&mut self) {
+        #[cfg(os_installed_authority)]
+        RETIRED.store(true, Ordering::Relaxed);
         VIEW.store(0, Ordering::Release);
         self.device = None;
         self.mount = None;
@@ -195,7 +204,16 @@ impl Registry {
         // Revoking a prerequisite also invalidates every dependent FIFO.
         let current = |a: &Attached| {
             let l = unsafe { live(a.lease.role) };
-            l == a.lease && pins.approves(&l, a.lease.role)
+            let present = l == a.lease && pins.approves(&l, a.lease.role);
+            #[cfg(os_installed_authority)]
+            if present && !a.pipes.connected() {
+                // Not a normal departure: a still-admitted worker lost
+                // its original direction. Fail the entire publication.
+                RETIRED.store(true, Ordering::Relaxed);
+                REGISTERED.store(false, Ordering::Release);
+                return false;
+            }
+            present
         };
         if self.mount.as_ref().is_some_and(|m| !current(m)) {
             self.device = None;
@@ -315,6 +333,8 @@ impl Registry {
         let (request, lease, fetch) = {
             let _hold = Hold::take();
             self.refresh(&pins, live);
+            #[cfg(os_installed_authority)]
+            if RETIRED.load(Ordering::Acquire) { return Err(()); }
             let r = unsafe { pending() };
             if r.serial <= self.last_request { return Ok(false); }
             self.last_request = r.serial;
@@ -337,6 +357,8 @@ impl Registry {
         let lost = sample.is_none() && fetch.is_some();
         let _hold = Hold::take();
         self.refresh(&pins, live);
+        #[cfg(os_installed_authority)]
+        if RETIRED.load(Ordering::Acquire) { return Err(()); }
         let same = unsafe { pending() } == request;
         if lost {
             self.revoke();
@@ -388,6 +410,23 @@ pub extern "C" fn os_installed_init_source_open_v1() -> bool {
 // One BSP, one publication and no rebind. The console serializes
 // updates. Readers are the permanent console or a single ledger guard,
 // never an IRQ. Do not borrow STORAGE again from a synchronous launcher.
+// Compare to the *linked* immutable D-029 record as well as the five
+// independent process-object pins. Neither a second, formally valid
+// record nor a different build of one program may arm the issuer.
+#[cfg(os_installed_authority)]
+static RETIRED: AtomicBool = AtomicBool::new(false);
+#[cfg(os_installed_authority)]
+fn approved(view: &Mounted, images: &Programs) -> bool {
+    extern "C" {
+        static os_installed_root_slot_v1: [u8; 256];
+        static os_installed_policy_pins_v1: [[u8;32];5];
+    }
+    if RETIRED.load(Ordering::Relaxed) { return false; }
+    let (record,pins) = unsafe { (&os_installed_root_slot_v1,&os_installed_policy_pins_v1) };
+    view.record.iter().zip(record).all(|(a,b)| a == b) &&
+        images.iter().zip(pins).all(|(img,pin)| Digest(img.sha256) == Digest(*pin))
+}
+
 static VIEW: AtomicU64 = AtomicU64::new(0);
 static INVENTORY: AtomicU64 = AtomicU64::new(0);
 static ROOT_GEN: AtomicU64 = AtomicU64::new(0);
@@ -440,6 +479,8 @@ pub unsafe extern "C" fn os_installed_lend_init_v1(entry: Option<Launch>) -> Sta
         // Re-read from that namespace, not by pathname or a copied receipt.
         let approved = view.programs(&mut state.seals, &mut *images)
             .is_some_and(|r| r.all_paired()) && view.check_storage(&mut state.seals);
+        #[cfg(os_installed_authority)]
+        let approved = approved && self::approved(view,&*images);
         let init = &(*images)[2];
         if !approved || Digest(init.sha256) != pins.init ||
            pins.epoch != os_installed_storage_epoch_v1() {
@@ -478,6 +519,8 @@ pub unsafe extern "C" fn os_installed_lend_child_v1(
         let paired = view.programs(&mut s.seals, &mut *images).is_some_and(|r| r.all_paired()) &&
             view.check_storage(&mut s.seals) && epoch == os_installed_storage_epoch_v1() &&
             Digest((*images)[2].sha256) == pins.init && ROLES[index].0 == role;
+        #[cfg(os_installed_authority)]
+        let paired = paired && approved(view,&*images);
         let image = &(*images)[index];
         let staged = paired && stage(epoch, role, image.data.as_ptr(), image.len as usize);
         images.write_bytes(0, 1);

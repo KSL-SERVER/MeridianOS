@@ -95,18 +95,55 @@ static void missing_programs(uint32_t present) {
 #if OS_INSTALLED_FIRST
 #include "../../kernel/process_init.h"
 
-/* Absence of the permanent authorities is the normal result for this
- * catalog. A published main task does not imply service readiness. */
+#if OS_INSTALLED_AUTHORITY
+#include "../../kernel/installed_authority.h"
+#if OS_PROTECTED_CONSOLE
+#include "../../kernel/protected_console.h"
+#endif
+
+static bool register_issuer(void) {
+#if OS_PROTECTED_CONSOLE
+    const struct os_boot_terminal_v1 tty = {
+        1, sizeof tty, os_console_hold_v1, os_console_bind_v1,
+        os_console_current_v1, os_console_detach_v1, os_console_release_v1
+    };
+    if (!os_process_boot_terminal_v1(tty)) return false;
+#endif
+    // Never register a stand-in for an absent authentication provider.
+    return os_process_boot_authority_v1();
+}
+#endif
+
+/* A scheduled main task does not imply service readiness or login. */
 static bool start_init(void) {
     const struct os_process_start_v1 p = os_process_installed_init_v1();
     if (p.status != OS_PROCESS_OK) {
+#if OS_INSTALLED_AUTHORITY
+        const uint32_t why = os_process_boot_supervise_v1();
+        if (why == OS_BOOT_NO_CONSOLE) os_log("INSTALLED: protected console unavailable\n");
+        if (why == OS_BOOT_NO_CREDENTIALS) os_log("INSTALLED: credential provider unavailable\n");
+        os_process_boot_revoke_v1();
+#endif
         os_log("INSTALLED: init not published; status="); os_log_uint(p.status); os_log("\n");
         return false;
     }
     os_log("INSTALLED: init task scheduled; awaiting service outcome\n");
+#if OS_INSTALLED_AUTHORITY
+    bool announced = false;
+#endif
     for (;;) {
         (void)os_process_poll_v1();
         os_process_init_poll_v1();
+#if OS_INSTALLED_AUTHORITY
+        const uint32_t state = os_process_boot_supervise_v1();
+        if (state == OS_BOOT_READY && !announced) {
+            os_log("INSTALLED: init and three services signalled ready; no login implied\n");
+            announced = true;
+        }
+#if OS_PROTECTED_CONSOLE
+        if (state == OS_BOOT_READY) (void)os_console_poll_protected_v1();
+#endif
+#endif
         const struct os_process_wait_v1 result = os_process_wait_v1(p.pid, 0);
         if (result.status == OS_PROCESS_PENDING || result.status == OS_PROCESS_RETRY) {
             os_thread_yield();
@@ -126,8 +163,7 @@ static bool start_init(void) {
 }
 #endif
 
-/* This boot catalog has no runtime service grants. Neither a valid ELF
- * nor a build match is an authorization to execute it. */
+/* Neither a valid ELF nor a build match authorizes execution. */
 static void inspect_programs(void) {
     const struct os_installed_review_v1 r = os_boot_review_programs_v1();
     if (r.checked != OS_INSTALLED_PROGRAMS) {
@@ -189,6 +225,12 @@ static bool locate(const struct os_boot_info *info, const struct os_installed_ex
         return false;
     }
     os_log("INSTALLED: manifest and 8 system files matched; no execution\n");
+#if OS_INSTALLED_AUTHORITY
+    if (!register_issuer()) {
+        os_log("INSTALLED: cannot install service authority\n");
+        return false;
+    }
+#endif
     error = os_boot_publish_root_v1(info, &found);
     if (error) {
         os_log("INSTALLED: "); os_log(error); os_log("\n");

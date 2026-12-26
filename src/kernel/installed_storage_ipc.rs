@@ -26,6 +26,9 @@ extern "C" {
     #[cfg(not(all(os_installed_init, os_native_handles)))]
     fn os_ipc_receive_v1(receiver: u64, endpoint: u64, grant: u64) -> Read;
     fn os_ipc_retire_v1(owner: u64) -> u32;
+    #[cfg(os_installed_authority)]
+    fn os_ipc_installed_signal_v1(owner: u64, endpoint: u64, sender: u64,
+                                  receiver: u64, send: u64, recv: u64, pending: bool) -> bool;
 }
 
 impl Token {
@@ -90,6 +93,14 @@ pub(super) struct Pipes {
     _manager: Manager, pub(super) ready: Signal, pub(super) stop: Signal,
 }
 impl Pipes {
+    #[cfg(os_installed_authority)]
+    pub(super) fn connected(&self) -> bool {
+        let active = |s: &Signal| unsafe {
+            os_ipc_installed_signal_v1(self._manager.0,s.endpoint,s.sender,s.receiver,
+                                       s.send,s.recv,s.queued())
+        };
+        active(&self.ready) && active(&self.stop)
+    }
     pub(super) fn new(init: u64, service: u64) -> Result<Self, u32> {
         let manager = Manager(unsafe { os_ipc_register_v1() }.checked()?);
         if init == service || manager.0 == init || manager.0 == service { return Err(DENIED); }

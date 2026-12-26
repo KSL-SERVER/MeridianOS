@@ -92,17 +92,23 @@ pub(super) struct Ledger {
     source: Option<Source>, last: u64, slots: [Member; CAPACITY],
     #[cfg(os_native_streams)]
     terminals: [Option<pty::Terminal>; CAPACITY],
+    #[cfg(all(os_installed_init, os_native_streams))]
+    installed: pty::installed::State,
 }
 impl Ledger {
     pub(super) const fn new() -> Self {
         Self { source: None, last: 0, slots: [EMPTY; CAPACITY],
                #[cfg(os_native_streams)]
-               terminals: [const { None }; CAPACITY] }
+               terminals: [const { None }; CAPACITY],
+               #[cfg(all(os_installed_init, os_native_streams))]
+               installed: pty::installed::State::EMPTY }
     }
     fn revoke(&mut self, id: u64) -> bool {
         if id == 0 { return false; }
         #[cfg(os_native_streams)]
         self.wake_streams(id);
+        #[cfg(all(os_installed_init, os_native_streams))]
+        self.installed.revoke(id);
         let mut changed = false;
         for slot in &mut self.slots {
             if slot.original.session == id { *slot = EMPTY; changed = true; }
@@ -145,6 +151,18 @@ impl Verified<'_> {
     }
 }
 
+// Never satisfy a deployment reservation from a generic source or let
+// a generic session be mistaken for a role-approved installed program.
+fn authorized(g: &mut Guard, member: Member) -> bool {
+    #[cfg(all(os_installed_init, os_native_streams))]
+    if g.store().sessions.installed.registered() {
+        return pty::installed::authorized(g, member);
+    }
+    let source = g.store().sessions.source;
+    source.and_then(|a| a.lookup(member.original.session))
+        .is_some_and(|a| member.original.same(&a))
+}
+
 // Check the actual current task, sealed mapping generation and ledger owner.
 // A returned or EXITED leader invalidates every child before off-stack reap.
 fn current(g: &mut Guard) -> Option<Verified<'_>> {
@@ -152,13 +170,12 @@ fn current(g: &mut Guard) -> Option<Verified<'_>> {
     let (owner, parent) = (Owner::of(r), r.parent);
     let s = g.store();
     let m = *s.sessions.slots.iter().find(|m| m.own == owner)?;
-    let source = s.sessions.source?;
     let expected_parent = if m.own == m.leader { SUPERVISOR } else { m.leader.pid };
     let live = parent == expected_parent && s.slots.iter().any(|r|
         r.parent == SUPERVISOR && r.task != 0 && Owner::of(r) == m.leader &&
         r.entry.is_none() && r.reason == NO_RETURN);
     if !live || !unsafe { os_scheduler_process_live_v1(m.leader.task) } ||
-       !source.lookup(m.original.session).is_some_and(|a| m.original.same(&a)) {
+       !authorized(g, m) {
         g.store().sessions.revoke(m.original.session);
         return None;
     }
@@ -171,6 +188,8 @@ pub unsafe extern "C" fn os_process_session_source_v1(source: Source) -> bool {
        source.ready_view.is_none() || source.approved.is_none() { return false; }
     let Some(mut g) = Guard::enter() else { return false; };
     if !g.supervisor || g.store().sessions.source.is_some() { return false; }
+    #[cfg(all(os_installed_init, os_native_streams))]
+    if g.store().sessions.installed.registered() { return false; }
     g.store().sessions.source = Some(source);
     true
 }

@@ -282,6 +282,31 @@ impl Store {
     }
 }
 
+// Installed issuer only. A principal's existence is one condition of
+// a current service binding, not an authority to use any endpoint.
+#[cfg(os_installed_authority)]
+#[no_mangle]
+pub extern "C" fn os_ipc_installed_live_v1(principal: u64) -> bool {
+    guarded(|s| s.live(principal)).is_ok()
+}
+
+// Verify the original, private pair ends and their delivery phase.
+// Regranting the same principal on a retired end is not a continuation.
+#[cfg(os_installed_authority)]
+#[no_mangle]
+pub extern "C" fn os_ipc_installed_signal_v1(owner: u64, endpoint: u64,
+    sender: u64, receiver: u64, send: u64, recv: u64, pending: bool) -> bool {
+    guarded(|s| {
+        s.live(sender)?;
+        s.live(receiver)?;
+        let e = s.owned(owner,endpoint)?;
+        Ok(sender != receiver && send != 0 && recv != 0 && send != recv &&
+           e.sender.principal == sender && e.sender.token == send &&
+           e.receiver.principal == receiver && e.receiver.token == recv &&
+           e.count == usize::from(pending))
+    }).unwrap_or(false)
+}
+
 #[no_mangle]
 pub extern "C" fn os_ipc_register_v1() -> Token {
     token(guarded(|s| {

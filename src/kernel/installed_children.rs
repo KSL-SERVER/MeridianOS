@@ -4,6 +4,9 @@ use super::*;
 use super::calls::{err, ok, read};
 use core::{ffi::c_void, ptr};
 use crate::Store;
+#[cfg(os_installed_authority)]
+#[path = "installed_authority.rs"]
+mod authority;
 #[path = "installed_child_io.rs"]
 mod io;
 pub(crate) use io::dispatch;
@@ -392,6 +395,8 @@ pub(super) fn poll() {
 pub extern "C" fn os_process_installed_drained_v1() -> bool {
     let Some(mut g) = Guard::enter() else { return false; };
     if !g.supervisor || g.store().first.member.is_some() { return false; }
+    #[cfg(os_native_streams)]
+    if g.store().slots.iter().any(|r| r.shell) { return false; }
     let mut done = true;
     for (i,r) in g.store().slots.iter_mut().enumerate() {
         if r.worker == 0 { continue; }

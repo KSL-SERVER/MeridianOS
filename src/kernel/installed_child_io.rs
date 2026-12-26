@@ -149,7 +149,11 @@ impl State {
         if n == 2 { self.login = None; }
     }
     pub(super) fn login_open(&self) -> bool {
-        self.login.as_ref().is_some_and(|p| p.ready.delivered() && p.stop.open_for_send())
+        self.login.as_ref().is_some_and(|p| {
+            #[cfg(os_installed_authority)]
+            if !p.connected() { return false; }
+            p.ready.delivered() && p.stop.open_for_send()
+        })
     }
     pub(super) fn detach(&mut self,n: usize) {
         if self.slots.get(n+1).is_none_or(Option::is_some) { invariant(); }
@@ -196,6 +200,8 @@ unsafe extern "C" fn finish(serial: u64, answer: *const Answer) {
 fn control(s: &mut Store, x: Exchange) -> wire::Reply {
     let space = match x.check(s) { Ok(v) => v, Err(e) => return err(e) };
     let Some(pipes) = &mut s.first.workers.io.login else { return err(DENIED); };
+    #[cfg(os_installed_authority)]
+    if !pipes.connected() { return err(DENIED); }
     let sending = x.offer.op == wire::SEND;
     let signal = if sending == (x.caller == 0) { &mut pipes.stop } else { &mut pipes.ready };
     if sending {

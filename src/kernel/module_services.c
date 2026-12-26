@@ -2111,7 +2111,19 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
         .base = {.abi = ABI(installed_ext4_v1), .inspect = inspect_ext4},
         .check = check_system, .visit = visit_path,
     };
+#if OS_INSTALLED_FIRST && OS_NATIVE_STREAMS
+    // Dedicated, optional stream prefix only. No maintenance query,
+    // service credential, keyboard or automatic terminal attachment.
+    static const struct os_pty_module_v1 terminal = {
+        .abi = {OS_MODULE_ABI_V1, offsetof(struct os_pty_module_v1, watch_readable)},
+        .open = os_pty_open_v1, .write = os_pty_write_v1, .read = os_pty_read_v1,
+        .close = os_pty_close_v1, .set_input = os_pty_set_input_v1,
+    };
+#endif
     static const struct os_module_desc_v1 catalog[] = {
+#if OS_INSTALLED_FIRST && OS_NATIVE_STREAMS
+        DESC(OS_MOD_PTY, 0, 0, 0, terminal, os_pty_init_v1, os_pty_fini_v1, 0),
+#endif
         DESC(OS_MOD_STORAGE, OS_MODULE_REQUIRED, 0, 0, devices, 0, 0, 0),
         DESC(OS_MOD_EXT4_PROBE, OS_MODULE_REQUIRED, probe_deps, COUNT(probe_deps),
              volumes.base, probe_init, probe_fini, 0),

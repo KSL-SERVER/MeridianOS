@@ -1,6 +1,6 @@
 # 普通会话的受限标准流
 
-[原生进程 ABI v1](native-process-abi.md) 的可选内核路径，限单核、每进程一项主任务。使用真实的 [PTY v1 模块](../include/os/pty.h)，不接维护控制台、键盘、串口、磁盘或私有查询终端。**不负责认证，不赋予映像执行权。** 目前只能由可信内核回调通过[私有值分派](../src/kernel/process_native.h)操作本任务的密封映射；不是已运行的用户态 Shell。
+[原生进程 ABI v1](native-process-abi.md) 的可选内核路径，限单核、每进程一项主任务。使用真实的 [PTY v1 模块](../include/os/pty.h)，不接维护控制台、键盘、串口、磁盘或私有查询终端。**不负责认证，不赋予映像执行权。** 通用入口由可信内核回调通过[私有值分派](../src/kernel/process_native.h)操作本任务的密封映射；[部署专用入口](installed-session.md)另行取得固定程序授权后使用真实调用门。仅启用此项不能启动 Shell。
 
 ## 发放与继承
 

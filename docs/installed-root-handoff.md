@@ -1,6 +1,6 @@
 # 已安装系统根卷交接 v1
 
-[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的部署记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)、[宿主封装与核对](../src/resources/install_bundle.rs)、[双固件测试光盘](#部署交接测试光盘)、[部署内核的驻留记录读取](#部署内核读取驻留记录)和[按独立标识定位卷](#按独立标识定位卷)。宿主可[生成和复核规范系统清单](installed-system-manifest.md)，部署入口可[从只读卷核对系统文件](#从只读卷核对系统文件)，并在受限条件下[发布只读存储视图](#只读存储视图)、[预检五项程序](#从已发布根预检程序)、[复查存储服务的只读数据源](#存储服务只读提供方)。**尚未实现**检查程序运行依赖、启动服务或登录。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
+[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的部署记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)、[宿主封装与核对](../src/resources/install_bundle.rs)、[双固件测试光盘](#部署交接测试光盘)、[部署内核的驻留记录读取](#部署内核读取驻留记录)和[按独立标识定位卷](#按独立标识定位卷)。宿主可[生成和复核规范系统清单](installed-system-manifest.md)，部署入口可[从只读卷核对系统文件](#从只读卷核对系统文件)，并在受限条件下[发布只读存储视图](#只读存储视图)、[预检五项程序](#从已发布根预检程序)、[复查存储服务的只读数据源](#存储服务只读提供方)。[首任务与固定服务](installed-init.md)、[认证后的 Shell 交接](installed-session.md)另需受信授权。默认部署不提供这些授权，不能视为已经启动服务或完成普通用户登录。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
 
 ## 离线交付
 
@@ -156,7 +156,7 @@ UUID 依次取规范文本去掉连字符后的每对十六进制数字，不复
 1. [部署读端](../src/boot/installed/reader.c)从专用模块表获取本次启动的 VFS 引用，禁止指定另一份记录、卷、路径或内容。[已发布视图](../src/kernel/installed_view.rs)在同一独占区内复查设备、分区与只读能力，使用原 ROOT 的块指纹和受保护的部署记录，重新核对系统清单、全部文件及祖先目录。没有第二次发布或退回维护根的路径。
 2. [ext4 读端](../src/kernel/ext4_system.rs)将精确正文直接读入五个私有槽，每个上限 64 KiB。分别核对 MRDSYS 的角色、固定路径、0:0、0555、长度及 SHA-256。只取 `/sbin/init`、`/sbin/mountd`、`/sbin/deviced`、`/sbin/logind`、`/bin/mrdsh`；其他三项资料仍须通过原检查。分区访问结束后再检验 ROOT、可选 HOME 的全部已分配块和设备清单。媒体、传输或一致性失效时，撤销视图与旧快照，不报告部分结果。
 3. [程序预检](../src/kernel/installed_programs.rs)复核每个槽的摘要，并把同一份字节交给[静态 ELF 规划器](../src/arch/x86_64/early_elf.rs)，另限 1–64 个映像页。不重新按路径打开，不借用早期样本或内置程序。[只读报告](../include/os/installed_selection.h)按 MRDSYS 角色号减一记位：`checked` 为整套内容通过，`elf` 为静态格式及页数通过，`paired` 还须匹配内核构建时为该角色独立登记的摘要。[五项对照](../src/resources/installed_pins.rs)互不通用。init 匹配时另输出字节数、段数、页数和摘要。三组位图均为 61（五个角色）时，须在摘要和静态规划结束后再确认设备、卷和只读能力，才能报告 `INSTALLED: ROOT static ELF and build matched: init mountd deviced logind mrdsh`。检查结束即清空全部槽。报告不含指针、页表、句柄或可转授的票据。
-4. 缺少合格 ELF 或角色构建对照时，分别列出名称。当前没有授权的进程启动方、服务凭据和[专属映像及通道绑定](../src/user/init/README.md#监督核心的进程内契约)，因此即使五项均匹配也报告 `INSTALLED: no service grants; launch denied`，随后以 `INSTALLED: storage view only; no services; stopped` 停机。不建立用户映射、不执行 init 或其他服务。后续接入时必须在仍持有有效视图和相同已核对字节的条件下独立授权，不能拿本次诊断报告启动另一份内容。
+4. 缺少合格 ELF 或角色构建对照时，分别列出名称。即使五项均匹配，预检报告也不授予[映像及通道绑定](../src/user/init/README.md#监督核心的进程内契约)。未通过独立准入时，仍报告 `INSTALLED: no service grants; launch denied`，随后以 `INSTALLED: storage view only; no services; stopped` 停机。显式授权档可在准入阶段临时预留映射和任务，拒绝时一并收回，不执行 init 或其他服务。
 
 ## 部署首任务
 
@@ -164,7 +164,7 @@ UUID 依次取规范文本去掉连字符后的每对十六进制数字，不复
 
 ## 存储服务只读提供方
 
-这是部署内核的私有接口，不增加 D-028 调用、启动头字段、普通流权限或选择介质的参数。**没有登记真实的服务账户、进程账本来源或启动方，仍然拒绝启动。**
+这是部署内核的私有接口，不增加 D-028 调用、启动头字段、普通流权限或选择介质的参数。默认档不登记服务启动方；[显式授权档](installed-init.md#部署授权与监督)也必须独立取得真实的受保护终端和认证能力，不能从存储预检推导。
 
 1. [已发布视图](../src/kernel/installed_view.rs)分别为视图、清单、ROOT 和可选 HOME 发放本次启动不复用的非零代次。A 的独立 HOME 代次为零。这些值只标识同一批对象，不是权限，也不是驱动的变更计数。所有角色配对成功后，启动预检还要调用[内核提供方](../src/kernel/installed_storage.rs)。成功多报告一行 `INSTALLED: storage queries checked: mounts and device; no process delivery`。检查不产生句柄、任务、IPC 主体或就绪消息。
 2. 只接受容量明确、以 512 字节为请求单位的传统 Virtio 只读盘。每次观察都从原分区重新检查两种标识、根目录与挂载点权限、全部已封存块及完整 GPT 和设备清单，不重建指纹。挂载观察使用与实际 VFS 查找相同的路由，单独核对部署记录中的预期标识。设备观察报告完整已用 GPT 槽号、容量、设备身份和可为零的 epoch；不交付盘内容。任一卷失效时整批撤销，旧 VFS 快照随之失效。

@@ -5,7 +5,7 @@ use super::{invariant, key, reaper, retire, process_native::{self, sealed}, nati
 use core::mem::size_of;
 #[path = "../resources/installed_pins.rs"]
 mod pins;
-use pins::PINS;
+pub(crate) use pins::PINS;
 #[path = "init_values.rs"]
 pub(crate) mod values;
 pub(super) use values::PROCESS_SLOTS;
@@ -286,6 +286,8 @@ pub(super) fn active(g: &mut Guard) -> bool {
 pub extern "C" fn os_process_init_poll_v1() {
     if !unsafe { super::os_scheduler_service_context_v1() } { return; }
     children::poll();
+    #[cfg(os_native_streams)]
+    crate::native_sessions::pty::installed::poll();
     let Some(mut g) = Guard::enter() else { return; };
     let l = &g.store().first;
     let Some(w) = l.waiting else { return; };
