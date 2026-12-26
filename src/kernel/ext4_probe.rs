@@ -1,15 +1,15 @@
 #![no_std]
 
-// S3-DISK: read-only inspection, not a mount. Only single-group ext4
-// with metadata_csum, 4 KiB blocks and 256-byte Linux inodes. Journals
-// are rejected except in the separate, opt-in journal observation.
+// S3-DISK: read-only C inspection API, not a mount. Only single-group
+// ext4 with metadata_csum, 4 KiB blocks and 256-byte Linux inodes. The
+// only journal-aware C operation is the opt-in read-only observation.
 // The partition visitor owns the sole staging buffer. No raw device I/O.
 use core::ffi::c_void;
 #[allow(dead_code)]
 mod vfs_read_abi;
 #[cfg(os_ext4_rsc_check)]
 mod ext4_rsc;
-#[cfg(os_ext4_journal_check)]
+#[cfg(any(os_ext4_journal_check, os_ext4_ordered))]
 mod ext4_journal;
 #[cfg(os_installed_system)]
 mod ext4_system;
@@ -138,7 +138,7 @@ fn superblock(b: &Block, sectors: u32) -> Check<Super> {
 }
 
 // Never infer permission to use a journal from the input volume. Only
-// the separate journal observer requests the internal inode 8 profile.
+// the separate journal code requests the internal inode 8 profile.
 fn check_superblock(b: &Block, sectors: u32, journal: bool) -> Check<Super> {
     let sb = &b[1024..2048];
     if u16le(sb, 0x38)? != 0xef53 { return Err(Unsupported); }
@@ -733,3 +733,10 @@ unsafe fn read_large(view: *const View, path: *const u8, length: u32, expected: 
 
 #[cfg(os_ext4_dir_diag)]
 mod ext4_dir_self;
+
+// Only a separately built no_std Rust library. No Live, deployment,
+// module-table, or system-call transport provides this capability.
+#[cfg(all(os_ext4_ordered, any(os_installed_system, os_ext4_journal_check, os_ext4_rsc_check)))]
+compile_error!("offline ordered writes must be built separately");
+#[cfg(os_ext4_ordered)]
+pub use ext4_journal::ordered;

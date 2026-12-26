@@ -112,3 +112,6 @@ pub unsafe extern "C" fn os_ext4_observe_journal_v1(view: *const View, expected:
         Err(status) => status,
     }
 }
+
+#[cfg(os_ext4_ordered)]
+pub mod ordered;
