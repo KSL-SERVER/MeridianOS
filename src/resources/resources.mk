@@ -25,6 +25,17 @@ ifeq ($(EARLY_ELF)$(EARLY_RUN),10)
 MRD_BOOT := $(MRD_INSTALL)/boot
 MRD_BOOT_CODEC := $(MRD_BOOT)/libmeridian_installed_root.rlib
 MRD_BOOT_C := $(addprefix $(MRD_BOOT)/,main.obj reader.obj slot.obj)
+MRD_BOOT_REPLACED := $(BUILD)/obj/src/kernel/main.c.obj
+ifeq ($(EXT4_PROBE),1)
+# Keep the read-only D-029 transport and its restricted module catalog
+# out of ordinary / Live builds, even when built in the same invocation.
+MRD_BOOT_C += $(MRD_BOOT)/storage.obj $(MRD_BOOT)/modules.obj
+MRD_BOOT_REPLACED += $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/kernel/module_services.c.obj
+$(MRD_BOOT)/storage.obj: src/arch/x86_64/virtio_blk.c
+$(MRD_BOOT)/modules.obj: src/kernel/module_services.c
+$(MRD_BOOT)/modules.obj: private CFLAGS += -Oz
+$(MRD_BOOT)/modules.obj $(MRD_BOOT)/storage.obj: private CFLAGS += -DOS_INSTALLED_SELECTION=1
+endif
 MRD_BOOT_HASH := $(addprefix $(BUILD)/obj/src/vendor/bearssl/,dec32be.c.obj enc32be.c.obj sha2small.c.obj notice.S.obj)
 DEPS += $(MRD_BOOT_C:.obj=.d) $(MRD_BOOT_HASH:.obj=.d)
 $(MRD_BOOT)/main.obj: src/boot/installed/main.c $(VERSION_HEADER)
@@ -40,13 +51,14 @@ $(MRD_BOOT_CODEC): src/resources/installed_root.rs rust-toolchain.toml $(RES_RUL
 	$(RUSTC) $(filter-out --emit=obj,$(RUST_KERNEL_FLAGS)) --target x86_64-unknown-uefi -C no-redzone=yes \
 	    --crate-name meridian_installed_root $< -o $@
 
-$(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(RES_RULES)
+$(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selection.rs \
+                           src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
-	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
+	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 
 # Only the template replaces the maintenance entry. Link the existing
 # SHA-256 implementation and notice once, with or without RNG.
-MRD_BOOT_OBJS := $(filter-out $(BUILD)/obj/src/kernel/main.c.obj,$(OBJECTS)) \
+MRD_BOOT_OBJS := $(filter-out $(MRD_BOOT_REPLACED),$(OBJECTS)) \
     $(MRD_BOOT_C) $(MRD_BOOT)/reader.rs.obj $(MRD_BOOT_CODEC) $(filter-out $(OBJECTS),$(MRD_BOOT_HASH))
 $(MRD_INSTALL)/kernel.base: private override OBJECTS := $(MRD_BOOT_OBJS)
 $(MRD_INSTALL)/kernel.base: $(MRD_BOOT_OBJS) $(SHELL_CONFIG) $(RES_RULES)

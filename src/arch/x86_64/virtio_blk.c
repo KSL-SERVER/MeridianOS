@@ -9,6 +9,9 @@
 #include <os/log.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#if OS_INSTALLED_SELECTION
+#include <os/installed_selection.h>
+#endif
 #include <os/fat32_diag.h>
 #include <os/ext4_dir_diag.h>
 #include <os/virtio_blk.h>
@@ -247,6 +250,11 @@ static void identify(const struct os_pci_function *f, void *unused) {
 /* Both transports use the same bounds, write capabilities, readback and
  * flush policy. Only the platform owns raw device handles. */
 static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
+#if OS_INSTALLED_SELECTION
+    // This deployment stage has no writable clients. Enforce the boundary
+    // before either transport can see a write or a flush request.
+    if (op != BLK_IN) return false;
+#endif
     const bool write = op == BLK_OUT, flush = op == BLK_FLUSH;
     if (!operational() || (op != BLK_IN && !write && !flush) || blocks > SCAN_SECTORS ||
         (!flush && (!blocks || lba >= unit->capacity || blocks > unit->capacity - lba)) ||
@@ -567,6 +575,11 @@ bool os_disk_init_v1(void) {
     // manager instead; only explicitly requested transactions may write.
     if (os_disk_live_v1() || demos != 1) fixture = NULL;
     if (locals != 1) local_disk = NULL;
+#if OS_INSTALLED_SELECTION
+    // A legacy fixture, installer marker or language sector never chooses
+    // the device in this build, including on an otherwise valid handoff.
+    fixture = local_disk = NULL;
+#endif
     unit = NULL;
     return true;
 }
@@ -1612,6 +1625,34 @@ bool os_disk_ext4_dir_diag_stamp_v1(struct os_ext4_dir_diag_stamp_v1 *out) {
         !dev->identity || !dev->capacity ||
         (dev->type != OS_INSTALL_DISK_VIRTIO && dev->type != OS_INSTALL_DISK_AHCI)) return false;
     *out = (struct os_ext4_dir_diag_stamp_v1){dev->identity, dev->epoch, dev->capacity};
+    return true;
+}
+#endif
+
+#if OS_INSTALLED_SELECTION
+bool os_disk_installed_inventory_v1(struct os_installed_inventory_v1 *out) {
+    if (!out) return false;
+    *out = (struct os_installed_inventory_v1){0};
+    if (os_disk_live_v1() || !found || found > OS_INSTALL_DISK_LIMIT ||
+        fixture || local_disk || mounted || editing) return false;
+    struct os_installed_inventory_v1 sample = {0};
+    // Use the same complete controller/device check and two-copy GPT
+    // scanner as the partition visitor. Never select from a truncated list.
+    if (os_disk_partuuid_v1(NULL, 0, &sample.gpt) != OS_PARTUUID_OK ||
+        sample.gpt.count != found || sample.gpt.shown != sample.gpt.total) return false;
+    for (unsigned i = 0; i < found; ++i) {
+        const struct drive *d = &drives[i];
+        if ((d->kind != PROTECTED && d->kind != BLANK) || d->failure ||
+            d->installing || d->replacing || d->data_ready || !d->identity ||
+            !d->capacity || d->reported_sectors != d->capacity ||
+            (d->type != OS_INSTALL_DISK_VIRTIO && d->type != OS_INSTALL_DISK_AHCI)) return false;
+        sample.disks[i] = (struct os_installed_drive_v1){
+            .identity = d->identity, .epoch = d->epoch, .sectors = d->capacity,
+            .bus = d->pci.bus, .device = d->pci.device, .function = d->pci.function,
+            .port = d->port, .transport = d->type
+        };
+    }
+    *out = sample;
     return true;
 }
 #endif

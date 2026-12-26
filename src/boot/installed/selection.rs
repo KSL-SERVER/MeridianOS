@@ -1,0 +1,165 @@
+// A D-029 location is intentionally not a VFS handle. Only the boot
+// adapter calls this, with the independent result of the resident reader.
+use super::{Expected, Identity};
+use core::{ffi::c_char, mem, ptr};
+
+type Guid = [u8; 16];
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Drive {
+    identity: u64,
+    epoch: u32,
+    sectors: u32,
+    bus: u8,
+    device: u8,
+    function: u8,
+    port: u8,
+    transport: u8,
+    reserved: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Partition {
+    first: u64,
+    sectors: u64,
+    ordinal: u32,
+    number: u32,
+    id: Guid,
+    kind: Guid,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Inventory {
+    total: u32,
+    shown: u32,
+    count: u32,
+    transport: [u8; 4],
+    disk_ids: [Guid; 4],
+    rows: [Partition; 16],
+    disks: [Drive; 4],
+}
+
+impl Inventory {
+    // Entire bounded scan, including peers, not just the selected disk.
+    fn same(&self, other: &Self) -> bool {
+        self.total == other.total && self.shown == other.shown &&
+            self.count == other.count && self.transport == other.transport &&
+            self.disk_ids.iter().zip(&other.disk_ids).all(|(a, b)| a == b) &&
+            self.rows.iter().zip(&other.rows).all(|(a, b)| a == b) &&
+            self.disks.iter().zip(&other.disks).all(|(a, b)| a == b)
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Report {
+    uuid: Guid,
+    blocks: u32,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Location {
+    disk: Drive,
+    disk_uuid: Guid,
+    partition: Partition,
+    fs_uuid: Guid,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Candidates {
+    root: Location,
+    home: Location,
+}
+
+const _: () = assert!(
+    mem::size_of::<Drive>() == 24 && mem::offset_of!(Drive, transport) == 20 &&
+    mem::size_of::<Partition>() == 56 && mem::offset_of!(Inventory, disks) == 976 &&
+    mem::size_of::<Inventory>() == 1072 && mem::size_of::<Report>() == 32 &&
+    mem::offset_of!(Location, partition) == 40 && mem::offset_of!(Location, fs_uuid) == 96 &&
+    mem::size_of::<Candidates>() == 224
+);
+
+type Observe = unsafe extern "C" fn(*mut Inventory) -> bool;
+type Inspect = unsafe extern "C" fn(*const c_char, u32, *mut u32, *mut Report) -> u32;
+
+fn key(uuid: &Guid) -> [u8; 36] {
+    let mut out = [b'-'; 36];
+    let mut digits = uuid.iter().flat_map(|b| [b >> 4, b & 15]);
+    for (i, dest) in out.iter_mut().enumerate() {
+        if !matches!(i, 8 | 13 | 18 | 23) {
+            if let Some(x) = digits.next() {
+                *dest = if x < 10 { b'0' + x } else { b'a' + x - 10 };
+            }
+        }
+    }
+    out
+}
+
+fn locate(expected: &Identity, scan: &Inventory, inspect: Inspect) -> Option<Location> {
+    let mut matches = scan.rows.get(..scan.shown as usize)?.iter().filter(|p| p.id == expected.partuuid);
+    let p = *matches.next()?;
+    if matches.next().is_some() || p.ordinal > scan.count || p.number == 0 { return None; }
+    let i = p.ordinal.checked_sub(1)? as usize;
+    let disk = *scan.disks.get(i)?;
+    let disk_uuid = *scan.disk_ids.get(i)?;
+    if disk.identity == 0 || disk.transport != *scan.transport.get(i)? ||
+        disk_uuid == [0; 16] || disk_uuid == [0xff; 16] ||
+        p.first.checked_add(p.sectors)? > u64::from(disk.sectors) { return None; }
+
+    // Use only the approved key. The existing ext4 service restricts the
+    // GPT type, probes the root and checks peers for duplicate FS UUIDs.
+    let text = key(&expected.partuuid);
+    let mut fs = Report::default();
+    let mut status = u32::MAX;
+    let rc = unsafe { inspect(text.as_ptr().cast(), 36, &mut status, &mut fs) };
+    if rc != 0 || status != 0 || fs.uuid != expected.fs_uuid ||
+        fs.blocks == 0 || u64::from(fs.blocks) > p.sectors / 8 { return None; }
+    Some(Location { disk, disk_uuid, partition: p, fs_uuid: fs.uuid })
+}
+
+/// # Safety
+/// Trusted boot CPU. The immutable expectations come from this build's
+/// successful reader. Inputs and writable output are disjoint. Both module
+/// callbacks run synchronously, initialize results and retain no pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_select_v1(
+    expected: *const Expected, inventory: Option<Observe>, inspect: Option<Inspect>, out: *mut Candidates,
+) -> *const c_char {
+    if out.is_null() || !out.is_aligned() { return c"invalid selection output".as_ptr(); }
+    unsafe { out.write(Candidates::default()); }
+    if expected.is_null() || !expected.is_aligned() { return c"missing expectations".as_ptr(); }
+    let expected = unsafe { &*expected };
+    let (Some(inventory), Some(inspect)) = (inventory, inspect) else {
+        return c"volume providers unavailable".as_ptr();
+    };
+    let mut before = Inventory::default();
+    if !unsafe { inventory(&mut before) } || !(1..=4).contains(&before.count) ||
+        before.total != before.shown || before.shown > 16 {
+        return c"incomplete volume inventory".as_ptr();
+    }
+    let Some(root) = locate(&expected.root, &before, inspect) else {
+        return c"root IDs not confirmed".as_ptr();
+    };
+    let home = match expected.layout {
+        1 => Location::default(),
+        2 => match locate(&expected.home, &before, inspect) {
+            Some(v) if v.partition.id != root.partition.id && v.fs_uuid != root.fs_uuid => v,
+            _ => return c"HOME IDs not confirmed".as_ptr(),
+        },
+        _ => return c"unsupported HOME layout".as_ptr(),
+    };
+    let mut after = Inventory::default();
+    if !unsafe { inventory(&mut after) } || !before.same(&after) {
+        return c"volume inventory not stable".as_ptr();
+    }
+    unsafe { out.write(Candidates { root, home }); }
+    ptr::null()
+}

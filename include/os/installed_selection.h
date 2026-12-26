@@ -1,0 +1,47 @@
+#ifndef OS_INSTALLED_SELECTION_H
+#define OS_INSTALLED_SELECTION_H
+
+#include <os/ext4_probe.h>
+#include <os/installed_root.h>
+
+/* D-029, only in the separate deployment build. These values describe a
+ * single observation in this boot. epoch is the transport's current local
+ * mutation counter (zero is normal), not a mount or filesystem generation. */
+struct os_installed_drive_v1 {
+    uint64_t identity;
+    uint32_t epoch, sectors;
+    uint8_t bus, device, function, port, transport, reserved[3];
+};
+
+struct os_installed_inventory_v1 {
+    struct os_partuuid_report_v1 gpt;
+    struct os_installed_drive_v1 disks[OS_INSTALL_DISK_LIMIT];
+};
+
+struct os_installed_location_v1 {
+    struct os_installed_drive_v1 disk;
+    uint8_t disk_uuid[16];
+    struct os_partuuid_row_v1 partition;
+    uint8_t fs_uuid[16];
+};
+
+struct os_installed_candidates_v1 {
+    struct os_installed_location_v1 root, home; /* home is zero for A */
+};
+
+/* BSP only, once after read-only device discovery. Supply only the result
+ * of os_boot_get_installed_v1, disjoint from a writable output. NULL means
+ * IDs matched, NOT verified contents, a VFS route, or reusable I/O rights.
+ * On error returns a diagnostic and clears the output. */
+const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expected,
+                                     struct os_installed_candidates_v1 *out);
+
+/* Private synchronous callbacks; borrow references for this call only. */
+bool os_disk_installed_inventory_v1(struct os_installed_inventory_v1 *out);
+const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected,
+    bool (*inventory)(struct os_installed_inventory_v1 *),
+    enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t,
+        enum os_ext4_status_v1 *, struct os_ext4_report_v1 *),
+    struct os_installed_candidates_v1 *out);
+
+#endif

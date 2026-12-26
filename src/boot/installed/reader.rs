@@ -2,6 +2,8 @@
 
 #[path = "../../resources/install_pe.rs"]
 mod install_pe;
+#[cfg(os_installed_selection)]
+mod selection;
 
 // Only the canonical byte codec knows the record layout. Do not expose a
 // compiler-dependent Deployment or Option<Volume> across the boot C ABI.
