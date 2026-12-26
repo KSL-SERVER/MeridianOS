@@ -183,10 +183,20 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
                 let channel = (1 << wire::CLOSE) | (1 << wire::SEND) | (1 << wire::RECV);
                 return wire::Reply { status: 0, value: base | channel };
             }
+            #[cfg(os_native_streams)]
+            let base = base | super::native_sessions::pty::operations(&mut g);
             base
         }
+        #[cfg(os_native_streams)]
+        wire::READ | wire::WRITE => return super::native_sessions::pty::mapped(&mut g, plan),
         #[cfg(os_native_handles)]
-        wire::CLOSE | wire::SEND | wire::RECV => return super::native_handles::mapped(&mut g, plan),
+        wire::CLOSE | wire::SEND | wire::RECV => {
+            #[cfg(os_native_streams)]
+            if plan.operation == wire::CLOSE && super::native_handles::bindings(&mut g).is_none() {
+                return super::native_sessions::pty::mapped(&mut g, plan);
+            }
+            return super::native_handles::mapped(&mut g, plan);
+        }
         wire::PID => r.pid,
         wire::TICKS => unsafe { os_ticks() },
         wire::EXIT => {

@@ -4,6 +4,10 @@ use super::{create_locked, invariant, process_native, Entry, Guard, Record, Star
             CAPACITY, CONTEXT, IDENTITY, INVALID, NO_RETURN, OK, SUPERVISOR};
 use core::{mem::size_of, ptr};
 
+#[cfg(os_native_streams)]
+#[path = "native_session_pty.rs"]
+pub(super) mod pty;
+
 const CHILDREN: u32 = 1;
 const GROUPS: usize = 7;
 
@@ -73,16 +77,32 @@ impl Owner {
     }
 }
 #[derive(Clone, Copy)]
-struct Member { own: Owner, leader: Owner, original: Grant, mask: u32 }
-const EMPTY: Member = Member { own: Owner::NONE, leader: Owner::NONE, original: Grant::EMPTY, mask: 0 };
+struct Member {
+    own: Owner, leader: Owner, original: Grant, mask: u32,
+    #[cfg(os_native_streams)]
+    streams: crate::native_stream::Lease,
+}
+const EMPTY: Member = Member {
+    own: Owner::NONE, leader: Owner::NONE, original: Grant::EMPTY, mask: 0,
+    #[cfg(os_native_streams)]
+    streams: crate::native_stream::Lease::NONE,
+};
 
-pub(super) struct Ledger { source: Option<Source>, last: u64, slots: [Member; CAPACITY] }
+pub(super) struct Ledger {
+    source: Option<Source>, last: u64, slots: [Member; CAPACITY],
+    #[cfg(os_native_streams)]
+    terminals: [Option<pty::Terminal>; CAPACITY],
+}
 impl Ledger {
     pub(super) const fn new() -> Self {
-        Self { source: None, last: 0, slots: [EMPTY; CAPACITY] }
+        Self { source: None, last: 0, slots: [EMPTY; CAPACITY],
+               #[cfg(os_native_streams)]
+               terminals: [const { None }; CAPACITY] }
     }
     fn revoke(&mut self, id: u64) -> bool {
         if id == 0 { return false; }
+        #[cfg(os_native_streams)]
+        self.wake_streams(id);
         let mut changed = false;
         for slot in &mut self.slots {
             if slot.original.session == id { *slot = EMPTY; changed = true; }
@@ -95,6 +115,8 @@ impl Ledger {
         if slot.own != Owner::of(r) { invariant(); }
         let id = slot.original.session;
         if slot.own == slot.leader { self.revoke(id); } else { *slot = EMPTY; }
+        #[cfg(os_native_streams)]
+        self.cleanup(id);
     }
 }
 
@@ -113,10 +135,13 @@ impl Verified<'_> {
     }
 
     unsafe fn child(self, image: *const u8, bytes: usize, input: process_native::Input,
-                    continuation: Option<Entry>, mask: u32) -> Start {
+                    continuation: Option<Entry>, mask: u32,
+                    #[cfg(os_native_streams)] streams: crate::native_stream::Lease) -> Start {
         let m = self.member;
         if m.own != m.leader || m.original.flags & CHILDREN == 0 { return err(IDENTITY); }
-        publish(self.guard, image, bytes, input, continuation, Member { mask, ..m })
+        publish(self.guard, image, bytes, input, continuation, Member {
+            mask, #[cfg(os_native_streams)] streams, ..m
+        })
     }
 }
 
@@ -157,7 +182,8 @@ fn err(status: u32) -> Start { Start { pid: 0, status, reserved: 0 } }
 // No fallible step after it succeeds, and never bind by a caller-supplied PID.
 unsafe fn publish(g: &mut Guard, image: *const u8, bytes: usize, input: process_native::Input,
                   continuation: Option<Entry>, mut m: Member) -> Start {
-    let started = create_locked(g, image, bytes, continuation, ptr::null(), Some(input));
+    let started = create_locked(g, image, bytes, continuation, ptr::null(), Some(input),
+        #[cfg(os_native_streams)] m.streams);
     if started.status != OK { return started; }
     let s = g.store();
     let Some((index, r)) = s.slots.iter().enumerate().find(|(_, r)| r.pid == started.pid)
@@ -201,7 +227,8 @@ pub unsafe extern "C" fn os_process_session_child_v1(
     if mask > 0o777 { return err(INVALID); }
     let Some(mut g) = Guard::enter() else { return err(CONTEXT); };
     let Some(m) = current(&mut g) else { return err(IDENTITY); };
-    m.child(image, bytes, process_native::Input::plain(start, start_bytes), continuation, mask)
+    m.child(image, bytes, process_native::Input::plain(start, start_bytes), continuation, mask,
+            #[cfg(os_native_streams)] crate::native_stream::Lease::NONE)
 }
 
 #[no_mangle]
@@ -215,5 +242,11 @@ pub extern "C" fn os_process_session_current_v1() -> Effective {
 
 #[no_mangle]
 pub extern "C" fn os_process_session_revoke_v1(id: u64) -> bool {
-    Guard::enter().is_some_and(|mut g| g.supervisor && g.store().sessions.revoke(id))
+    Guard::enter().is_some_and(|mut g| g.supervisor && {
+        let s = &mut g.store().sessions;
+        let changed = s.revoke(id);
+        #[cfg(os_native_streams)]
+        s.cleanup(id);
+        changed
+    })
 }

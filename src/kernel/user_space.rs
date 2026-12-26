@@ -11,6 +11,10 @@ mod user_copy;
 pub mod native_delivery;
 #[cfg(os_native_handles)]
 mod native_transaction;
+#[cfg(os_native_streams)]
+pub mod native_stream;
+#[cfg(os_native_streams)]
+mod native_stream_io;
 use user_copy::{Buffer, Read, COPY_BYTES};
 #[cfg(os_native_context)]
 use user_copy::Placement;
@@ -62,6 +66,8 @@ struct Slot {
     admitted: bool, // generic prepared callbacks remain non-executable
     #[cfg(os_native_handles)]
     channel: native_delivery::Lease, // one active direction, never a transport grant
+    #[cfg(os_native_streams)]
+    streams: native_stream::Lease,
 }
 enum Access {
     Staging, Read,
@@ -94,6 +100,8 @@ static BSP: Bsp = Bsp(UnsafeCell::new(Store {
         admitted: false,
         #[cfg(os_native_handles)]
         channel: native_delivery::Lease::NONE,
+        #[cfg(os_native_streams)]
+        streams: native_stream::Lease::NONE,
     } }; SPACES],
 }));
 
@@ -189,6 +197,8 @@ unsafe fn destroy(handle: Handle, access: Access) -> bool {
         { slot.admitted = false; }
         #[cfg(os_native_handles)]
         { slot.channel = native_delivery::Lease::NONE; }
+        #[cfg(os_native_streams)]
+        { slot.streams = native_stream::Lease::NONE; }
         slot.entry = 0;
         slot.loads = 0;
         slot.handle = NONE;
@@ -219,7 +229,8 @@ pub unsafe extern "C" fn os_user_space_native_start_v1(
     handle: Handle, owner: *const c_void, reaper: *const c_void,
 ) -> u64 {
     start(handle, owner, reaper, false,
-          #[cfg(os_native_handles)] native_delivery::Lease::NONE)
+          #[cfg(os_native_handles)] native_delivery::Lease::NONE,
+          #[cfg(os_native_streams)] native_stream::Lease::NONE)
 }
 
 // Existing private admission hook. The ledger admits only exact, trusted
@@ -231,7 +242,8 @@ pub unsafe extern "C" fn os_user_space_native_clock_start_v1(
     handle: Handle, owner: *const c_void, reaper: *const c_void,
 ) -> u64 {
     start(handle, owner, reaper, true,
-          #[cfg(os_native_handles)] native_delivery::Lease::NONE)
+          #[cfg(os_native_handles)] native_delivery::Lease::NONE,
+          #[cfg(os_native_streams)] native_stream::Lease::NONE)
 }
 
 // Private to the ledger. A channel is not executable admission. Neither
@@ -242,7 +254,7 @@ pub unsafe extern "C" fn os_user_space_native_channel_start_v1(
     handle: Handle, owner: *const c_void, reaper: *const c_void, lease: native_delivery::Lease,
 ) -> u64 {
     if !lease.valid() { return 0; }
-    start(handle, owner, reaper, false, lease)
+    start(handle, owner, reaper, false, lease, #[cfg(os_native_streams)] native_stream::Lease::NONE)
 }
 
 // Called only after exact built-in admission AND channel staging by
@@ -254,12 +266,23 @@ pub unsafe extern "C" fn os_user_space_native_pair_start_v1(
     lease: native_delivery::Lease, expected: u32,
 ) -> u64 {
     if !lease.valid() || lease.side != expected { return 0; }
-    start(handle, owner, reaper, true, lease)
+    start(handle, owner, reaper, true, lease, #[cfg(os_native_streams)] native_stream::Lease::NONE)
+}
+
+// A terminal lease alone never authorizes execution or IPC.
+#[cfg(os_native_streams)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_stream_start_v1(
+    handle: Handle, owner: *const c_void, reaper: *const c_void, streams: native_stream::Lease,
+) -> u64 {
+    if !streams.valid() { return 0; }
+    start(handle, owner, reaper, false, native_delivery::Lease::NONE, streams)
 }
 
 #[cfg(os_native_context)]
 unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _admitted: bool,
-                #[cfg(os_native_handles)] lease: native_delivery::Lease) -> u64 {
+                #[cfg(os_native_handles)] lease: native_delivery::Lease,
+                #[cfg(os_native_streams)] streams: native_stream::Lease) -> u64 {
     if owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
         reaper == handle.owner || !os_thread_can_park_v1() { return 0; }
     let Ok(slot) = (&mut *BSP.0.get()).find(handle, Access::Staging) else { return 0; };
@@ -273,6 +296,8 @@ unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _ad
         { slot.admitted = _admitted; }
         #[cfg(os_native_handles)]
         { slot.channel = lease; }
+        #[cfg(os_native_streams)]
+        { slot.streams = streams; }
     }
     task
 }

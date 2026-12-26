@@ -9,6 +9,8 @@ use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 mod process_service;
 #[cfg(os_native_sessions)]
 mod native_sessions;
+#[cfg(os_native_streams)]
+pub mod native_stream;
 #[cfg(os_native_context)]
 mod process_native;
 #[cfg(os_native_handles)]
@@ -81,6 +83,9 @@ extern "C" {
     #[cfg(os_native_handles)]
     fn os_user_space_native_channel_start_v1(space: Space, owner: *const c_void,
         reaper: *const c_void, lease: native_delivery::Lease) -> u64;
+    #[cfg(os_native_streams)]
+    fn os_user_space_native_stream_start_v1(space: Space, owner: *const c_void,
+        reaper: *const c_void, streams: native_stream::Lease) -> u64;
     #[cfg(os_native_wait_ipc)]
     fn os_user_space_native_pair_start_v1(space: Space, owner: *const c_void,
         reaper: *const c_void, lease: native_delivery::Lease, side: u32) -> u64;
@@ -240,13 +245,17 @@ unsafe fn spawn(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *con
 unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *const c_void,
                  #[cfg(os_native_context)] input: Option<process_native::Input>) -> Start {
     let Some(mut g) = Guard::enter() else { return Start { pid: 0, status: CONTEXT, reserved: 0 }; };
-    create_locked(&mut g, data, bytes, entry, owner, #[cfg(os_native_context)] input)
+    create_locked(&mut g, data, bytes, entry, owner, #[cfg(os_native_context)] input,
+                  #[cfg(os_native_streams)] native_stream::Lease::NONE)
 }
 
 // The same guard covers the caller's authorization, all fallible staging
 // and publication. No user pointer or ledger borrow can cross this call.
+// Only a validated session constructor supplies a nonempty stream lease.
+// A built-in, service, ordinary preparation or channel cannot opt itself in.
 unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Option<Entry>,
-                        owner: *const c_void, #[cfg(os_native_context)] input: Option<process_native::Input>) -> Start {
+                        owner: *const c_void, #[cfg(os_native_context)] input: Option<process_native::Input>,
+                        #[cfg(os_native_streams)] streams: native_stream::Lease) -> Start {
     let err = |status| Start { pid: 0, status, reserved: 0 };
     let Some(parent) = g.caller() else { return err(CONTEXT); };
     if !owner.is_null() && !g.supervisor { return err(CONTEXT); }
@@ -264,6 +273,16 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
     }
     #[cfg(os_native_wait_ipc)]
     if !role.channel(input.as_ref().and_then(|v| v.request)) { return err(CONTEXT); }
+    #[cfg(os_native_streams)]
+    if !streams.empty() {
+        if !owner.is_null() || !streams.valid() || !input.as_ref().is_some_and(|v| v.request.is_none()) {
+            return err(CONTEXT);
+        }
+        #[cfg(os_native_gate)]
+        if clock { return err(CONTEXT); }
+        #[cfg(os_native_wait_diag)]
+        if role.is_program() { return err(CONTEXT); }
+    }
     #[cfg(os_native_handles)]
     let approval = match input.as_ref().and_then(|v| v.request) {
         Some(request) => {
@@ -308,7 +327,9 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
     #[cfg(os_native_context)]
     let native_bytes = match input {
         Some(input) => match s.scratch.stage(created.space, pid, input,
-            #[cfg(os_native_handles)] staged.as_ref().map(|s| s.handles())) {
+            #[cfg(all(os_native_handles, not(os_native_streams)))] staged.as_ref().map(|s| s.handles()),
+            #[cfg(os_native_streams)] if streams.valid() { Some(streams.handles()) }
+                                      else { staged.as_ref().map(|s| s.handles()) }) {
             Ok(length) => length,
             Err(status) => {
                 #[cfg(os_native_handles)]
@@ -346,6 +367,9 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
             None if role.is_program() => 0,
             Some(lease) => os_user_space_native_channel_start_v1(
                 created.space, sealed.owner, reaper(i), lease),
+            #[cfg(os_native_streams)]
+            None if streams.valid() => os_user_space_native_stream_start_v1(
+                created.space, sealed.owner, reaper(i), streams),
             None => ordinary(),
         }
     };
@@ -421,6 +445,8 @@ pub extern "C" fn os_process_poll_v1() -> bool {
     if !g.supervisor { return false; }
     // Only the permanent service, already off the old stack, can pop this
     // FIFO. The exact task first ceases to exist in the scheduler.
+    #[cfg(os_native_streams)]
+    native_sessions::pty::poll(&mut g);
     let task = unsafe { os_scheduler_process_collect_v1() };
     if task == 0 { return false; }
     let s = g.store();

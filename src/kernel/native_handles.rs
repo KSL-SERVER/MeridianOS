@@ -130,7 +130,7 @@ impl Ledger {
         let Some(table) = self.tables.get_mut(index) else { invariant(); };
         table
     }
-    fn issue(&mut self) -> Result<u64, u32> {
+    pub(super) fn issue(&mut self) -> Result<u64, u32> {
         let n = self.last.checked_add(1).ok_or(wire::LIMIT)?;
         let id = 0x4000_0000_0000_0000u64.checked_add(n).ok_or(wire::LIMIT)?;
         self.last = n;

@@ -554,6 +554,16 @@ SHELL_FLAGS += -DOS_NATIVE_HANDLES=1
 else ifneq ($(NATIVE_HANDLES),0)
 $(error NATIVE_HANDLES must be 0 or 1)
 endif
+# Isolated PTY for an already authorized ordinary session. No auto-start.
+NATIVE_STREAMS ?= 0
+ifeq ($(NATIVE_STREAMS),1)
+ifneq ($(NATIVE_SESSIONS)$(NATIVE_HANDLES)$(PTY_PAIRS),111)
+$(error NATIVE_STREAMS=1 requires NATIVE_SESSIONS=1 NATIVE_HANDLES=1 PTY_PAIRS=1)
+endif
+SHELL_FLAGS += -DOS_NATIVE_STREAMS=1
+else ifneq ($(NATIVE_STREAMS),0)
+$(error NATIVE_STREAMS must be 0 or 1)
+endif
 ifeq ($(NATIVE_GATE),1)
 ifneq ($(NATIVE_CONTEXT)$(EARLY_RUN),10)
 $(error NATIVE_GATE=1 requires NATIVE_CONTEXT=1 and EARLY_RUN=0)
@@ -1384,6 +1394,19 @@ $(BUILD)/obj/src/kernel/anon_object.rs.obj $(BUILD)/obj/src/kernel/config.rs.obj
 else
 $(BUILD)/obj/src/kernel/pty.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
+endif
+ifeq ($(NATIVE_STREAMS),1)
+$(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_session_pty.rs
+# Live includes two copies of the terminal and registry front ends.
+# Keep the same providers, optimization of the PTY itself and BIOS limit.
+$(addprefix $(BUILD)/obj/src/kernel/,tty.c.obj text.c.obj module_services.c.obj console.c.obj): private CFLAGS += -Oz
+ifeq ($(NATIVE_GATE),1)
+# Only this combination carries two copies of the hardware path as well.
+$(BUILD)/obj/src/kernel/memory.c.obj: private CFLAGS += -Oz
+endif
+$(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/native_stream_io.rs
+$(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: src/kernel/native_stream.rs
+$(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_streams
 endif
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
 ifeq ($(SERVICE_TASKS),1)

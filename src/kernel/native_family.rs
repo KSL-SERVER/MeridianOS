@@ -132,7 +132,7 @@ pub(super) fn spawn(g: &mut Guard, plan: Plan) -> wire::Reply {
                             #[cfg(os_native_wait_ipc)] request: Some(grant) };
         let image = native_arch::CHILD;
         unsafe { create_locked(g, image.as_ptr(), image.len(), Some(builtin::run), ptr::null(),
-                               Some(input)) }
+                               Some(input), #[cfg(os_native_streams)] crate::native_stream::Lease::NONE) }
     });
     for b in args { unsafe { ptr::write_volatile(b, 0); } }
     let launched = match result { Ok(s) => s, Err(e) => return error(e) };

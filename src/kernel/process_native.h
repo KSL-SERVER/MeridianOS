@@ -20,6 +20,8 @@ struct os_process_start_v1 os_process_native_prepare_v1(
  * gate. Only a trusted channel task with an assigned direction also
  * supports CLOSE/SEND/RECV. Addresses in those calls are integer VAs
  * in its own sealed mapping. Only the actual received prefix is written.
+ * Separately, native_session_pty.h can assign READ/WRITE and CLOSE to
+ * actual standard streams of an approved ordinary session.
  * On successful EXIT the task never returns; its parent observes the
  * private reason below via os_process_wait_v1. A continuation returning
  * normally still gives OS_PROCESS_RETURNED, not a native exit. */

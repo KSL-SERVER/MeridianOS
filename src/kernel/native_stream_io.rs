@@ -1,0 +1,77 @@
+// D-028 mapped stream transfer. Like IPC, one guarded, nonblocking attempt.
+// Never retain a map, table, pointer borrow or reservation while parked.
+use super::{Access, Buffer, COPY_BYTES, Handle, guarded, os_panic, os_thread_can_park_v1};
+use super::native_stream as pty;
+use super::native_delivery::{self as delivery, Receipt, BAD_LEASE, BAD_BUFFER, DELIVERED, NOT_READY, TRANSPORT};
+
+const _: () = assert!(pty::BYTES == delivery::BYTES && pty::BYTES <= COPY_BYTES);
+
+/// # Safety
+/// Only the process ledger after current session and local direction checks.
+/// The supervisor owns the live v1 module reference, owner and PTY pair.
+/// The caller holds exactly one guard through this attempt. Neither PTY
+/// operation can block, enter the manager or dispatch a worker.
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_stream_v1(
+    handle: Handle, task: u64, x: pty::Transfer,
+) -> Receipt {
+    let err = |status| Receipt { status, bytes: 0 };
+    let ok = |bytes| Receipt { status: DELIVERED, bytes };
+    if task == 0 || !os_thread_can_park_v1() || x.api.is_null() || x.owner.is_null() ||
+        x.slave.side != 2 || x.slave.reserved != 0 || x.writing > 1 {
+        return err(BAD_LEASE);
+    }
+    let n = x.bytes as usize;
+    if !(1..=COPY_BYTES).contains(&n) { return err(BAD_BUFFER); }
+    // Validate the entire requested range even though the provider may
+    // commit a short prefix. The lease is sealed before task publication.
+    let span = match guarded(|s| {
+        let slot = s.find(handle, Access::Current(task)).map_err(|_| BAD_LEASE)?;
+        let lease = slot.streams;
+        if !lease.valid() || lease.session != x.session || lease.generation != x.slave.generation ||
+            lease.writing(x.local) != Some(x.writing != 0) { return Err(BAD_LEASE); }
+        slot.map.copy_span(x.address, n, x.writing == 0).map_err(|_| BAD_BUFFER)
+    }) {
+        Ok(span) => span,
+        Err(status) => return err(status),
+    };
+    let api = &*x.api;
+    let limit = x.bytes.min(pty::BYTES as u32);
+    if x.writing != 0 {
+        let Some(write) = api.write else { return err(TRANSPORT); };
+        let mut buffer = Buffer { data: [0; COPY_BYTES] };
+        span.read_into(&mut buffer);
+        let mut data = pty::Data { data: [0; pty::BYTES] };
+        core::ptr::copy_nonoverlapping(buffer.data.as_ptr(), data.data.as_mut_ptr(), limit as usize);
+        // PTY writes are all-or-nothing. If part of the ring is free,
+        // return one byte rather than blocking for a full transfer.
+        let mut status = write(x.owner, x.slave, limit, data);
+        let mut sent = limit;
+        if status == pty::FULL && limit > 1 {
+            let mut one = pty::Data { data: [0; pty::BYTES] };
+            one.data[0] = buffer.data[0];
+            sent = 1;
+            status = write(x.owner, x.slave, sent, one);
+        }
+        return match status {
+            pty::OK => ok(sent),
+            pty::FULL => err(NOT_READY),
+            pty::CLOSED => err(pty::HANGUP),
+            _ => err(TRANSPORT),
+        };
+    }
+    let Some(read) = api.read else { return err(TRANSPORT); };
+    let r = read(x.owner, x.slave, limit);
+    match r.status {
+        pty::OK => {
+            if r.bytes == 0 || r.bytes > limit { os_panic(c"PTY stream result".as_ptr()); }
+            // Once dequeued there is no recoverable failure, allocation,
+            // second translation or reentry. Keep the destination tail.
+            span.write_message(&r.payload.data, r.bytes as usize);
+            ok(r.bytes)
+        }
+        pty::EMPTY => err(NOT_READY),
+        pty::EOF => ok(0),
+        _ => err(TRANSPORT),
+    }
+}
