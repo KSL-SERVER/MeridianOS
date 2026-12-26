@@ -63,7 +63,7 @@ sha256sum build/esp/EFI/BOOT/BOOTX64.EFI build/kernel.pdb \
 
 ## 部署交接测试光盘
 
-仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-root-handoff.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。部署入口通过驻留记录校验后，默认[定位预期卷](docs/installed-root-handoff.md#按独立标识定位卷)，再从只读盘[核对系统清单和文件](docs/installed-root-handoff.md#从只读卷核对系统文件)。两步都通过后，仅在隔离环境的单个受控传统 Virtio 只读盘上尝试[发布只读 VFS 根及 HOME](docs/installed-root-handoff.md#只读存储视图)。启用 `EXT4_PROBE=1` 时，部署模板另以 `native-init` 的构建摘要为对照；不在 PE 中嵌入该程序。[从已发布根预检程序](docs/installed-root-handoff.md#从已发布根预检程序)后停止，不执行程序。
+仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-root-handoff.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。部署入口通过驻留记录校验后，默认[定位预期卷](docs/installed-root-handoff.md#按独立标识定位卷)，再从只读盘[核对系统清单和文件](docs/installed-root-handoff.md#从只读卷核对系统文件)。两步都通过后，仅在隔离环境的单个受控传统 Virtio 只读盘上尝试[发布只读 VFS 根及 HOME](docs/installed-root-handoff.md#只读存储视图)。启用 `EXT4_PROBE=1` 时，部署模板另以五个[原生程序的独立构建摘要](docs/installed-system-manifest.md#固定构建的五程序封装)为对照，需 Rust 的 `x86_64-unknown-none` 目标 core；不在 PE 中嵌入这些程序。用 `make installed-root-programs` 生成本次构建专用的严格离线工具。[从已发布根预检程序](docs/installed-root-handoff.md#从已发布根预检程序)后停止，不执行程序。
 
 ## Live 只读资源清单 v1
 

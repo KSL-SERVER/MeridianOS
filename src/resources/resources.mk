@@ -17,7 +17,7 @@ RES_RULES := Makefile src/resources/resources.mk
 # D-029: separate deployment build. Neither Live nor root-stage selects
 # these objects or implicitly puts them on an ESP.
 MRD_INSTALL := $(BUILD)/installed-root
-.PHONY: installed-root-tool installed-root-base
+.PHONY: installed-root-tool installed-root-base installed-root-programs
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
 installed-root-base: $(MRD_INSTALL)/kernel.base
 
@@ -49,9 +49,22 @@ $(MRD_BOOT)/storage.obj: src/arch/x86_64/virtio_blk.c
 $(MRD_BOOT)/modules.obj: src/kernel/module_services.c
 $(MRD_BOOT)/modules.obj: private CFLAGS += -Oz
 $(MRD_BOOT)/modules.obj $(MRD_BOOT)/storage.obj: private CFLAGS += -DOS_INSTALLED_SELECTION=1
-# Pin the exact init built for this deployment. Only its digest reaches
-# the deployment reader; neither the ELF nor a launch grant is embedded.
-$(MRD_BOOT)/reader.rs.obj: src/kernel/installed_programs.rs src/kernel/early_plan.rs $(INIT_OUT)/init
+# No ordinary, Live or storage-free build uses these tools or user targets.
+# Pin every role from its own build output. Recheck on each deployment
+# build, even if a cached file's mtime is older than the previous reader.
+override MRD_PROGRAM_FILES := $(foreach name,mrdsh deviced init logind mountd,$(BUILD)/native-$(name)/$(name))
+override mrd_pin = test ! -L '$(2)' && test -f '$(2)' && test -s '$(2)' && \
+    test "$$(stat -c %h '$(2)')" = 1 || { echo 'missing or linked build input: $(2)' >&2; exit 1; }; \
+    digest=$$(sha256sum < '$(2)'); export MERIDIAN_DEPLOYED_$(1)_SHA256=$${digest%% *};
+override mrd_program_pins = set -eu; \
+    $(call mrd_pin,MRDSH,$(BUILD)/native-mrdsh/mrdsh) \
+    $(call mrd_pin,DEVICED,$(BUILD)/native-deviced/deviced) \
+    $(call mrd_pin,INIT,$(BUILD)/native-init/init) \
+    $(call mrd_pin,LOGIND,$(BUILD)/native-logind/logind) \
+    $(call mrd_pin,MOUNTD,$(BUILD)/native-mountd/mountd)
+.PHONY: mrd-program-force
+$(MRD_BOOT)/reader.rs.obj: src/kernel/installed_programs.rs src/kernel/early_plan.rs \
+                           src/resources/installed_pins.rs $(MRD_PROGRAM_FILES) mrd-program-force
 endif
 MRD_BOOT_HASH := $(addprefix $(BUILD)/obj/src/vendor/bearssl/,dec32be.c.obj enc32be.c.obj sha2small.c.obj notice.S.obj)
 DEPS += $(MRD_BOOT_C:.obj=.d) $(MRD_BOOT_HASH:.obj=.d)
@@ -73,7 +86,7 @@ $(MRD_BOOT_CODEC): src/resources/installed_root.rs src/resources/system_manifest
 $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selection.rs \
                            src/kernel/installed_view.rs src/kernel/installed_io.rs \
                            src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
-	$(if $(filter 1,$(EXT4_PROBE)),digest=$$(sha256sum < "$(INIT_OUT)/init") && MERIDIAN_DEPLOYED_INIT_SHA256=$${digest%% *}) \
+	$(if $(filter 1,$(EXT4_PROBE)),$(mrd_program_pins)) \
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
 	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 
@@ -100,6 +113,36 @@ $(MRD_INSTALL)/mrd-installed-root: src/resources/install_bundle.rs src/resources
                                    src/resources/system_package.rs \
                                    $(MRD_INSTALL)/libmeridian_installed_root.rlib $(RES_RULES)
 	$(RUSTC) --edition=2021 -D warnings --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib $< -o $@
+
+# A build-specific, strict counterpart to the generic envelope tool.
+# Keep the offline codec unchanged; no candidate path supplies a build pin.
+ifeq ($(EARLY_ELF)$(EARLY_RUN)$(EXT4_PROBE)$(SHELL_LOCALE),1011)
+installed-root-programs: $(MRD_INSTALL)/mrd-installed-programs
+$(MRD_INSTALL)/libmeridian_elf.rlib: src/arch/x86_64/early_elf.rs src/kernel/early_plan.rs \
+                                     rust-toolchain.toml $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) --edition=2021 --crate-type=rlib --crate-name meridian_elf \
+	    --cfg mrd_pinned_programs -D warnings $< -o $@
+
+$(MRD_INSTALL)/mrd-installed-programs: src/resources/install_bundle.rs src/resources/install_pe.rs \
+        src/resources/system_package.rs src/resources/installed_pins.rs $(RES_RULES) \
+        $(MRD_INSTALL)/libmeridian_installed_root.rlib $(MRD_INSTALL)/libmeridian_elf.rlib \
+        $(MRD_INSTALL)/kernel.base $(EARLY_IMAGE) $(VERSION_HEADER) $(MRD_PROGRAM_FILES) \
+        src/resources/defaults.conf LICENSE $(RES_FILE) mrd-program-force
+	$(mrd_program_pins) \
+	$(call mrd_pin,KERNEL,$(MRD_INSTALL)/kernel.base) \
+	$(call mrd_pin,EARLY,$(EARLY_IMAGE)) \
+	$(call mrd_pin,DEFAULTS,src/resources/defaults.conf) \
+	$(call mrd_pin,LICENSE,LICENSE) \
+	$(call mrd_pin,TTY,$(RES_FILE)) \
+	version=$$(cut -d '"' -f2 < '$(VERSION_HEADER)'); export MERIDIAN_DEPLOYED_VERSION="$$version"; \
+	$(RUSTC) --edition=2021 -D warnings --cfg mrd_pinned_programs \
+	    --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib \
+	    --extern meridian_elf=$(MRD_INSTALL)/libmeridian_elf.rlib $< -o $@
+else
+installed-root-programs:
+	@echo 'installed-root-programs requires EARLY_ELF=1 EARLY_RUN=0 EXT4_PROBE=1 SHELL_LOCALE=1' >&2; exit 1
+endif
 
 # D-029 test CD, never an input to the installer or the two Live targets.
 # The independent receipt is data, not Make expressions or shell syntax.

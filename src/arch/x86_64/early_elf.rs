@@ -109,3 +109,12 @@ pub unsafe extern "C" fn os_early_elf_plan_v1(data: *const u8, bytes: usize) -> 
     plan.count = h.phnum as u32;
     plan
 }
+
+// Safe host adapter for the deployment tool. Do not duplicate this
+// architecture's ELF rules in the package parser or expose a load plan.
+#[cfg(mrd_pinned_programs)]
+pub fn deployment_program(data: &[u8]) -> bool {
+    // SAFETY: the complete immutable slice remains live for this call.
+    let plan = unsafe { os_early_elf_plan_v1(data.as_ptr(), data.len()) };
+    plan.count != 0 && (1..=64).contains(&plan.pages)
+}

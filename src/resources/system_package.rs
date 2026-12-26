@@ -7,6 +7,41 @@ use meridian_installed_root::{
 };
 use std::{fs, io::{self, Read}, os::unix::fs::MetadataExt, path::Path};
 
+#[cfg(mrd_pinned_programs)]
+#[path = "installed_pins.rs"]
+mod pins;
+
+// In the strict tool, a self-consistent plan and tree are not enough.
+// Match the independent build of the *unsealed* PE, its early image,
+// all five fixed roles, and the three read-only distribution inputs.
+#[cfg(mrd_pinned_programs)]
+fn check_build(manifest: &Manifest) -> io::Result<()> {
+    use pins::decode;
+    const KERNEL: [u8; 32] = decode(env!("MERIDIAN_DEPLOYED_KERNEL_SHA256"));
+    const EARLY: [u8; 32] = decode(env!("MERIDIAN_DEPLOYED_EARLY_SHA256"));
+    const DATA: [(u32, [u8; 32]); 3] = [
+        (2, decode(env!("MERIDIAN_DEPLOYED_DEFAULTS_SHA256"))),
+        (7, decode(env!("MERIDIAN_DEPLOYED_LICENSE_SHA256"))),
+        (8, decode(env!("MERIDIAN_DEPLOYED_TTY_SHA256"))),
+    ];
+    if Some(manifest.version) != version(env!("MERIDIAN_DEPLOYED_VERSION")) ||
+        manifest.kernel.sha256 != KERNEL || manifest.early.sha256 != EARLY {
+        return Err(io::Error::other("deployment build does not match this tool"));
+    }
+    for &(role, digest) in pins::PINS.iter().chain(&DATA) {
+        let index = (role - 1) as usize;
+        let file = &manifest.files[index];
+        let row = LAYOUT.iter().filter(|entry| entry.role.is_some()).nth(index)
+            .ok_or_else(|| io::Error::other("missing MRDSYS layout entry"))?;
+        let executable = pins::PINS.iter().any(|p| p.0 == role);
+        let limit = if role == 2 { 1024 } else { 65536 };
+        if (row.mode == 0o555) != executable || file.sha256 != digest || file.bytes > limit {
+            return Err(io::Error::other(format!("MRDSYS role {role}: wrong build or size")));
+        }
+    }
+    Ok(())
+}
+
 const NAME: &str = "system.manifest";
 const PLAN_MAX: u64 = 1024;
 
@@ -32,6 +67,8 @@ fn plan(text: &str) -> Option<Manifest> {
 // Check each literal ancestor before using any descendant; a directory
 // listing is only compared with the allowlist, never opened by its names.
 fn tree(manifest: &Manifest, installed_copy: Option<Artifact>) -> io::Result<()> {
+    #[cfg(mrd_pinned_programs)]
+    check_build(manifest)?;
     let owner = fs::metadata(".")?;
     if owner.mode() & 0o7777 != 0o700 { return Err(io::Error::other("expected a private 0700 workspace")); }
     let check = |path: &str, mode: u16, directory: bool| -> io::Result<()> {
@@ -49,6 +86,17 @@ fn tree(manifest: &Manifest, installed_copy: Option<Artifact>) -> io::Result<()>
         check(&path, entry.mode, entry.role.is_none())?;
         if entry.role.is_some() {
             let item = files.next().ok_or_else(|| io::Error::other("missing file slot"))?;
+            #[cfg(mrd_pinned_programs)]
+            if entry.mode == 0o555 {
+                // Parse precisely the buffer whose digest was checked.
+                // No host execution, platform ELF loader or second open.
+                let mut data = vec![0; item.bytes as usize];
+                regular(&path, item.bytes)?.read_exact(&mut data)?;
+                if sha256(&data[..])? != item.sha256 || !meridian_elf::deployment_program(&data) {
+                    return Err(io::Error::other(format!("{path}: program build or static ELF mismatch")));
+                }
+                continue;
+            }
             verify_artifact(&path, *item)?;
         } else {
             for child in fs::read_dir(&path)? {

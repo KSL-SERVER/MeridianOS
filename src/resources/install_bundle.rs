@@ -206,8 +206,13 @@ fn run() -> io::Result<()> {
         verify_artifact("kernel.base", expected.kernel)?;
     }
     verify_artifact("early.img", expected.early)?;
-    if system { return system_package::check(&expected); }
-    verify_artifact("system.manifest", expected.manifest)?;
+    // The build-specific tool has no opaque fallback, even for pack,
+    // seal or a receiver using the shorter check / verify spelling.
+    if system || cfg!(mrd_pinned_programs) {
+        system_package::check(&expected)?;
+    } else {
+        verify_artifact("system.manifest", expected.manifest)?;
+    }
     match action {
         Action::Pack => publish(RECORD, ".installed-root.v1.pending", &bytes,
                                 |path| verify_record(path, &expected)),

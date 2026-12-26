@@ -47,7 +47,7 @@ cd "$private_workspace"
 make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 installed-root-base installed-root-tool
 ```
 
-`installed-root-base` 另外链接 `build/installed-root/kernel.base`，沿用普通 PE 链接参数，以[部署入口](../src/boot/installed/main.c)取代维护入口，并加入读端和 `.mrdroot` 占位对象。要求 `EARLY_ELF=1 EARLY_RUN=0`。启用 `EXT4_PROBE=1` 时，还用本次 [native-init](../src/user/init/README.md) 独立输出的 SHA-256 作为 init 角色的构建对照。不把该 ELF 嵌入 PE，不自动把它写入文件树。普通内核、Live、ISO、USB 和安装器不引用这套入口或输出。只封装旧模板不会为它补上读端。当前模板即使封装正确也会明确停止，**不是可用于安装或启动根卷的成品**。
+`installed-root-base` 另外链接 `build/installed-root/kernel.base`，沿用普通 PE 链接参数，以[部署入口](../src/boot/installed/main.c)取代维护入口，并加入读端和 `.mrdroot` 占位对象。要求 `EARLY_ELF=1 EARLY_RUN=0`。启用 `EXT4_PROBE=1` 时，还要求 Rust 的 `x86_64-unknown-none` 目标 core，分别使用[五个程序](installed-system-manifest.md#固定构建的五程序封装)的 SHA-256 作为各自角色的构建对照。不把 ELF 嵌入 PE，不自动把它们写入文件树。普通内核、Live、ISO、USB 和安装器不引用这套入口或输出。只封装旧模板不会为它补上读端。当前模板即使封装正确也会明确停止，**不是可用于安装或启动根卷的成品**。
 
 在上述独占工作目录中使用这个模板的普通副本作为 `kernel.base`，按独立计划准备另两个文件并执行 `pack` 和 `check`。不要把构建目录当作交付目录。然后执行：
 
@@ -155,8 +155,8 @@ UUID 依次取规范文本去掉连字符后的每对十六进制数字，不复
 
 1. [部署读端](../src/boot/installed/reader.c)从专用模块表获取本次启动的 VFS 引用，禁止指定另一份记录、卷、路径或内容。[已发布视图](../src/kernel/installed_view.rs)在同一独占区内复查设备、分区与只读能力，使用原 ROOT 的块指纹和受保护的部署记录，重新核对系统清单、全部文件及祖先目录。没有第二次发布或退回维护根的路径。
 2. [ext4 读端](../src/kernel/ext4_system.rs)将精确正文直接读入五个私有槽，每个上限 64 KiB。分别核对 MRDSYS 的角色、固定路径、0:0、0555、长度及 SHA-256。只取 `/sbin/init`、`/sbin/mountd`、`/sbin/deviced`、`/sbin/logind`、`/bin/mrdsh`；其他三项资料仍须通过原检查。分区访问结束后再检验 ROOT、可选 HOME 的全部已分配块和设备清单。媒体、传输或一致性失效时，撤销视图与旧快照，不报告部分结果。
-3. [程序预检](../src/kernel/installed_programs.rs)复核每个槽的摘要，并把同一份字节交给[静态 ELF 规划器](../src/arch/x86_64/early_elf.rs)，另限 1–64 个映像页。不重新按路径打开，不借用早期样本或内置程序。[只读报告](../include/os/installed_selection.h)按 MRDSYS 角色号减一记位：`checked` 为整套内容通过，`elf` 为静态格式及页数通过，`paired` 还须匹配内核构建时为该角色独立登记的摘要。只有 init 具备此对照，匹配时输出字节数、段数、页数和摘要。检查结束即清空全部槽。报告不含指针、页表、句柄或可转授的票据。
-4. 缺少合格 ELF 或角色构建对照时，分别列出名称。当前没有授权的进程启动方、服务凭据和[专属映像及通道绑定](../src/user/init/README.md#监督核心的进程内契约)，因此即使 init 匹配也报告 `INSTALLED: no service grants; launch denied`，随后以 `INSTALLED: storage view only; no services; stopped` 停机。不建立用户映射、不执行 init 或其他服务。后续接入时必须在仍持有有效视图和相同已核对字节的条件下独立授权，不能拿本次诊断报告启动另一份内容。
+3. [程序预检](../src/kernel/installed_programs.rs)复核每个槽的摘要，并把同一份字节交给[静态 ELF 规划器](../src/arch/x86_64/early_elf.rs)，另限 1–64 个映像页。不重新按路径打开，不借用早期样本或内置程序。[只读报告](../include/os/installed_selection.h)按 MRDSYS 角色号减一记位：`checked` 为整套内容通过，`elf` 为静态格式及页数通过，`paired` 还须匹配内核构建时为该角色独立登记的摘要。[五项对照](../src/resources/installed_pins.rs)互不通用。init 匹配时另输出字节数、段数、页数和摘要。三组位图均为 61（五个角色）时，须在摘要和静态规划结束后再确认设备、卷和只读能力，才能报告 `INSTALLED: ROOT static ELF and build matched: init mountd deviced logind mrdsh`。检查结束即清空全部槽。报告不含指针、页表、句柄或可转授的票据。
+4. 缺少合格 ELF 或角色构建对照时，分别列出名称。当前没有授权的进程启动方、服务凭据和[专属映像及通道绑定](../src/user/init/README.md#监督核心的进程内契约)，因此即使五项均匹配也报告 `INSTALLED: no service grants; launch denied`，随后以 `INSTALLED: storage view only; no services; stopped` 停机。不建立用户映射、不执行 init 或其他服务。后续接入时必须在仍持有有效视图和相同已核对字节的条件下独立授权，不能拿本次诊断报告启动另一份内容。
 
 ## 安装模式的接入条件
 

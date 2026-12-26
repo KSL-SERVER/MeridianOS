@@ -95,7 +95,11 @@ impl Mounted {
         if self.run(&req) != 0 || !self.check_both(seals, CONFIRM) || !self.stable() {
             return None;
         }
-        programs::review(images)
+        let result = programs::review(images)?;
+        // Never report a complete set against a generation lost during
+        // the last digest and ELF checks. This still grants no execution.
+        if result.all_paired() && !self.stable() { return None; }
+        Some(result)
     }
 
     fn resolve(&self, seals: &mut [Seal; 2], path: &[u8],
