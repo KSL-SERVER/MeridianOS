@@ -12,6 +12,9 @@ mod log;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location { HomeInRoot, SeparateHome }
 
+#[cfg(os_ext4_home_create)]
+pub mod home;
+
 /// Supplied by a trusted, exclusive owner, never taken from the candidate
 /// disk or a user process. The epoch covers device replacement as well as
 /// any change to the allowed write range or operation.

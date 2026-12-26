@@ -30,6 +30,8 @@ fn sequence_for(block: &Block, uuid: Guid, blocks: u32, state: LogState) -> Chec
         LogState::Idle => 0,
         #[cfg(os_ext4_ordered)]
         LogState::Active => 1,
+        #[cfg(os_ext4_home_create)]
+        LogState::Home => 0,
     };
     let j = &block[..1024];
     if be32(j, 0)? != 0xc03b3998 { return Err(Corrupt); }

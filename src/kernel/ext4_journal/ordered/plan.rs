@@ -16,12 +16,19 @@ pub(super) struct Target {
     pub(super) table: u32,
 }
 
+pub(super) fn account(name: &[u8]) -> bool {
+    (1..24).contains(&name.len()) && name[0].is_ascii_lowercase() &&
+        name != b"root" && name.iter().all(|b|
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+pub(super) fn filename(name: &[u8]) -> bool {
+    (1..=31).contains(&name.len()) && name[0].is_ascii_alphanumeric() &&
+        name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub(super) fn valid(op: &Update<'_>) -> bool {
-    (1..24).contains(&op.account.len()) && op.account[0].is_ascii_lowercase() &&
-        op.account != b"root" && op.account.iter().all(|b|
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')) &&
-        (1..=31).contains(&op.filename.len()) && op.filename[0].is_ascii_alphanumeric() &&
-        op.filename.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) &&
+    account(op.account) && filename(op.filename) &&
         (1000..u32::MAX).contains(&op.uid) && (1000..u32::MAX).contains(&op.gid) &&
         (1..=4096).contains(&op.previous.len()) && (1..=4096).contains(&op.replacement.len()) &&
         op.inode >= 11 && op.version != u64::MAX && (1..=0x7fff_ffff).contains(&op.unix_seconds)

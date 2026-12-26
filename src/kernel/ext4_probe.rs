@@ -4,6 +4,8 @@
 // ext4 with metadata_csum, 4 KiB blocks and 256-byte Linux inodes. The
 // only journal-aware C operation is the opt-in read-only observation.
 // The partition visitor owns the sole staging buffer. No raw device I/O.
+#[cfg(all(os_ext4_home_create, any(not(os_ext4_ordered), os_ext4_dir_diag, os_vfs_ext4_data)))]
+compile_error!("offline HOME creation requires the isolated ordered library");
 use core::ffi::c_void;
 #[allow(dead_code)]
 mod vfs_read_abi;
@@ -131,6 +133,8 @@ struct Super {
     free_inodes: u32,
     table_end: u32,
     checksum: u32,
+    #[cfg(os_ext4_home_create)]
+    home_profile: bool,
 }
 
 // Only the separately built offline library can request an active log.
@@ -139,6 +143,10 @@ enum LogState {
     Idle,
     #[cfg(os_ext4_ordered)]
     Active,
+    // Clean internal journal with EXT_ATTR. Only the offline HOME library
+    // selects this profile; the public visitor and replacement never do.
+    #[cfg(os_ext4_home_create)]
+    Home,
 }
 
 fn superblock(b: &Block, sectors: u32) -> Check<Super> {
@@ -157,6 +165,10 @@ fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<S
         LogState::Active if journal => 4,
         #[cfg(os_ext4_ordered)]
         LogState::Active => return Err(Unsupported),
+        #[cfg(os_ext4_home_create)]
+        LogState::Home if journal => 0,
+        #[cfg(os_ext4_home_create)]
+        LogState::Home => return Err(Unsupported),
     };
     let sb = &b[1024..2048];
     if u16le(sb, 0x38)? != 0xef53 { return Err(Unsupported); }
@@ -167,7 +179,10 @@ fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<S
         u32le(sb, 0xe8)? != 0 || u32le(sb, 0x194)? != 0 { return Err(Dirty); }
     // compat=none or exactly HAS_JOURNAL; incompat=filetype|extent|64bit;
     // ro_compat=extra_isize|metadata_csum.
-    if u32le(sb, 0x5c)? != (if journal { 4 } else { 0 }) ||
+    let compat = if journal { 4 } else { 0 };
+    #[cfg(os_ext4_home_create)]
+    let compat = if matches!(state, LogState::Home) { 0x0c } else { compat };
+    if u32le(sb, 0x5c)? != compat ||
         incompat != (0xc2 | recover) || u32le(sb, 0x64)? != 0x440 ||
         sb[0x175] != 1 || u32le(sb, 0x48)? != 0 || u32le(sb, 0x4c)? != 1 ||
         u32le(sb, 0x18)? != 2 || u32le(sb, 0x1c)? != 2 ||
@@ -200,7 +215,9 @@ fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<S
     if !(16..=32768).contains(&inodes) || inodes % 16 != 0 || table_end >= blocks ||
         inodes - free_inodes < 10 || blocks - free_blocks <= table_end { return Err(Corrupt); }
     Ok(Super { uuid, seed: crc(!0, &uuid), blocks, inodes, free_blocks, free_inodes,
-               table_end, checksum })
+               table_end, checksum,
+               #[cfg(os_ext4_home_create)]
+               home_profile: matches!(state, LogState::Home) })
 }
 
 struct Group { bb_crc: u32, ib_crc: u32, dirs: u32, unused: u32 }
@@ -271,13 +288,22 @@ fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32,
     let (inode, seed) = checked_inode(b, sb, number, is_directory)?;
     let mode = u32::from(u16le(&inode, 0)?);
     let links = u32::from(u16le(&inode, 26)?);
-    // Extents are directly in i_block. No external extent nodes or xattrs.
+    // No external extent nodes or external attributes. Only the separate
+    // offline HOME profile accepts one canonical inline creation claim.
     // Regular files must have zero size_high and exactly one link.
     let size = u32le(&inode, 4)?;
     if (is_directory && size != 4096) ||
         (!is_directory && (size == 0 || size > max || links != 1)) ||
         u32le(&inode, 32)? != 0x80000 || u16le(&inode, 128)? != 32 ||
-        inode[104..120].iter().any(|&x| x != 0) || inode[160..].iter().any(|&x| x != 0) {
+        inode[104..120].iter().any(|&x| x != 0) ||
+        (inode[160..].iter().any(|&x| x != 0) && {
+            #[cfg(not(os_ext4_home_create))]
+            { true }
+            #[cfg(os_ext4_home_create)]
+            { !sb.home_profile || !is_directory || number < 11 || mode != 0o40700 ||
+                split(&inode, 2, 120)? != 1000 || split(&inode, 24, 122)? != 1000 ||
+                ordered::home::inline_claim(&inode).is_none() }
+        }) {
         return Err(Unsupported);
     }
     let blocks = size.div_ceil(4096);

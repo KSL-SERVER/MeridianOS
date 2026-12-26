@@ -4,19 +4,19 @@
 use super::plan::Target;
 use super::{Access, Block, Error, Images, Step};
 
-const MAGIC: [u8; 4] = 0xc03b3998u32.to_be_bytes();
+pub(super) const MAGIC: [u8; 4] = 0xc03b3998u32.to_be_bytes();
 const ESCAPE: u16 = 1;
-const SAME_UUID: u16 = 2;
-const LAST: u16 = 8;
+pub(super) const SAME_UUID: u16 = 2;
+pub(super) const LAST: u16 = 8;
 
-fn header(b: &mut Block, kind: u32, sequence: u32) {
+pub(super) fn header(b: &mut Block, kind: u32, sequence: u32) {
     b.fill(0);
     b[..4].copy_from_slice(&MAGIC);
     b[4..8].copy_from_slice(&kind.to_be_bytes());
     b[8..12].copy_from_slice(&sequence.to_be_bytes());
 }
 
-fn escape(b: &Block) -> u16 { if b[..4] == MAGIC { ESCAPE } else { 0 } }
+pub(super) fn escape(b: &Block) -> u16 { if b[..4] == MAGIC { ESCAPE } else { 0 } }
 
 fn descriptor(t: &Target, id: [u8; 16], p: &mut Images) {
     let a = escape(&p.data);
@@ -29,14 +29,14 @@ fn descriptor(t: &Target, id: [u8; 16], p: &mut Images) {
     p.temp[42..44].copy_from_slice(&b.to_be_bytes());
 }
 
-fn mark_recovery(page: &mut Block, dirty: bool) {
+pub(super) fn mark_recovery(page: &mut Block, dirty: bool) {
     let sb = &mut page[1024..2048];
     if dirty { sb[0x60] |= 4; } else { sb[0x60] &= !4; }
     let digest = crate::crc(!0, &sb[..0x3fc]);
     sb[0x3fc..].copy_from_slice(&digest.to_le_bytes());
 }
 
-fn single(a: &mut Access<'_>, step: Step, n: u32, bytes: &Block) -> Result<(), Error> {
+pub(super) fn single(a: &mut Access<'_>, step: Step, n: u32, bytes: &Block) -> Result<(), Error> {
     a.write(step, n, bytes)?;
     a.flush(step)?;
     a.verify(step, n, bytes)
