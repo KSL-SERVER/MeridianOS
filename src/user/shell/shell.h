@@ -62,6 +62,14 @@ extern "C" {
  * contiguous payload. Both inputs must be disjoint from session storage. */
 int msh_start_v1(struct msh_session_v1 *session, const struct msh_ops_v1 *ops,
                  const struct meridian_native_entry_v1 *entry, uint32_t bytes);
+/* Explicit streams-only profile. Not a fallback from failed authorization.
+ * Only call and report may be set; no service or IPC bindings. */
+enum {
+    MSH_START_OK_V1, MSH_START_ENTRY_V1, MSH_START_ABI_V1,
+    MSH_START_PID_V1, MSH_START_STREAMS_V1,
+};
+uint32_t msh_start_streams_v1(struct msh_session_v1 *session, const struct msh_ops_v1 *ops,
+                              const struct meridian_native_entry_v1 *entry, uint32_t bytes);
 /* Each call uses at most read_budget one-byte READs. On a pending operation
  * resume this exact session; never reopen, respawn, or substitute a stream. */
 struct msh_stop_v1 msh_run_v1(struct msh_session_v1 *session, uint32_t read_budget);

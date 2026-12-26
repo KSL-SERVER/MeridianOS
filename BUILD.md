@@ -186,6 +186,8 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 `make native-shell` 另建[原生 Shell 前台执行组件](src/user/shell/README.md)，需同一套目标 Rust core、Clang、ld.lld 和 nm。产物 `build/native-shell/shell.o` 使用 SDK v1 数据结构和私有运行库回调，未提供进程入口，不进入内核或启动镜像。
 
+`make native-mrdsh` 用同一解析器和前台循环构建[独立 Shell 程序](src/user/shell/README.md#独立程序)，输出 `build/native-mrdsh/mrdsh`。这是带 D-028 入口的静态 ELF，不在宿主执行。未接入启动、普通登录、终端服务、外部程序授权或持久文件写入。
+
 `make native-init` 用 Clang 和 ld.lld 19 另建[普通进程 init](src/user/init/README.md)，输出 `build/native-init/init`。这是带 D-028 入口的静态 ELF，尚无服务映像授权表，不能启动服务。不在宿主执行，不进入系统镜像。
 
 ## 相关文档

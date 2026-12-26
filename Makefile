@@ -1001,6 +1001,7 @@ $(MSH)/shell.o: $(MSH)/loop.o $(MSH)/parse.o $(SDK_BYTES_ARCHIVE) $(MSH_TARGET)/
 	    if test -n "$$missing"; then printf '%s\n' "$$missing" >&2; exit 1; fi
 	mv -f "$@.tmp" "$@"
 
+include src/user/shell/native.mk
 include src/user/init/native.mk
 
 # Optional sysroot for static components. Reuse the three existing archives;

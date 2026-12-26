@@ -35,36 +35,66 @@ static void fields(const uint8_t *block, size_t skip, Field *dst, size_t count)
     }
 }
 
-int msh_start_v1(Session *s, const struct msh_ops_v1 *ops,
-                 const struct meridian_native_entry_v1 *entry, uint32_t bytes)
+static uint32_t start(Session *s, const struct msh_ops_v1 *ops,
+                      const struct meridian_native_entry_v1 *entry, uint32_t bytes,
+                      int streams_only)
 {
-    if (!s) return 0;
+    if (!s) return MSH_START_ENTRY_V1;
     meridian_memset_v1(s, 0, sizeof *s);
-    if (!ops || !ops->call || !ops->image || !ops->stage || !ops->finish ||
-        !ops->set_echo || !ops->report || bytes < sizeof *entry ||
-        !meridian_native_entry_valid_v1(entry, bytes) || !entry->handles.input ||
-        !entry->handles.output || !entry->handles.error) return 0;
+    if (!ops || !ops->call || !ops->report || bytes < sizeof *entry ||
+        (streams_only && ((uintptr_t)entry & 15)) ||
+        !meridian_native_entry_valid_v1(entry, bytes)) return MSH_START_ENTRY_V1;
+    if (streams_only) {
+        if (ops->image || ops->stage || ops->finish || ops->set_echo) return MSH_START_ENTRY_V1;
+    } else if (!ops->image || !ops->stage || !ops->finish || !ops->set_echo) {
+        return MSH_START_ENTRY_V1;
+    }
 
     const uint8_t *block = (const uint8_t *)entry + sizeof *entry;
     const struct meridian_start_result_v1 first =
         meridian_start_arg_v1(block, bytes - sizeof *entry, 0);
     if (first.status || !first.length || !first.argc || first.argc > MERIDIAN_START_ARGS_V1 ||
-        first.envc > MERIDIAN_START_VARS_V1) return 0;
+        first.envc > MERIDIAN_START_VARS_V1) return MSH_START_ENTRY_V1;
+    const struct meridian_native_handles_v1 *h = &entry->handles;
+    if (!h->input || !h->output || !h->error || (streams_only &&
+        (h->input == h->output || h->input == h->error || h->send || h->recv)))
+        return MSH_START_STREAMS_V1;
     /* Never start a session that could launch a child but could not wait
      * for it, close the image, or route the streams. Ignore future bits. */
     Reply info = ops->call(ops->context, meridian_native_request_v1(MERIDIAN_NATIVE_INFO_V1,
                                                                    0, 0, 0, 0));
-    const uint64_t required = (UINT64_C(1) << (MERIDIAN_NATIVE_WRITE_V1 + 1)) - 1;
-    if (info.status || (info.value & required) != required) return 0;
+    const uint64_t spawn = UINT64_C(1) << MERIDIAN_NATIVE_SPAWN_V1;
+    const uint64_t wait = UINT64_C(1) << MERIDIAN_NATIVE_WAIT_V1;
+    uint64_t required = (UINT64_C(1) << (MERIDIAN_NATIVE_WRITE_V1 + 1)) - 1;
+    if (streams_only) required &= ~(spawn | wait | (UINT64_C(1) << MERIDIAN_NATIVE_CLOSE_V1));
+    if (info.status || (info.value & required) != required ||
+        ((info.value & spawn) && !(info.value & wait))) return MSH_START_ABI_V1;
+    if (streams_only) {
+        Reply pid = ops->call(ops->context, meridian_native_request_v1(MERIDIAN_NATIVE_PID_V1,
+                                                                      0, 0, 0, 0));
+        if (pid.status || pid.value != entry->pid) return MSH_START_PID_V1;
+    }
     Field env[MERIDIAN_START_VARS_V1];
     fields(block, first.argc, env, first.envc);
     if (meridian_start_pack_v1(s->env, sizeof s->env, NULL, 0, env, first.envc).status)
-        return 0;
+        return MSH_START_ENTRY_V1;
     s->envc = first.envc;
     s->ops = *ops;
     s->streams = entry->handles;
     s->ready = 1;
-    return 1;
+    return MSH_START_OK_V1;
+}
+
+int msh_start_v1(Session *s, const struct msh_ops_v1 *ops,
+                 const struct meridian_native_entry_v1 *entry, uint32_t bytes)
+{
+    return start(s, ops, entry, bytes, 0) == MSH_START_OK_V1;
+}
+
+uint32_t msh_start_streams_v1(Session *s, const struct msh_ops_v1 *ops,
+                              const struct meridian_native_entry_v1 *entry, uint32_t bytes)
+{
+    return start(s, ops, entry, bytes, 1);
 }
 
 static void fail(Session *s, uint32_t code, uint32_t problem, uint64_t detail)
@@ -156,6 +186,10 @@ static int redirect(Session *s, struct target t)
         fail(s, 125, MSH_PROTOCOL_V1, 0);
         return 0;
     }
+    if (!s->ops.stage) {
+        fail(s, 1, MSH_OPEN_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
+        return 0;
+    }
     Reply r = s->ops.stage(s->ops.context, s->line + t.offset, t.length, t.mode);
     if (r.status) fail(s, 1, MSH_OPEN_V1, r.status);
     else if (!fresh(s, r.value)) fail(s, 125, MSH_PROTOCOL_V1, 0);
@@ -183,6 +217,10 @@ static void echo(Session *s, Field *args, size_t argc, struct target t)
     if (argc == 2 && (IS(args[1], "on") || IS(args[1], "off")) && literal_switch(s, args[1])) {
         if (t.mode) {
             fail(s, 2, MSH_SYNTAX_V1, 0);
+            return;
+        }
+        if (!s->ops.set_echo) {
+            fail(s, 1, MSH_ECHO_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
             return;
         }
         uint64_t err = s->ops.set_echo(s->ops.context, s->streams.input, IS(args[1], "on"));
@@ -222,6 +260,10 @@ static void launch(Session *s, Field *args, size_t argc, Field *env, size_t envc
         meridian_start_pack_v1(s->parse.words, sizeof s->parse.words, args, argc, env, envc);
     if (start.status) {
         fail(s, 2, MSH_LIMIT_V1, 0);
+        return;
+    }
+    if (!s->ops.image) {
+        fail(s, 127, MSH_IMAGE_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
         return;
     }
     Reply image = s->ops.image(s->ops.context, args[0].data, args[0].length);
