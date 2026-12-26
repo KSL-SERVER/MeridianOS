@@ -878,6 +878,7 @@ $(SDK_BYTES_ARCHIVE): $(SDK_BYTES_OBJECTS)
 
 # Standalone three-language project. Staging needs no Rust installation;
 # the copied project builds standalone relocatable components.
+SDK_COMMAND := sdk/rust/command_v1.rs
 SDK_LINES := $(BUILD)/sdk-lines
 SDK_LINES_INPUTS := README.md lines.h lines.c input.c lifetime.cpp fold.rs \
                     arguments.h arguments.rs tail.c
@@ -888,7 +889,30 @@ sdk-lines: sdk sdk-scope sdk-arena
 	cp -p $(addprefix sdk/examples/lines/,Makefile $(SDK_LINES_INPUTS)) "$(SDK_LINES)/"
 	cp -p $(SDK_BYTES_HEADERS) "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_LINES)/include/meridian/"
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_LINES)/lib/"
-	cp -p $(SDK_BYTES_RUST) "$(SDK_LINES)/rust/"
+	cp -p $(SDK_BYTES_RUST) $(SDK_COMMAND) "$(SDK_LINES)/rust/"
+
+# Optional user-space foreground Shell component. Not linked into the kernel,
+# the early sample, or media. Its private runtime callbacks are not a trap.
+LD_LLD ?= ld.lld
+NM ?= nm
+MSH := $(BUILD)/native-shell
+MSH_TARGET := sdk/targets/x86_64
+.PHONY: native-shell
+native-shell: $(MSH)/shell.o
+
+$(MSH)/parse.o: src/user/shell/parse.rs $(SDK_COMMAND) $(SDK_BYTES_RUST) $(MSH_TARGET)/rustc.rsp Makefile
+	@mkdir -p "$(@D)"
+	$(RUSTC) @"$(MSH_TARGET)/rustc.rsp" "$<" -o "$@"
+
+$(MSH)/loop.o: src/user/shell/loop.c src/user/shell/shell.h $(SDK_BYTES_HEADERS) $(MSH_TARGET)/clang.rsp Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) @"$(MSH_TARGET)/clang.rsp" -mno-red-zone -fpie -std=c17 -I"$(SDK)/include" -c "$<" -o "$@"
+
+$(MSH)/shell.o: $(MSH)/loop.o $(MSH)/parse.o $(SDK_BYTES_ARCHIVE) $(MSH_TARGET)/component.ld Makefile
+	$(LD_LLD) -m elf_x86_64 -r -static -T "$(MSH_TARGET)/component.ld" $(filter %.o %.a,$^) -o "$@.tmp"
+	@missing=$$($(NM) -u "$@.tmp") || exit 1; \
+	    if test -n "$$missing"; then printf '%s\n' "$$missing" >&2; exit 1; fi
+	mv -f "$@.tmp" "$@"
 
 # Optional sysroot for static components. Reuse the three existing archives;
 # ship neither host tools nor startup objects nor a Rust toolchain sysroot.
@@ -902,7 +926,7 @@ sdk-sysroot: sdk sdk-scope sdk-arena
 	cp -p $(SDK_BYTES_HEADERS) "$(SDK_SCOPE_HEADER)" "$(SDK_ARENA_HEADER)" "$(SDK_ROOT_USR)/include/meridian/"
 	cp -p "$(SDK_BYTES_ARCHIVE)" "$(SDK_SCOPE_ARCHIVE)" "$(SDK_ARENA_ARCHIVE)" "$(SDK_ROOT_USR)/lib/"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_ROOT_PC)) "$(SDK_ROOT_USR)/lib/pkgconfig/"
-	cp -p $(SDK_BYTES_RUST) "$(SDK_SCOPE_RUST_FFI)" $(SDK_ARENA_RUST) "$(SDK_ROOT_SHARE)/rust/"
+	cp -p $(SDK_BYTES_RUST) $(SDK_COMMAND) "$(SDK_SCOPE_RUST_FFI)" $(SDK_ARENA_RUST) "$(SDK_ROOT_SHARE)/rust/"
 	cp -p $(addprefix sdk/targets/x86_64/,$(SDK_COMPONENT_FILES) layout.ld) "$(SDK_ROOT_USR)/$(SDK_COMPONENT_DIR)/"
 	cp -p $(addprefix sdk/examples/lines/,$(SDK_LINES_INPUTS)) "$(SDK_ROOT_SHARE)/examples/lines/"
 	cp -p sdk/SYSROOT.md sdk/BUILDING.md sdk/SCOPE.md sdk/ARENA.md "$(SDK_ROOT_SHARE)/"

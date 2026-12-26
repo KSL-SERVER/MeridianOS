@@ -1,0 +1,71 @@
+#ifndef MERIDIAN_SHELL_PRIVATE_H
+#define MERIDIAN_SHELL_PRIVATE_H
+
+#include <meridian/native.h>
+#include <meridian/start_pack.h>
+
+/* Private user-space component, not a kernel interface. Read README.md for
+ * the borrowing rules, especially the retained state across WAIT/CLOSE. */
+enum { MSH_REPLACE_V1 = 1, MSH_APPEND_V1 = 2 };
+enum {
+    MSH_OK_V1, MSH_SYNTAX_V1, MSH_LIMIT_V1, MSH_IMAGE_V1, MSH_OPEN_V1,
+    MSH_SPAWN_V1, MSH_WAIT_V1, MSH_WRITE_V1, MSH_ECHO_V1, MSH_PROTOCOL_V1,
+};
+struct msh_command_v1 {
+    uint32_t code, problem;
+    uint64_t detail, close_error, finish_error;
+    struct meridian_native_exit_v1 child;
+};
+
+struct msh_ops_v1 {
+    void *context;
+    struct meridian_native_reply_v1 (*call)(void *, struct meridian_native_call_v1);
+    /* Success returns a fresh owned, nonzero handle. No ownership on error.
+     * The staged writer is private until finish, never a truncating open. */
+    struct meridian_native_reply_v1 (*image)(void *, const uint8_t *, size_t);
+    struct meridian_native_reply_v1 (*stage)(void *, const uint8_t *, size_t, uint32_t);
+    /* Consumes the stage even on failure. Never publish on error or abort. */
+    uint64_t (*finish)(void *, uint64_t writer, int publish);
+    uint64_t (*set_echo)(void *, uint64_t input, int enabled);
+    /* Once per nonblank command, after cleanup. Route diagnostics to error. */
+    void (*report)(void *, uint64_t error, const struct msh_command_v1 *);
+};
+
+struct msh_scratch_v1 {
+    uint8_t block[MERIDIAN_START_BYTES_V1], words[MERIDIAN_START_BYTES_V1];
+};
+struct msh_session_v1 {
+    /* Caller-owned workspace. Do not edit, copy or reenter a live session. */
+    struct msh_ops_v1 ops;
+    struct meridian_native_handles_v1 streams;
+    struct msh_command_v1 command;
+    uint64_t image, writer, pid;
+    uint32_t last, envc, used, overflow, eof, ready;
+    uint8_t env[MERIDIAN_START_BYTES_V1];
+    uint8_t line[MERIDIAN_START_BYTES_V1 + 1]; /* allow CR before LF */
+    struct msh_scratch_v1 parse;
+};
+
+enum {
+    MSH_SLICE_V1, MSH_EOF_V1, MSH_EXIT_V1, MSH_BAD_SESSION_V1,
+    MSH_INPUT_V1, MSH_CLOSE_PENDING_V1, MSH_WAIT_PENDING_V1,
+};
+struct msh_stop_v1 {
+    uint32_t reason, code; /* last completed command or explicit exit */
+    uint64_t detail;       /* native operation error, NOT a child exit */
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Supply a fresh session and an aligned, readable entry including its
+ * contiguous payload. Both inputs must be disjoint from session storage. */
+int msh_start_v1(struct msh_session_v1 *session, const struct msh_ops_v1 *ops,
+                 const struct meridian_native_entry_v1 *entry, uint32_t bytes);
+/* Each call uses at most read_budget one-byte READs. On a pending operation
+ * resume this exact session; never reopen, respawn, or substitute a stream. */
+struct msh_stop_v1 msh_run_v1(struct msh_session_v1 *session, uint32_t read_budget);
+#ifdef __cplusplus
+}
+#endif
+#endif

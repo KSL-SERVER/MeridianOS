@@ -30,7 +30,7 @@ out/lifetime.o: lifetime.cpp $(HEADERS) $(TARGET)/clang.rsp $(TARGET)/cxx.rsp Ma
 out/fold.o: fold.rs rust/bytes_v1.rs $(TARGET)/rustc.rsp Makefile | out
 	$(RUSTC) @"$(TARGET)/rustc.rsp" $< -o $@
 
-out/arguments.o: arguments.rs rust/bytes_v1.rs rust/start_data_v1.rs rust/start_pack_v1.rs \
+out/arguments.o: arguments.rs rust/command_v1.rs rust/bytes_v1.rs rust/start_data_v1.rs rust/start_pack_v1.rs \
                  $(TARGET)/rustc.rsp Makefile | out
 	$(RUSTC) @"$(TARGET)/rustc.rsp" $< -o $@
 

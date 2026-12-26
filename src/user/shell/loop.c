@@ -1,0 +1,387 @@
+#include "shell.h"
+#include <meridian/bytes.h>
+#include <meridian/decimal.h>
+
+typedef struct msh_session_v1 Session;
+typedef struct meridian_native_reply_v1 Reply;
+typedef struct meridian_start_field_v1 Field;
+typedef struct msh_stop_v1 Stop;
+
+/* Private binding to the shared Rust lexer. Success gives argv only.
+ * The target is a counted slice of the original line, not of argv. */
+enum { PARSE_LIMIT = 3 };
+struct target { uint32_t mode, offset, length; };
+struct plan { uint32_t status, size; struct target target; };
+_Static_assert(sizeof(struct plan) == 20 && offsetof(struct plan, target) == 8, "command v1");
+_Static_assert(sizeof(struct msh_scratch_v1) == 2 * MERIDIAN_START_BYTES_V1, "workspace");
+_Static_assert(sizeof(struct meridian_native_entry_v1) == 64, "native entry v1");
+extern struct plan msh_parse_v1(const uint8_t *, size_t, const Field *, size_t,
+                                struct msh_scratch_v1 *);
+
+static Reply call(Session *s, uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
+{
+    return s->ops.call(s->ops.context, meridian_native_request_v1(op, a, b, c, d));
+}
+
+/* Only walk a block already validated in full by the SDK. Both startup
+ * and subsequent assignment store an argv-free block in session.env. */
+static void fields(const uint8_t *block, size_t skip, Field *dst, size_t count)
+{
+    const uint8_t *p = block + 8;
+    for (size_t i = 0; i < skip + count; ++i) {
+        size_t n = p[0] | (size_t)p[1] << 8;
+        if (i >= skip) dst[i - skip] = (Field){p + 2, n};
+        p += n + 2;
+    }
+}
+
+int msh_start_v1(Session *s, const struct msh_ops_v1 *ops,
+                 const struct meridian_native_entry_v1 *entry, uint32_t bytes)
+{
+    if (!s) return 0;
+    meridian_memset_v1(s, 0, sizeof *s);
+    if (!ops || !ops->call || !ops->image || !ops->stage || !ops->finish ||
+        !ops->set_echo || !ops->report || bytes < sizeof *entry ||
+        !meridian_native_entry_valid_v1(entry, bytes) || !entry->handles.input ||
+        !entry->handles.output || !entry->handles.error) return 0;
+
+    const uint8_t *block = (const uint8_t *)entry + sizeof *entry;
+    const struct meridian_start_result_v1 first =
+        meridian_start_arg_v1(block, bytes - sizeof *entry, 0);
+    if (first.status || !first.length || !first.argc || first.argc > MERIDIAN_START_ARGS_V1 ||
+        first.envc > MERIDIAN_START_VARS_V1) return 0;
+    /* Never start a session that could launch a child but could not wait
+     * for it, close the image, or route the streams. Ignore future bits. */
+    Reply info = ops->call(ops->context, meridian_native_request_v1(MERIDIAN_NATIVE_INFO_V1,
+                                                                   0, 0, 0, 0));
+    const uint64_t required = (UINT64_C(1) << (MERIDIAN_NATIVE_WRITE_V1 + 1)) - 1;
+    if (info.status || (info.value & required) != required) return 0;
+    Field env[MERIDIAN_START_VARS_V1];
+    fields(block, first.argc, env, first.envc);
+    if (meridian_start_pack_v1(s->env, sizeof s->env, NULL, 0, env, first.envc).status)
+        return 0;
+    s->envc = first.envc;
+    s->ops = *ops;
+    s->streams = entry->handles;
+    s->ready = 1;
+    return 1;
+}
+
+static void fail(Session *s, uint32_t code, uint32_t problem, uint64_t detail)
+{
+    s->command.code = code;
+    s->command.problem = problem;
+    s->command.detail = detail;
+}
+
+static int equal(Field f, const char *word, size_t n)
+{
+    return f.length == n && !meridian_memcmp_v1(f.data, word, n);
+}
+#define IS(f, word) equal((f), (word), sizeof(word) - 1)
+
+static size_t key_length(Field f)
+{
+    size_t n = 0;
+    while (n < f.length && f.data[n] != '=') ++n;
+    return n;
+}
+
+/* Only a literal NAME= prefix can be an assignment. Never reinterpret the
+ * result of expanding an environment variable as assignment syntax. */
+static int assignment(const Session *s)
+{
+    size_t i = 0;
+    while (i < s->used && (s->line[i] == ' ' || s->line[i] == '\t')) ++i;
+    const size_t start = i;
+    for (; i < s->used; ++i) {
+        uint8_t c = s->line[i];
+        if (c == '=') return i > start;
+        if (c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+            !(i > start && c >= '0' && c <= '9')) return 0;
+    }
+    return 0;
+}
+
+/* Build the replacement in disjoint scratch. A full table still permits
+ * updates; invalid names and size errors leave the previous bytes intact. */
+static void assign(Session *s, Field *env, size_t n, Field next)
+{
+    size_t key = key_length(next), pos = 0;
+    if (key > MERIDIAN_START_NAME_V1) {
+        fail(s, 2, MSH_LIMIT_V1, 0);
+        return;
+    }
+    int replace = 0;
+    for (; pos < n; ++pos) {
+        size_t k = key_length(env[pos]);
+        int cmp = meridian_memcmp_v1(env[pos].data, next.data, k < key ? k : key);
+        if (cmp > 0 || (!cmp && k >= key)) {
+            replace = !cmp && k == key;
+            break;
+        }
+    }
+    if (!replace) {
+        if (n == MERIDIAN_START_VARS_V1) {
+            fail(s, 2, MSH_LIMIT_V1, 0);
+            return;
+        }
+        for (size_t i = n++; i > pos; --i) env[i] = env[i - 1];
+    }
+    env[pos] = next;
+    struct meridian_start_pack_result_v1 r =
+        meridian_start_pack_v1(s->parse.words, sizeof s->parse.words, NULL, 0, env, n);
+    if (r.status) {
+        fail(s, 2, MSH_LIMIT_V1, 0);
+        return;
+    }
+    meridian_memcpy_v1(s->env, s->parse.words, r.size);
+    meridian_memset_v1(s->env + r.size, 0, sizeof s->env - r.size);
+    s->envc = (uint32_t)n;
+}
+
+/* Never treat a borrowed stream or another live handle as newly owned. */
+static int fresh(const Session *s, uint64_t h)
+{
+    return h && h != s->streams.input && h != s->streams.output &&
+           h != s->streams.error && h != s->streams.send && h != s->streams.recv &&
+           h != s->image;
+}
+
+static int redirect(Session *s, struct target t)
+{
+    if (!t.mode) return 1;
+    if ((t.mode != MSH_REPLACE_V1 && t.mode != MSH_APPEND_V1) ||
+        !t.length || t.offset > s->used || t.length > s->used - t.offset) {
+        fail(s, 125, MSH_PROTOCOL_V1, 0);
+        return 0;
+    }
+    Reply r = s->ops.stage(s->ops.context, s->line + t.offset, t.length, t.mode);
+    if (r.status) fail(s, 1, MSH_OPEN_V1, r.status);
+    else if (!fresh(s, r.value)) fail(s, 125, MSH_PROTOCOL_V1, 0);
+    else s->writer = r.value;
+    return s->writer != 0;
+}
+
+/* Expanded or quoted data must not unexpectedly switch PTY echo off. */
+static int literal_switch(const Session *s, Field value)
+{
+    size_t i = 0;
+    while (i < s->used && (s->line[i] == ' ' || s->line[i] == '\t')) ++i;
+    if (s->used - i < 5 || meridian_memcmp_v1(s->line + i, "echo", 4)) return 0;
+    i += 4;
+    if (s->line[i] != ' ' && s->line[i] != '\t') return 0;
+    while (i < s->used && (s->line[i] == ' ' || s->line[i] == '\t')) ++i;
+    if (value.length > s->used - i || meridian_memcmp_v1(s->line + i, value.data, value.length))
+        return 0;
+    i += value.length;
+    return i == s->used || s->line[i] == ' ' || s->line[i] == '\t';
+}
+
+static void echo(Session *s, Field *args, size_t argc, struct target t)
+{
+    if (argc == 2 && (IS(args[1], "on") || IS(args[1], "off")) && literal_switch(s, args[1])) {
+        if (t.mode) {
+            fail(s, 2, MSH_SYNTAX_V1, 0);
+            return;
+        }
+        uint64_t err = s->ops.set_echo(s->ops.context, s->streams.input, IS(args[1], "on"));
+        if (err) fail(s, 1, MSH_ECHO_V1, err);
+        return;
+    }
+    if (!redirect(s, t)) return;
+    const uint64_t out = s->writer ? s->writer : s->streams.output;
+    const size_t first = argc > 1 && IS(args[1], "--") ? 2 : 1;
+    /* argc length words in the validated block leave room for separators
+     * and the final newline, even when all arguments are empty. */
+    size_t n = 0;
+    uint8_t *buf = s->parse.words;
+    for (size_t i = first; i < argc; ++i) {
+        if (i != first) buf[n++] = ' ';
+        meridian_memcpy_v1(buf + n, args[i].data, args[i].length);
+        n += args[i].length;
+    }
+    buf[n++] = '\n';
+    for (size_t pos = 0; pos < n;) {
+        size_t size = n - pos;
+        if (size > MERIDIAN_NATIVE_IO_BYTES_V1) size = MERIDIAN_NATIVE_IO_BYTES_V1;
+        Reply r = call(s, MERIDIAN_NATIVE_WRITE_V1, out, (uintptr_t)(buf + pos),
+                       size, MERIDIAN_NATIVE_FOREVER_V1);
+        if (r.status || !r.value || r.value > size) {
+            fail(s, 1, r.status ? MSH_WRITE_V1 : MSH_PROTOCOL_V1, r.status);
+            return;
+        }
+        pos += r.value;
+    }
+}
+
+static void launch(Session *s, Field *args, size_t argc, Field *env, size_t envc,
+                   struct target t)
+{
+    struct meridian_start_pack_result_v1 start =
+        meridian_start_pack_v1(s->parse.words, sizeof s->parse.words, args, argc, env, envc);
+    if (start.status) {
+        fail(s, 2, MSH_LIMIT_V1, 0);
+        return;
+    }
+    Reply image = s->ops.image(s->ops.context, args[0].data, args[0].length);
+    if (image.status) {
+        fail(s, 127, MSH_IMAGE_V1, image.status);
+        return;
+    }
+    if (!fresh(s, image.value)) {
+        fail(s, 125, MSH_PROTOCOL_V1, 0);
+        return;
+    }
+    s->image = image.value;
+    if (!redirect(s, t)) return;
+    const struct meridian_native_handles_v1 inherit = {
+        .input = s->streams.input,
+        .output = s->writer ? s->writer : s->streams.output,
+        .error = s->streams.error,
+    };
+    Reply r = call(s, MERIDIAN_NATIVE_SPAWN_V1, s->image, (uintptr_t)s->parse.words,
+                   start.size, (uintptr_t)&inherit);
+    if (r.status) fail(s, 126, MSH_SPAWN_V1, r.status);
+    else if (!r.value) fail(s, 125, MSH_PROTOCOL_V1, 0);
+    else s->pid = r.value;
+}
+
+enum { BLANK, COMMAND, EXIT };
+
+static int execute(Session *s)
+{
+    Field env[MERIDIAN_START_VARS_V1], args[MERIDIAN_START_ARGS_V1];
+    const size_t envc = s->envc;
+    fields(s->env, 0, env, envc);
+    meridian_memset_v1(&s->command, 0, sizeof s->command);
+    if (s->overflow || s->used > MERIDIAN_START_BYTES_V1) {
+        fail(s, 2, MSH_LIMIT_V1, 0);
+        return COMMAND;
+    }
+    struct plan p = msh_parse_v1(s->line, s->used, env, envc, &s->parse);
+    if (p.status) {
+        fail(s, 2, p.status == PARSE_LIMIT ? MSH_LIMIT_V1 : MSH_SYNTAX_V1, p.status);
+        return COMMAND;
+    }
+    struct meridian_start_result_v1 first = meridian_start_arg_v1(s->parse.block, p.size, 0);
+    if (first.status == MERIDIAN_START_MISSING_V1 && !p.target.mode) return BLANK;
+    if (first.status || !first.length || !first.argc ||
+        first.argc > MERIDIAN_START_ARGS_V1 || first.envc) {
+        fail(s, 2, MSH_SYNTAX_V1, 0);
+        return COMMAND;
+    }
+    fields(s->parse.block, 0, args, first.argc);
+    if (assignment(s)) {
+        if (first.argc != 1 || p.target.mode) fail(s, 2, MSH_SYNTAX_V1, 0);
+        else assign(s, env, envc, args[0]);
+    } else if (IS(args[0], "exit")) {
+        if (!p.target.mode && first.argc == 1) {
+            s->command.code = s->last;
+            return EXIT;
+        }
+        if (!p.target.mode && first.argc == 2) {
+            struct meridian_decimal_u64_v1 n =
+                meridian_parse_u64_dec_v1(args[1].data, args[1].length);
+            if (!n.status && n.value <= UINT32_MAX) {
+                s->command.code = (uint32_t)n.value;
+                return EXIT;
+            }
+        }
+        fail(s, 2, MSH_SYNTAX_V1, 0);
+    } else if (IS(args[0], "echo")) {
+        echo(s, args, first.argc, p.target);
+    } else {
+        launch(s, args, first.argc, env, envc, p.target);
+    }
+    return COMMAND;
+}
+
+static void finish(Session *s)
+{
+    if (!s->writer) return;
+    int publish = !s->command.code && !s->command.close_error;
+    s->command.finish_error = s->ops.finish(s->ops.context, s->writer, publish);
+    s->writer = 0;
+}
+
+/* Failed spawn unwinds in reverse order. After a successful spawn the
+ * child owns its independent references; release our image before waiting,
+ * retain the output transaction until the precise child result is consumed. */
+static Stop settle(Session *s)
+{
+    if (!s->pid) finish(s);
+    if (s->image) {
+        Reply r = call(s, MERIDIAN_NATIVE_CLOSE_V1, s->image, 0, 0, 0);
+        if (r.status && r.status != MERIDIAN_NATIVE_HANDLE_V1)
+            return (Stop){MSH_CLOSE_PENDING_V1, s->last, r.status};
+        s->image = 0;
+        if (r.status || r.value)
+            s->command.close_error = r.status ? r.status : MERIDIAN_NATIVE_INVALID_V1;
+    }
+    if (s->pid) {
+        Reply r = call(s, MERIDIAN_NATIVE_WAIT_V1, s->pid, MERIDIAN_NATIVE_FOREVER_V1, 0, 0);
+        if (r.status && r.status != MERIDIAN_NATIVE_CHILD_V1)
+            return (Stop){MSH_WAIT_PENDING_V1, s->last, r.status};
+        s->pid = 0;
+        if (r.status) fail(s, 125, MSH_WAIT_V1, r.status);
+        else if (!meridian_native_unpack_wait_v1(r, &s->command.child))
+            fail(s, 125, MSH_PROTOCOL_V1, 0);
+        else if (s->command.child.reason == MERIDIAN_NATIVE_EXITED_V1)
+            s->command.code = s->command.child.code;
+        else s->command.code = s->command.child.reason == MERIDIAN_NATIVE_FAULT_V1 ? 125 : 130;
+        finish(s);
+    }
+    if (!s->command.code && (s->command.close_error || s->command.finish_error))
+        s->command.code = 1;
+    s->last = s->command.code;
+    s->ops.report(s->ops.context, s->streams.error, &s->command);
+    return (Stop){MSH_SLICE_V1, s->last, 0};
+}
+
+static Stop end(Session *s, uint32_t reason)
+{
+    Stop stop = {reason, s->last, 0};
+    meridian_memset_v1(s, 0, sizeof *s);
+    return stop;
+}
+
+Stop msh_run_v1(Session *s, uint32_t read_budget)
+{
+    if (!s || !s->ready) return (Stop){MSH_BAD_SESSION_V1, 0, 0};
+    if (s->pid || s->image) {
+        Stop resumed = settle(s);
+        if (resumed.reason != MSH_SLICE_V1) return resumed;
+    }
+    while (!s->eof && read_budget) {
+        --read_budget;
+        /* Never prefetch a later byte that may belong to the new foreground
+         * process. READ(1) returns 0 only for EOF; an error retains the line. */
+        uint8_t c = 0;
+        Reply r = call(s, MERIDIAN_NATIVE_READ_V1, s->streams.input, (uintptr_t)&c,
+                       1, MERIDIAN_NATIVE_FOREVER_V1);
+        if (r.status || r.value > 1)
+            return (Stop){MSH_INPUT_V1, s->last,
+                          r.status ? r.status : MERIDIAN_NATIVE_INVALID_V1};
+        if (!r.value) {
+            s->eof = 1;
+            if (!s->used && !s->overflow) break;
+        } else if (c != '\n') {
+            if (s->used < sizeof s->line) s->line[s->used++] = c;
+            else s->overflow = 1;
+            continue;
+        } else if (s->used && s->line[s->used - 1] == '\r') {
+            --s->used;
+        }
+        int action = execute(s);
+        s->used = s->overflow = 0;
+        meridian_memset_v1(s->line, 0, sizeof s->line);
+        meridian_memset_v1(&s->parse, 0, sizeof s->parse);
+        if (action == BLANK) continue;
+        Stop stop = settle(s);
+        if (stop.reason != MSH_SLICE_V1) return stop;
+        if (action == EXIT) return end(s, MSH_EXIT_V1);
+    }
+    if (s->eof) return end(s, MSH_EOF_V1);
+    return (Stop){MSH_SLICE_V1, s->last, 0};
+}

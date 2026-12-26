@@ -170,6 +170,8 @@ make sdk                       # 可另用 BUILD=build-sdk
 
 `make sdk-lines` 将字节、arena、scope 三个静态库和[行尾转换工程](sdk/examples/lines/README.md)放到 `build/sdk-lines/`。复制整个目录后在副本中运行 `make`，用 C17 调用、C++17 管理初始化与逆序清理、Rust `no_std` 转换文本。第二步另需 ld.lld 及 Rust 的 `x86_64-unknown-none` 目标。结果 `out/normalize.o` 是单个 ELF 可重定位对象，不是可执行程序；与 `sdk-dist` 复用同一套组件配置，不改变系统构建。若要与其他组件共用同一份 SDK，在副本中运行 [`make library`](sdk/examples/lines/README.md#与其他静态组件共用-sdk)，得到不内嵌 SDK 实现的 `out/libexample_lines_v1.a`，由最终工程按需链接。副本中的 `make tail` 可另建[带 CLI 参数规划的行尾转换组件](sdk/examples/lines/README.md#可选的-cli-参数规划)，只在内存处理显式输入。
 
+`make native-shell` 另建[原生 Shell 前台执行组件](src/user/shell/README.md)，需同一套目标 Rust core、Clang、ld.lld 和 nm。产物 `build/native-shell/shell.o` 使用 SDK v1 数据结构和私有运行库回调，未提供进程入口，不进入内核或启动镜像。
+
 ## 相关文档
 
 - [项目首页](README.md)
