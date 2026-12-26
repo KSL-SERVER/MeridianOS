@@ -958,6 +958,8 @@ $(MSH)/shell.o: $(MSH)/loop.o $(MSH)/parse.o $(SDK_BYTES_ARCHIVE) $(MSH_TARGET)/
 	    if test -n "$$missing"; then printf '%s\n' "$$missing" >&2; exit 1; fi
 	mv -f "$@.tmp" "$@"
 
+include src/user/init/native.mk
+
 # Optional sysroot for static components. Reuse the three existing archives;
 # ship neither host tools nor startup objects nor a Rust toolchain sysroot.
 SDK_ROOT_USR := $(BUILD)/sdk-sysroot/usr
