@@ -73,16 +73,29 @@ fn seal(raw: &mut [u8], seed: u32) {
     split(raw, 124, 130, sum);
 }
 
+// Never accept an owner ID from a request. Only the internal fixed
+// record path can select the second case.
+enum Owner {
+    Ordinary,
+    #[cfg(os_ext4_first_slot)]
+    Catalogue,
+}
+
 fn new_inode(page: &mut Block, volume: &Clean, op: &Request<'_>,
-             number: u32, block: u32) -> Check<u32> {
+             number: u32, block: u32, owner: Owner) -> Check<u32> {
+    let id = match owner {
+        Owner::Ordinary => 1000,
+        #[cfg(os_ext4_first_slot)]
+        Owner::Catalogue => 0,
+    };
     let raw = slot(page, number);
     if raw.iter().any(|&b| b != 0) { return Err(Unsupported); }
     let dir = op.entry == Entry::Directory;
     put16(raw, 0, if dir { 0o40700 } else { 0o100600 });
-    put16(raw, 2, 1000);
+    put16(raw, 2, id);
     put32(raw, 4, op.bytes());
     for at in [8, 12, 16, 144] { put32(raw, at, op.unix_seconds); }
-    put16(raw, 24, 1000);
+    put16(raw, 24, id);
     put16(raw, 26, if dir { 2 } else { 1 });
     put32(raw, 28, 8);
     put32(raw, 32, 0x80000);
@@ -165,6 +178,21 @@ pub(super) fn stage(v: &mut Volume<'_>, id: &Binding, op: &Request<'_>, expected
     let p = path::parent(v, &volume, id, op)?;
     if p.found.is_some() { return Err(Duplicate); }
     if p.home != expected { return Err(Identity); }
+    create(v, volume, p, op, Owner::Ordinary, batch)
+}
+
+fn targets(volume: &Clean, plan: &Plan) -> Check<()> {
+    let log = volume.journal..volume.journal + volume.journal_len;
+    for (i, &n) in plan.targets().iter().enumerate() {
+        if n >= volume.sb.blocks || log.contains(&n) || plan.addresses[..i].contains(&n) {
+            return Err(Corrupt);
+        }
+    }
+    Ok(())
+}
+
+fn create(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Request<'_>,
+          owner: Owner, batch: &mut Batch) -> Check<Plan> {
     batch.journal.copy_from_slice(v.block(0, volume.journal)?);
     for i in SUPER..=INODES { batch.after[i].copy_from_slice(v.block(0, i as u32)?); }
     batch.before.copy_from_slice(&batch.after[SUPER]);
@@ -180,18 +208,13 @@ pub(super) fn stage(v: &mut Volume<'_>, id: &Binding, op: &Request<'_>, expected
         addresses: [0, 1, 2, 3, parent, p.dir.block, block, table],
         count: if parent == table { MAX - 1 } else { MAX },
     };
-    let log = volume.journal..volume.journal + volume.journal_len;
-    for (i, &n) in plan.targets().iter().enumerate() {
-        if n >= volume.sb.blocks || log.contains(&n) || plan.addresses[..i].contains(&n) {
-            return Err(Corrupt);
-        }
-    }
+    targets(&volume, &plan)?;
     let pages = &mut batch.after;
     pages[PARENT].copy_from_slice(v.block(0, parent)?);
     if child != PARENT { pages[child].copy_from_slice(v.block(0, table)?); }
     pages[DIRECTORY].copy_from_slice(v.block(0, p.dir.block)?);
     update_parent(&mut pages[PARENT], &p, op)?;
-    let seed = new_inode(&mut pages[child], &volume, op, number, block)?;
+    let seed = new_inode(&mut pages[child], &volume, op, number, block, owner)?;
     append(&mut pages[DIRECTORY], &p, op, number)?;
     let data = &mut pages[CONTENT];
     data.fill(0);
@@ -203,5 +226,61 @@ pub(super) fn stage(v: &mut Volume<'_>, id: &Binding, op: &Request<'_>, expected
         }
         Entry::File { bytes, .. } => data[..bytes.len()].copy_from_slice(bytes),
     }
+    Ok(plan)
+}
+
+// The caller has already checked the fixed anchor, exact slot, locked
+// record and file identity. Neither service accepts a path or owner ID.
+#[cfg(os_ext4_first_slot)]
+pub(super) fn catalogue(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Request<'_>,
+                        file: Option<crate::Inode>, batch: &mut Batch) -> Check<Plan> {
+    use super::catalogue::{PENDING, PUBLISHED};
+    if volume.sequence == u32::MAX { return Err(Unsupported); }
+    if !matches!(op.entry, Entry::File { name, bytes } if name == PENDING && bytes.len() == 120) ||
+        (p.dir.uid, p.dir.gid, p.dir.mode, p.dir.links) != (0, 0, 0o700, 2) { return Err(Identity); }
+    let Some(number) = p.found else {
+        if file.is_some() { return Err(Identity); }
+        return create(v, volume, p, op, Owner::Catalogue, batch);
+    };
+    let file = file.ok_or(Identity)?;
+
+    // Publish by changing the only non-dot name within the same directory
+    // block. The inode, its single link, block and contents are retained.
+    let parent = inode_block(&volume.sb, p.number)?;
+    let table = inode_block(&volume.sb, number)?;
+    let plan = Plan {
+        journal: volume.journal, sequence: volume.sequence, number,
+        addresses: [0, parent, p.dir.block, table, 0, 0, 0, 0],
+        count: if parent == table { 3 } else { 4 },
+    };
+    targets(&volume, &plan)?;
+    batch.journal.copy_from_slice(v.block(0, volume.journal)?);
+    let pages = &mut batch.after;
+    for (i, &n) in plan.targets().iter().enumerate() {
+        pages[i].copy_from_slice(v.block(0, n)?);
+    }
+    batch.before.copy_from_slice(&pages[SUPER]);
+    let sb = &mut pages[SUPER][1024..2048];
+    if u32le(sb, 0x3fc)? != volume.sb.checksum { return Err(Identity); }
+    if u32le(sb, 0x30)? >= op.unix_seconds || sb[0x274] != 0 { return Err(Unsupported); }
+    put32(sb, 0x30, op.unix_seconds);
+    let sum = crc(!0, &sb[..0x3fc]);
+    put32(sb, 0x3fc, sum);
+    update_parent(&mut pages[1], &p, op)?;
+    let raw = slot(&mut pages[if parent == table { 1 } else { 3 }], number);
+    if u32le(raw, 100)? != op.generation.get() || u32le(raw, 12)? >= op.unix_seconds ||
+        u32le(raw, 36)? != 1 || u32le(raw, 152)? != 0 { return Err(Identity); }
+    put32(raw, 12, op.unix_seconds);
+    put32(raw, 36, 2);
+    seal(raw, file.seed);
+
+    // lookup_dir enforces twelve bytes for each of the two leading
+    // entries in a nonempty directory. Accept only this exact third one.
+    let page = &mut pages[2];
+    if u32le(page, 24)? != number || u16le(page, 28)? as usize != END - 24 ||
+        page[30..32] != [7, 1] || &page[32..39] != PENDING ||
+        page[39..END].iter().any(|&b| b != 0) { return Err(Identity); }
+    page[32..39].copy_from_slice(PUBLISHED);
+    seal_dir(page, p.dir.seed);
     Ok(plan)
 }

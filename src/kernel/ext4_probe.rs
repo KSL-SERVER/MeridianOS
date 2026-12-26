@@ -786,3 +786,5 @@ compile_error!("offline ordered writes must be built separately");
 compile_error!("offline recovery requires the independent ordered library");
 #[cfg(os_ext4_ordered)]
 pub use ext4_journal::ordered;
+#[cfg(all(os_ext4_first_slot, any(not(os_ext4_home_create), os_ext4_recovery)))]
+compile_error!("offline account slot requires the isolated HOME library without recovery");

@@ -1,11 +1,13 @@
 //! Exclusive no-replace allocation on a checked, disposable ext4 image.
-//! No device implementation, mount, account publication or replay.
+//! No device implementation, mount, login or replay.
 //! See docs/ext4-home.md for the authorization and failure contract.
 #![forbid(unsafe_code)]
 
 mod allocate;
 mod journal;
 mod path;
+#[cfg(os_ext4_first_slot)]
+pub mod catalogue;
 
 use super::{audit::Source, inspect_with, plan, valid_binding, Access, Binding, Error, Exclusive, Step};
 use crate::{Block, Check, Invalid, NotPublic, Status};
