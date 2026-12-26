@@ -1,6 +1,6 @@
 # 已安装系统根卷交接 v1
 
-[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的离线记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)和[宿主封装与核对](../src/resources/install_bundle.rs)。**尚未实现**系统清单正文校验、启动时读取、挂载或启动服务。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
+[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的部署记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)、[宿主封装与核对](../src/resources/install_bundle.rs)和[部署内核的驻留记录读取](#部署内核读取驻留记录)。**尚未实现**系统清单正文校验、挂载或启动服务。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
 
 ## 离线交付
 
@@ -47,7 +47,7 @@ cd "$private_workspace"
 make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 installed-root-base installed-root-tool
 ```
 
-`installed-root-base` 另外链接 `build/installed-root/kernel.base`，与普通内核使用相同的链接参数，但单独加入 `.mrdroot` 占位对象。普通内核、Live、ISO、USB 和安装器不引用该对象或输出。这里的“部署”只表示专用文件布局，**不是可用于安装或启动根卷的成品**。
+`installed-root-base` 另外链接 `build/installed-root/kernel.base`，沿用普通 PE 链接参数，以[部署入口](../src/boot/installed/main.c)取代维护入口，并加入读端和 `.mrdroot` 占位对象。要求 `EARLY_ELF=1 EARLY_RUN=0`。普通内核、Live、ISO、USB 和安装器不引用这套入口或输出。只封装旧模板不会为它补上读端。当前模板即使封装正确也会明确停止，**不是可用于安装或启动根卷的成品**。
 
 在上述独占工作目录中使用这个模板的普通副本作为 `kernel.base`，按独立计划准备另两个文件并执行 `pack` 和 `check`。不要把构建目录当作交付目录。然后执行：
 
@@ -82,9 +82,19 @@ make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 installed-root-base
 
 UUID 依次取规范文本去掉连字符后的每对十六进制数字，不复制 GPT 表项混合端序字段。记录不含磁盘序号、指针、挂载代次、用户身份或授权。解码器要求逐字节重新编码一致；语法正确本身不足以建立信任。
 
+## 部署内核读取驻留记录
+
+[部署入口](../src/boot/installed/main.c)复用两条固件路径的交接校验，建立日志、内存和页表后，在打开设备中断、探测存储或运行任何用户程序之前核对本次交接：
+
+1. [C 适配层](../src/boot/installed/reader.c)要求正在使用受写保护且开启 NX 的内核页表。沿用[单文件早期镜像](../src/boot/pe.c)入口复查本内核的驻留范围、节权限、链接地址与早期镜像校验和，另以[现有 BearSSL](../src/vendor/bearssl/README.md)对精确的 `.early` 正文计算 SHA-256，不包含文件填充。
+2. [Rust 读端](../src/boot/installed/reader.rs)只传递映像首个受保护页给离线端共用的节表定位器。定位到唯一的 `.mrdroot` 并确认当前基址加 RVA 等于该构建的链接符号，才读取 256 字节规范记录。记录中的内核长度必须容纳所有声明的文件区段，版本须与编译版本相同，早期镜像长度、摘要须与实际驻留内容相同。**不**拿已重定位的内存代替原文件做内核摘要校验。
+3. [内部输出](../include/os/installed_root.h)仅包含清单长度和摘要、卷的两种预期标识及 HOME 布局。失败清空输出，诊断为 `INSTALLED: rejected …; stopped`。读到匹配记录只报告 `INSTALLED: record read; HOME A` 或 `HOME B`，随后报告 `INSTALLED: root not bound; stopped`。两条路径均通过早期串口和日志画面报告并停机；不进入维护 Shell，不尝试其他卷。输出独立于固件交接，不能作为已挂载根卷或启动授权。
+
+上述读取要求已在离线端独立核对部署 PE。宿主构建或记录检查并非固件实机验证，也不能证明早期镜像已有完整模块。
+
 ## 安装模式的接入条件
 
-以下第 1、2 项为当前离线封装与接收的约定；第 3 至 5 项仍为启动端的接入要求，**未由宿主工具实现**。
+以下第 1、2 项是离线封装和接收的约定；第 3 项已接入驻留记录和早期镜像核对，不含完整启动依赖。第 4、5 项仍为后续接入要求。
 
 1. **内核构建标识。** 链接时就选择安装模式，与是否读到记录无关。只允许一个名为 `.mrdroot` 的独立 PE 节，属性为 0x40000040（已初始化只读数据，不可执行、不可丢弃），虚拟长度恰为 256，文件可容纳整个正文。预封装 PE 已具备最终全部节、头和填充，仅本节正文为 256 个零字节。以这一完整文件的 SHA-256 标识精确内核构建。封装时仅填入这 256 字节，不重链接、不改其他字节。部署方另行保存最终 PE 的完整长度与 SHA-256，不能把最终摘要写入记录自身。
 2. **离线接收。** 先按独立交付凭据核对完整 PE。校验文件边界、节表和唯一专用节，确认其正文与可信记录一致。设该节的文件偏移为 `p`，在原始文件（不是已重定位的内存）上依次向 SHA-256 输入 `[0,p)`、256 个零字节和 `[p+256,文件末尾)`。长度不变，所得摘要必须等于记录中的内核摘要。节对齐填充、其余文件头和尾部都参加核对。只替换摘要流中的字节，不改写输入。首版以独立核对过的部署 PE 可信为前提，不保证安全启动或防整套回滚。

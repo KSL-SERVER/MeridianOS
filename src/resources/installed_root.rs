@@ -62,9 +62,9 @@ impl Deployment {
         // Limits for the three offline envelopes, not mapped memory sizes.
         for (start, item, limit) in [(72, self.kernel, 32 << 20), (112, self.early, 16 << 20),
                                      (152, self.manifest, 1 << 20)] {
-            if !(1..=limit).contains(&item.bytes) || item.sha256 == [0; 32] { return None; }
-            data[start..start + 8].copy_from_slice(&item.bytes.to_le_bytes());
-            data[start + 8..start + 40].copy_from_slice(&item.sha256);
+            if !(1..=limit).contains(&item.bytes) || item.sha256.iter().all(|&b| b == 0) { return None; }
+            data.get_mut(start..start + 8)?.copy_from_slice(&item.bytes.to_le_bytes());
+            data.get_mut(start + 8..start + 40)?.copy_from_slice(&item.sha256);
         }
         let mut ids = [self.root.partuuid, self.root.fs_uuid, [0; 16], [0; 16]];
         if let Some(home) = self.home {
@@ -110,6 +110,7 @@ impl Deployment {
         };
         // Includes magic, profile, exact version length, zero padding,
         // reserved bytes and absence of independent HOME identities in A.
-        (item.encode()? == *data).then_some(item)
+        // Also compiled into the freestanding PE without a libc memcmp.
+        item.encode()?.iter().zip(data).all(|(a, b)| a == b).then_some(item)
     }
 }

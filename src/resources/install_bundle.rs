@@ -126,6 +126,13 @@ fn publish(path: &str, pending: &str, bytes: &[u8],
     result.and(fs::remove_file(pending))
 }
 
+fn slot(image: &[u8]) -> io::Result<usize> {
+    install_pe::locate(image)
+        .filter(|&(_, _, end)| end <= image.len())
+        .map(|(offset, _, _)| offset)
+        .ok_or_else(|| io::Error::other("expected a deployment PE with one .mrdroot slot"))
+}
+
 // The canonical plan has already bounded the kernel length to 32 MiB.
 fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
     if receipt.bytes != base.bytes { return Err(io::Error::other("sealed PE length differs from plan")); }
@@ -134,7 +141,7 @@ fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SI
     let mut image = vec![0; base.bytes as usize];
     file.read_exact(&mut image)?;
     if sha256(&image[..])? != receipt.sha256 { return Err(io::Error::other("sealed PE SHA-256 check failed")); }
-    let at = install_pe::slot(&image)?;
+    let at = slot(&image)?;
     if &image[at..at + SIZE] != record { return Err(io::Error::other("deployment record differs from plan")); }
 
     // Hash the original file layout, including all padding, without
@@ -147,7 +154,7 @@ fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SI
 fn seal(base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
     let mut image = vec![0; base.bytes as usize];
     regular("kernel.base", base.bytes)?.read_exact(&mut image)?;
-    let at = install_pe::slot(&image)?;
+    let at = slot(&image)?;
     let body = &mut image[at..at + SIZE];
     if body != [0; SIZE] { return Err(io::Error::other("expected a zero-filled .mrdroot slot")); }
     body.copy_from_slice(record);

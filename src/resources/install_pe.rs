@@ -1,7 +1,9 @@
-// Offline D-029 envelope only. Accept the fixed PE32+ layout of this
-// project's x64 LLD build, not a general executable or an in-memory image.
+// D-029: the fixed PE32+ layout of our x64 LLD build only. The offline
+// producer and the installed kernel inspect the same headers. Neither
+// reads section data here; each uses only its own coordinate system.
+#![forbid(unsafe_code)]
+
 use meridian_installed_root::SIZE;
-use std::io;
 
 const PAGE: usize = 4096;
 const ALIGN: usize = 512;
@@ -15,7 +17,10 @@ fn dword(data: &[u8], at: usize) -> usize {
     word(data, at) | (word(data, at + 2) << 16)
 }
 
-fn locate(image: &[u8]) -> Option<usize> {
+/// Return (file offset of the slot, RVA of the slot, required file extent).
+/// The caller must check the extent against the offline file length and
+/// validate memory residency separately before using an RVA.
+pub fn locate(image: &[u8]) -> Option<(usize, usize, usize)> {
     let dos = image.get(..64)?;
     let pe = dword(dos, 60);
     if &dos[..2] != b"MZ" || !(64..=PAGE - 24).contains(&pe) { return None; }
@@ -45,19 +50,19 @@ fn locate(image: &[u8]) -> Option<usize> {
         if size == 0 || size > span || dword(row, 12) != rva { return None; }
         let pages = size.div_ceil(PAGE) * PAGE;
         if raw > pages || raw % ALIGN != 0 || offset != (if raw == 0 { 0 } else { file }) ||
-           file + raw > image.len() || rva + pages > span { return None; }
+           rva + pages > span { return None; }
         if &row[..8] == b".mrdroot" {
             if found.is_some() || size != SIZE || raw != ALIGN ||
                dword(row, 36) != 0x4000_0040 { return None; }
-            found = Some(file);
+            found = Some((file, rva));
         }
         file += raw;
         rva += pages;
     }
     if rva != span { return None; }
-    found
-}
-
-pub fn slot(image: &[u8]) -> io::Result<usize> {
-    locate(image).ok_or_else(|| io::Error::other("expected a deployment PE with one .mrdroot slot"))
+    // file starts at or below the first page, then advances by no more
+    // than rva each time. The monotonically increasing end covers every
+    // raw span; it need not include an optional offline overlay.
+    let (offset, slot_rva) = found?;
+    Some((offset, slot_rva, file))
 }

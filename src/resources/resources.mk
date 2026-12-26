@@ -14,21 +14,48 @@ RES_TOOL := $(RES)/mrd-resource
 RES_FILE := $(RES)/MERIDIAN.RSC
 RES_RULES := Makefile src/resources/resources.mk
 
-# D-029 is a separate offline product. Neither firmware path, the media
-# targets nor root-stage use the tool or its output.
+# D-029: separate deployment build. No firmware medium or root-stage
+# target selects these objects or implicitly puts them on an ESP.
 MRD_INSTALL := $(BUILD)/installed-root
 .PHONY: installed-root-tool installed-root-base
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
 installed-root-base: $(MRD_INSTALL)/kernel.base
 
-# This object must never enter OBJECTS or LIVE_OBJECTS. Keep the template
-# out of the ESP and do not generate boot media or install a sealed image.
-$(MRD_INSTALL)/slot.obj: src/resources/installed_slot.c $(SHELL_CONFIG) $(RES_RULES)
+ifeq ($(EARLY_ELF)$(EARLY_RUN),10)
+MRD_BOOT := $(MRD_INSTALL)/boot
+MRD_BOOT_CODEC := $(MRD_BOOT)/libmeridian_installed_root.rlib
+MRD_BOOT_C := $(addprefix $(MRD_BOOT)/,main.obj reader.obj slot.obj)
+MRD_BOOT_HASH := $(addprefix $(BUILD)/obj/src/vendor/bearssl/,dec32be.c.obj enc32be.c.obj sha2small.c.obj notice.S.obj)
+DEPS += $(MRD_BOOT_C:.obj=.d) $(MRD_BOOT_HASH:.obj=.d)
+$(MRD_BOOT)/main.obj: src/boot/installed/main.c $(VERSION_HEADER)
+$(MRD_BOOT)/reader.obj: src/boot/installed/reader.c $(VERSION_HEADER)
+$(MRD_BOOT)/slot.obj: src/resources/installed_slot.c
+$(MRD_BOOT_C): $(SHELL_CONFIG) $(RES_RULES)
+$(MRD_BOOT_C):
 	@mkdir -p '$(@D)'
-	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -c $< -o $@
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@
 
-$(MRD_INSTALL)/kernel.base: $(OBJECTS) $(MRD_INSTALL)/slot.obj $(SHELL_CONFIG) $(RES_RULES)
-	$(call mrd_link_kernel,$(MRD_INSTALL),/include:os_installed_root_slot_v1 $(MRD_INSTALL)/slot.obj)
+$(MRD_BOOT_CODEC): src/resources/installed_root.rs rust-toolchain.toml $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) $(filter-out --emit=obj,$(RUST_KERNEL_FLAGS)) --target x86_64-unknown-uefi -C no-redzone=yes \
+	    --crate-name meridian_installed_root $< -o $@
+
+$(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(RES_RULES)
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
+	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
+
+# Only the template replaces the maintenance entry. Link the existing
+# SHA-256 implementation and notice once, with or without RNG.
+MRD_BOOT_OBJS := $(filter-out $(BUILD)/obj/src/kernel/main.c.obj,$(OBJECTS)) \
+    $(MRD_BOOT_C) $(MRD_BOOT)/reader.rs.obj $(MRD_BOOT_CODEC) $(filter-out $(OBJECTS),$(MRD_BOOT_HASH))
+$(MRD_INSTALL)/kernel.base: private override OBJECTS := $(MRD_BOOT_OBJS)
+$(MRD_INSTALL)/kernel.base: $(MRD_BOOT_OBJS) $(SHELL_CONFIG) $(RES_RULES)
+	$(call mrd_link_kernel,$(MRD_INSTALL),/include:os_installed_root_slot_v1)
+else
+.PHONY: $(MRD_INSTALL)/kernel.base
+$(MRD_INSTALL)/kernel.base:
+	@echo 'installed-root-base requires EARLY_ELF=1 EARLY_RUN=0' >&2; exit 1
+endif
 
 $(MRD_INSTALL)/libmeridian_installed_root.rlib: src/resources/installed_root.rs rust-toolchain.toml $(RES_RULES)
 	@mkdir -p '$(@D)'
