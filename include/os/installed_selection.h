@@ -57,6 +57,23 @@ const char *os_installed_confirm_v1(const uint8_t record[OS_INSTALLED_RECORD_BYT
     os_installed_check_v1 check);
 bool os_installed_sha256_v1(const uint8_t *data, uint32_t length, uint8_t out[32]);
 bool os_disk_installed_inventory_v1(struct os_installed_inventory_v1 *out);
+
+#if OS_INSTALLED_PAIR_WATCH
+/* Private observation build only, in inventory order, segment zero.
+ * Route = 0x10000 | bus << 8 | device << 3 | function. The generation
+ * is boot-local, not an ordinal, DMA token or authority. Trusted serialized
+ * BSP only. A valid aligned output is cleared on any failure. */
+struct os_installed_pair_link_v1 {
+    uint64_t route, identity, io_generation;
+    uint32_t epoch, sectors, capabilities, reserved;
+};
+struct os_installed_pair_links_v1 {
+    struct os_installed_pair_link_v1 links[2];
+};
+bool os_disk_installed_pair_links_v1(struct os_installed_pair_links_v1 *out);
+/* Same inventory, but do not leave a disk selected for the caller. */
+bool os_disk_installed_pair_inventory_v1(struct os_installed_inventory_v1 *out);
+#endif
 const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected,
     bool (*inventory)(struct os_installed_inventory_v1 *),
     enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t,

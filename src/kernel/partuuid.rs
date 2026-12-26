@@ -15,6 +15,11 @@ mod gpt_copy_diag;
 #[cfg(all(os_home_pair, any(not(os_home_provider), os_installed_selection, os_installed_broker)))]
 compile_error!("dual-media HOME requires the isolated HOME provider, never installed selection");
 
+#[cfg(all(os_home_pair_watch, not(os_home_pair)))]
+compile_error!("transport observation requires the isolated dual-media HOME library");
+#[cfg(all(os_home_pair_watch, os_home_pair, os_home_provider))]
+pub mod home_pair_watch;
+
 const DISKS: usize = 4;
 const ENTRIES: usize = 128;
 const ROWS: usize = 16;
@@ -196,6 +201,10 @@ fn scan(capacities: &[u32], read: Read, key: Option<Guid>, out: &mut Report,
             let id = guid(p, 16)?;
             let first = le64(p, 32)?;
             let end = le64(p, 40)?;
+            // Pair inventory v1 has no attribute field. Require zero on
+            // disk in the isolated watch build, before projecting a row.
+            #[cfg(os_home_pair_watch)]
+            if le64(p, 48)? != 0 { return Err(BadTable); }
             // Attribute bits 3..47 are reserved by GPT 1.0.
             if !valid(kind) || !valid(id) || le64(p, 48)? & 0x0000_ffff_ffff_fff8 != 0 ||
                 first < h.first || end > h.last || first > end ||

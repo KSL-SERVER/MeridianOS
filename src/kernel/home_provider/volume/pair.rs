@@ -63,8 +63,10 @@ impl Fence {
         }
         let ids = [s.disk, d.disk, self.root.fs_uuid, h.fs_uuid,
                    self.root.partition.id, h.partition.id, self.esp.map_or([0; 16], |p| p.id)];
-        for (i, &id) in ids[..6 + usize::from(self.esp.is_some())].iter().enumerate() {
-            if !valid(id) || ids[..i].contains(&id) { return false; }
+        // Bounded iteration also keeps the private freestanding observer
+        // independent of a Rust panic runtime for slice bounds.
+        for (i, &id) in ids.iter().take(6 + usize::from(self.esp.is_some())).enumerate() {
+            if !valid(id) || ids.iter().take(i).any(|other| *other == id) { return false; }
         }
         for side in [Side::System, Side::Home] {
             let m = self.drive(side);

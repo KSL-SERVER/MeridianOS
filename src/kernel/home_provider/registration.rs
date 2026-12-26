@@ -15,7 +15,7 @@ pub struct Site {
 }
 
 impl Site {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.fence.lease < u64::MAX && Deployment::decode(&self.record).is_some_and(|r|
             r.manifest.bytes == system_manifest::SIZE as u64 && self.fence.topology(&r))
     }

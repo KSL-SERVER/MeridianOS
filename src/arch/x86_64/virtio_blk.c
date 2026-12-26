@@ -9,6 +9,9 @@
 #include <os/log.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#if OS_INSTALLED_PAIR_WATCH && (OS_INSTALLED_PAIR_WATCH != 1 || !OS_INSTALLED_SELECTION || defined(OS_LIVE_MEDIA))
+#error "pair observation requires the read-only installed driver"
+#endif
 #if OS_INSTALLED_SELECTION
 #include <os/installed_selection.h>
 #endif
@@ -111,6 +114,22 @@ struct drive {
     uint32_t snapshot[4];
 #endif
 };
+#if OS_INSTALLED_PAIR_WATCH
+/* Only pin successful queue lifetimes; never export the actual tokens.
+ * A new activation always gets a fresh stamp, even at the same BDF. */
+struct pair_pin { uint64_t ports, device, mapping, generation; };
+static struct pair_pin pair_pins[OS_INSTALL_DISK_LIMIT];
+static uint64_t pair_serial = UINT64_C(0x100000000);
+static void pin_pair_queue(unsigned i, const struct drive *d) {
+    if (i >= OS_INSTALL_DISK_LIMIT) return;
+    pair_pins[i] = (struct pair_pin){0};
+    if (pair_serial == UINT64_MAX || !d->ports.token || !d->dma.token || !d->ring.token ||
+        d->ports.owner != d || d->dma.owner != d || !d->boot_ready) return;
+    pair_pins[i] = (struct pair_pin){
+        d->ports.token, d->dma.token, d->ring.token, ++pair_serial
+    };
+}
+#endif
 static struct drive drives[OS_INSTALL_DISK_LIMIT];
 static struct drive *unit, *fixture, *local_disk;
 static struct drive *mounted;
@@ -483,6 +502,9 @@ static bool setup_virtio(unsigned index) {
     if (!queue_ports() || os_in8(unit->io + STATUS) != READY)
         return fail("DMA activation rejected");
     unit->boot_ready = true;
+#if OS_INSTALLED_PAIR_WATCH
+    pin_pair_queue(index, unit);
+#endif
     os_log("DMA v1: vd"); os_log_uint(index);
     os_log(" coherent direct queue; no IOMMU isolation\n");
     return true;
@@ -1655,6 +1677,68 @@ bool os_disk_ext4_dir_diag_stamp_v1(struct os_ext4_dir_diag_stamp_v1 *out) {
         (dev->type != OS_INSTALL_DISK_VIRTIO && dev->type != OS_INSTALL_DISK_AHCI)) return false;
     *out = (struct os_ext4_dir_diag_stamp_v1){dev->identity, dev->epoch, dev->capacity};
     return true;
+}
+#endif
+
+#if OS_INSTALLED_PAIR_WATCH
+_Static_assert(sizeof(struct os_installed_pair_links_v1) == 80 &&
+               offsetof(struct os_installed_pair_link_v1, capabilities) == 32, "pair links v1");
+_Static_assert(sizeof(struct os_installed_inventory_v1) == 1072 &&
+               offsetof(struct os_installed_inventory_v1, disks) == 976, "pair inventory v1");
+
+/* Only the two existing fixed, active legacy queues. This samples no
+ * sectors and cannot negotiate, flush, install or grant a disk lock. */
+static bool pair_link(unsigned i, struct os_installed_pair_link_v1 *out) {
+    const struct drive *d = &drives[i];
+    const struct pair_pin *p = &pair_pins[i];
+    const struct os_pci_function *f = &d->pci;
+    if (!p->generation || d->type != OS_INSTALL_DISK_VIRTIO || d->port ||
+        !d->boot_config || !d->boot_ready || d->kind != PROTECTED || d->failure ||
+        d->installing || d->replacing || d->data_ready || !d->identity ||
+        f->vendor_id != 0x1af4 || f->device_id != 0x1001 || f->device > 31 || f->function > 7 ||
+        d->dma.owner != d || d->ports.owner != d || p->ports != d->ports.token ||
+        p->device != d->dma.token || p->mapping != d->ring.token) return false;
+    const bool ro = media_read_only(d);
+    if (d->state != (ro ? OS_INSTALL_DISK_READONLY : OS_INSTALL_DISK_PROTECTED) ||
+        d->supports_flush == ro || (!ro && !(d->features & BLK_F_FLUSH))) return false;
+    unit = &drives[i];
+    if (!same_device()) return false;
+    *out = (struct os_installed_pair_link_v1){
+        .route = 0x10000u | (uint32_t)f->bus << 8 | (uint32_t)f->device << 3 | f->function,
+        .identity = d->identity, .io_generation = p->generation,
+        .epoch = d->epoch, .sectors = d->capacity,
+        .capabilities = ro ? OS_BLOCK_CAP_READ_ONLY_V1 : OS_BLOCK_CAP_FLUSH_V1,
+    };
+    return true;
+}
+
+bool os_disk_installed_pair_links_v1(struct os_installed_pair_links_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_installed_pair_links_v1)) return false;
+    *out = (struct os_installed_pair_links_v1){0};
+    if (os_disk_live_v1() || found != 2 || fixture || local_disk || mounted || editing) return false;
+#if OS_SHELL_INSTALLER
+    if (transaction) return false;
+#endif
+    struct drive *previous = unit;
+    struct os_installed_pair_links_v1 snapshot;
+    struct os_installed_pair_link_v1 *a = &snapshot.links[0], *b = &snapshot.links[1];
+    bool ok = pair_link(0, a) && pair_link(1, b) &&
+        a->capabilities != b->capabilities && a->route != b->route &&
+        a->identity != b->identity && a->io_generation != b->io_generation;
+    unit = previous;
+    if (ok) *out = snapshot;
+    return ok;
+}
+
+bool os_disk_installed_pair_inventory_v1(struct os_installed_inventory_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_installed_inventory_v1)) return false;
+    *out = (struct os_installed_inventory_v1){0};
+    struct os_installed_pair_links_v1 active;
+    if (!os_disk_installed_pair_links_v1(&active)) return false;
+    struct drive *previous = unit;
+    const bool ok = os_disk_installed_inventory_v1(out);
+    unit = previous;
+    return ok;
 }
 #endif
 
