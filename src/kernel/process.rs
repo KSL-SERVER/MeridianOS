@@ -9,6 +9,10 @@ use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 mod process_service;
 #[cfg(os_native_context)]
 mod process_native;
+#[cfg(os_native_handles)]
+mod native_handles;
+#[cfg(os_native_handles)]
+mod native_channel;
 #[cfg(os_native_context)]
 pub mod native_values;
 #[cfg(os_native_context)]
@@ -119,6 +123,8 @@ struct Store {
     issued: u64, slots: [Record; CAPACITY],
     #[cfg(os_native_context)]
     scratch: process_native::Scratch,
+    #[cfg(os_native_handles)]
+    handles: native_handles::Ledger,
 }
 struct Bsp(UnsafeCell<Store>);
 // SAFETY: one guarded BSP thread at a time. No IRQ/NMI accesses these
@@ -128,6 +134,8 @@ static BSP: Bsp = Bsp(UnsafeCell::new(Store {
     issued: 0, slots: [EMPTY; CAPACITY],
     #[cfg(os_native_context)]
     scratch: process_native::Scratch::empty(),
+    #[cfg(os_native_handles)]
+    handles: native_handles::Ledger::new(),
 }));
 // Stable, non-borrowed queue/staging identities, never dereferenced. A
 // native task receives a separate private owner on publication. Slot reuse
@@ -217,6 +225,16 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
     #[cfg(os_native_gate)]
     if clock && (!g.supervisor || !owner.is_null() || data != native_arch::CLOCK.as_ptr() ||
                  bytes != native_arch::CLOCK.len()) { return err(CONTEXT); }
+    #[cfg(os_native_handles)]
+    let approval = match input.as_ref().and_then(|v| v.request) {
+        Some(request) => {
+            #[cfg(os_native_gate)]
+            if clock { return err(CONTEXT); }
+            let Ok(a) = native_handles::approve(&mut g, request) else { return err(CONTEXT); };
+            Some(a)
+        }
+        None => None,
+    };
     let s = g.store();
     let Some(pid) = s.issued.checked_add(1) else { return err(LIMIT); };
     let Some((i, slot)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.pid == 0)
@@ -236,11 +254,26 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
         retire(peer.token);
         err(status)
     };
+    #[cfg(os_native_handles)]
+    let staged = match approval {
+        Some(a) => match s.handles.stage(a, i, pid, peer.token, created.space.token) {
+            Ok(staged) => Some(staged),
+            Err(native_values::wire::LIMIT) => return rollback(LIMIT),
+            Err(native_values::wire::IO) => return rollback(IDENTITY),
+            Err(_) => return rollback(INVALID),
+        },
+        None => None,
+    };
     #[cfg(os_native_context)]
     let native_bytes = match input {
-        Some(input) => match s.scratch.stage(created.space, pid, input) {
+        Some(input) => match s.scratch.stage(created.space, pid, input,
+            #[cfg(os_native_handles)] staged.as_ref().map(|s| s.handles())) {
             Ok(length) => length,
-            Err(status) => return rollback(status),
+            Err(status) => {
+                #[cfg(os_native_handles)]
+                drop(staged); // revoke the provisional grant before the principal
+                return rollback(status);
+            },
         },
         None => 0,
     };
@@ -256,7 +289,11 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
         let publish = if clock { os_user_space_native_clock_start_v1 } else { publish };
         publish(created.space, sealed.owner, reaper(i))
     };
-    if task == 0 { return rollback(THREAD); }
+    if task == 0 {
+        #[cfg(os_native_handles)]
+        drop(staged);
+        return rollback(THREAD);
+    }
     *slot = Record { pid, parent, task, principal: peer.token, space: created.space.token,
                      entry, reason: NO_RETURN, value: 0,
                      #[cfg(os_native_context)]
@@ -267,6 +304,8 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
                      usage: process_native::Usage::EMPTY,
                      #[cfg(os_service_tasks)]
                      service: process_service::Binding::new(owner) };
+    #[cfg(os_native_handles)]
+    if let Some(staged) = staged { staged.commit(slot); }
     s.issued = pid;
     Start { pid, status: OK, reserved: 0 }
 }
@@ -326,6 +365,8 @@ pub extern "C" fn os_process_poll_v1() -> bool {
     let Some((i, r)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.task == task)
         else { invariant(); };
     let (pid, parent) = (r.pid, r.parent);
+    #[cfg(os_native_handles)]
+    s.handles.detach(i, r);
     retire(r.principal);
     r.principal = 0;
     r.task = 0;

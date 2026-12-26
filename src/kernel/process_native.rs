@@ -53,6 +53,16 @@ pub(super) struct Input {
     start: *const u8, bytes: u32,
     #[cfg(os_native_gate)]
     pub(super) clock: bool,
+    #[cfg(os_native_handles)]
+    pub(super) request: Option<super::native_handles::Request>,
+}
+#[cfg(os_native_handles)]
+impl Input {
+    pub(super) fn channel(start: *const u8, bytes: u32, request: super::native_handles::Request) -> Self {
+        Self { start, bytes, request: Some(request),
+            #[cfg(os_native_gate)]
+            clock: false }
+    }
 }
 // Avoid placing a 4160-byte temporary on each short kernel worker stack.
 // The ledger guard excludes other producers and no borrow crosses dispatch.
@@ -60,11 +70,12 @@ pub(super) struct Scratch([u8; CAPACITY]);
 impl Scratch {
     pub(super) const fn empty() -> Self { Self([0; CAPACITY]) }
 
-    pub(super) unsafe fn stage(&mut self, space: Space, pid: u64, input: Input) -> Result<u32, u32> {
-        let binding = Binding {
-            pid, tick_hz: os_process_tick_hz_v1, reserved: 0,
-            handles: wire::Handles { input: 0, output: 0, error: 0, send: 0, recv: 0 },
-        };
+    pub(super) unsafe fn stage(&mut self, space: Space, pid: u64, input: Input,
+                               #[cfg(os_native_handles)] local: Option<wire::Handles>) -> Result<u32, u32> {
+        let handles = wire::Handles { input: 0, output: 0, error: 0, send: 0, recv: 0 };
+        #[cfg(os_native_handles)]
+        let handles = local.unwrap_or(handles);
+        let binding = Binding { pid, tick_hz: os_process_tick_hz_v1, reserved: 0, handles };
         let prepared = os_native_prepare_v1(binding, input.start, input.bytes,
                                              self.0.as_mut_ptr(), CAPACITY as u32);
         // Wipe the entire space on every outcome, including a partial copy
@@ -107,6 +118,8 @@ pub unsafe extern "C" fn os_process_native_prepare_v1(
         start, bytes: start_bytes,
         #[cfg(os_native_gate)]
         clock: false,
+        #[cfg(os_native_handles)]
+        request: None,
     }))
 }
 
@@ -183,7 +196,9 @@ mod clock {
     #[no_mangle]
     pub extern "C" fn os_process_native_clock_v1() -> Start {
         static ARGS: &[u8] = b"\x01\0\x0f\0\x01\0\0\0\x05\0clock";
-        let input = Input { start: ARGS.as_ptr(), bytes: ARGS.len() as u32, clock: true };
+        let input = Input { start: ARGS.as_ptr(), bytes: ARGS.len() as u32, clock: true,
+            #[cfg(os_native_handles)]
+            request: None };
         unsafe { create(CLOCK.as_ptr(), CLOCK.len(), Some(run), ptr::null(), Some(input)) }
     }
 

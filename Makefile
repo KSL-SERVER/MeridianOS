@@ -522,6 +522,16 @@ OBJECTS += $(BUILD)/obj/src/kernel/native_abi.rs.obj
 else ifneq ($(NATIVE_CONTEXT),0)
 $(error NATIVE_CONTEXT must be 0 or 1)
 endif
+# Private by-value IPC for prepared kernel callbacks. No implicit caller.
+NATIVE_HANDLES ?= 0
+ifeq ($(NATIVE_HANDLES),1)
+ifneq ($(NATIVE_CONTEXT),1)
+$(error NATIVE_HANDLES=1 requires NATIVE_CONTEXT=1)
+endif
+SHELL_FLAGS += -DOS_NATIVE_HANDLES=1
+else ifneq ($(NATIVE_HANDLES),0)
+$(error NATIVE_HANDLES must be 0 or 1)
+endif
 ifeq ($(NATIVE_GATE),1)
 ifneq ($(NATIVE_CONTEXT)$(EARLY_RUN),10)
 $(error NATIVE_GATE=1 requires NATIVE_CONTEXT=1 and EARLY_RUN=0)
@@ -1278,6 +1288,13 @@ $(BUILD)/obj/src/arch/x86_64/native_gate.c.obj: private CFLAGS += -Oz
 # Only this optional profile carries the gate twice (Live + installed).
 # Compact existing event delivery without changing the enabled modules.
 $(BUILD)/obj/src/kernel/event_set.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+endif
+$(BUILD)/obj/src/kernel/sync.rs.obj: $(SHELL_CONFIG)
+ifeq ($(NATIVE_HANDLES),1)
+$(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_handles.rs src/kernel/native_channel.rs
+$(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_handles
+# Compact the registries and synchronization code in both copies of the Live PE.
+$(BUILD)/obj/src/kernel/sync.rs.obj $(BUILD)/obj/src/kernel/module.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
 ifeq ($(SERVICE_TASKS),1)
