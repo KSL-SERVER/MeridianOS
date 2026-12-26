@@ -9,6 +9,11 @@
 #include <os/log.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#if OS_INSTALLED_PAIR_ENTRY && (OS_INSTALLED_PAIR_ENTRY != 1 || OS_INSTALLED_PAIR_WATCH != 1 || \
+    OS_INSTALLED_SELECTION != 1 || OS_EXT4_PROBE != 1 || OS_INSTALLED_FIRST || OS_INSTALLED_OUTPUT || \
+    OS_INSTALLED_AUTHORITY || OS_INSTALLED_COMMAND || OS_INSTALLED_LOGIN_FILES)
+#error "pair preflight requires the isolated read-only observation driver"
+#endif
 #if OS_INSTALLED_PAIR_WATCH && (OS_INSTALLED_PAIR_WATCH != 1 || !OS_INSTALLED_SELECTION || defined(OS_LIVE_MEDIA))
 #error "pair observation requires the read-only installed driver"
 #endif
@@ -1787,13 +1792,78 @@ static const uint8_t *read_partition_block(void *context, uint32_t selector, uin
     return read_sectors((uint32_t)p->first + 8 * block, 8);
 }
 
+/* GPT Linux filesystem data, in the scanner's canonical GUID order. */
+static const uint8_t data_type[] = {
+    0x0f, 0xc6, 0x3d, 0xaf, 0x84, 0x83, 0x47, 0x72,
+    0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4
+};
+
+#if OS_INSTALLED_PAIR_ENTRY
+struct pair_loan {
+    const struct os_installed_pair_links_v1 *links;
+    struct partition_set set;
+    bool lost;
+};
+
+static bool same_pair(const struct os_installed_pair_links_v1 *links) {
+    struct os_installed_pair_links_v1 live;
+    return os_disk_installed_pair_links_v1(&live) &&
+           match((const uint8_t *)links, (const uint8_t *)&live, sizeof live);
+}
+
+/* The links sample neither borrows nor reuses the block I/O buffer. */
+static const uint8_t *pair_block(void *context, uint32_t selector, uint32_t block) {
+    struct pair_loan *loan = context;
+    if (loan->lost) return NULL;
+    loan->lost = true;
+    if (!same_pair(loan->links)) return NULL;
+    const uint8_t *page = read_partition_block(&loan->set, selector, block);
+    if (!page || !same_pair(loan->links)) return NULL;
+    loan->lost = false;
+    return page;
+}
+
+static bool same_inventory(const struct os_installed_pair_links_v1 *links,
+                           const struct os_installed_inventory_v1 *expected) {
+    struct os_installed_inventory_v1 sample;
+    return same_pair(links) && os_disk_installed_pair_inventory_v1(&sample) &&
+           match((const uint8_t *)expected, (const uint8_t *)&sample, sizeof sample) &&
+           same_pair(links);
+}
+
+/* Borrow only the exact pair already matched to the external Site.
+ * Ordinal is the result of that match, never a boot preference. */
+bool os_disk_installed_pair_visit_v1(const struct os_installed_pair_links_v1 *links,
+    const struct os_installed_inventory_v1 *inventory, uint32_t ordinal,
+    os_partition_visit_v1 visit, void *result) {
+    if (!links || (uintptr_t)links % _Alignof(struct os_installed_pair_links_v1) ||
+        !inventory || (uintptr_t)inventory % _Alignof(struct os_installed_inventory_v1) ||
+        !visit || !result || ordinal < 1 || ordinal > 2 ||
+        !same_inventory(links, inventory)) return false;
+    const struct os_partuuid_report_v1 *g = &inventory->gpt;
+    if (g->count != 2 || g->shown != g->total || g->total < 2 || g->total > 3) return false;
+    struct pair_loan loan = {.links = links, .set = {.count = 2}};
+    for (uint32_t i = 0; i < g->shown; ++i) {
+        const struct os_partuuid_row_v1 *row = &g->rows[i];
+        if (!match(row->type, data_type, sizeof data_type)) continue;
+        const unsigned index = row->ordinal != ordinal;
+        if (loan.set.slot[index] || row->ordinal < 1 || row->ordinal > 2 ||
+            !row->sectors || row->sectors > 32768u * 8 || row->sectors % 8) return false;
+        loan.set.slot[index] = row;
+    }
+    if (!loan.set.slot[0] || !loan.set.slot[1]) return false;
+    struct drive *previous = unit;
+    const struct os_partition_view_v1 view = {
+        (uint32_t)loan.set.slot[0]->sectors, 1, &loan, pair_block
+    };
+    visit(&view, result);
+    unit = previous;
+    return !loan.lost && same_inventory(links, inventory);
+}
+#endif
+
 enum os_partuuid_status_v1 os_disk_visit_partition_v1(const char *key, uint32_t length,
                                                       os_partition_visit_v1 visit, void *result) {
-    /* GPT Linux filesystem data, in the scanner's canonical GUID order. */
-    static const uint8_t data_type[] = {
-        0x0f, 0xc6, 0x3d, 0xaf, 0x84, 0x83, 0x47, 0x72,
-        0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4
-    };
     if (!key || length != 36 || !visit || !result) return OS_PARTUUID_INVALID;
     struct os_partuuid_report_v1 check, all;
     enum os_partuuid_status_v1 rc = os_disk_partuuid_v1(key, length, &check);

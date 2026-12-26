@@ -1,28 +1,20 @@
 // Closed transport: only the existing HOME transaction can select a
 // write block. A read-only catalogue inspection cannot become a writer.
-use super::super::{crc32_extend, empty, guid, header, le64, protective, valid, Guid, Header};
+use super::super::{crc32_extend, empty, guid, header, le64, protective, Guid, Header};
 use super::{Action, Cursor, Deployment, Error, Grant, Ledger, Owner, Target, Workspace, DENIED};
 use meridian_home::ordered::{
     home::{catalogue, output::{Phase, Service}}, Binding, Exclusive, Location,
 };
-use meridian_installed_root::Volume;
+pub use crate::home_layout::{Mount, Partition, Scope};
+#[cfg(not(os_home_pair))]
+use crate::{home_layout::{ESP, LINUX}, valid};
 
 #[cfg(os_home_pair)]
 pub mod pair;
 #[cfg(os_home_pair)]
 pub use pair::{Fence, Lock};
 
-const LINUX: Guid = [0x0f, 0xc6, 0x3d, 0xaf, 0x84, 0x83, 0x47, 0x72,
-                     0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4];
-const ESP: Guid = [0xc1, 0x2a, 0x73, 0x28, 0xf8, 0x1f, 0x11, 0xd2,
-                   0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Partition { pub id: Guid, pub slot: u32, pub first: u32, pub blocks: u32 }
-
 impl Partition {
-    fn end(self) -> Option<u32> { self.first.checked_add(self.blocks.checked_mul(8)?) }
-
     fn at(self, block: u32) -> Option<u32> {
         if block >= self.blocks { return None; }
         let lba = self.first.checked_add(block.checked_mul(8)?)?;
@@ -38,16 +30,6 @@ impl Partition {
             le64(row, 40).ok() == Some(last) && le64(row, 48).ok() == Some(0)
     }
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Mount { pub partition: Partition, pub fs_uuid: Guid, pub mount: u64 }
-
-impl Mount {
-    fn volume(self) -> Volume { Volume { partuuid: self.partition.id, fs_uuid: self.fs_uuid } }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Scope { ReadOnly, EmbeddedHome, SeparateHome }
 
 #[cfg(not(os_home_pair))]
 /// From an independently checked, single-device inventory. epoch is

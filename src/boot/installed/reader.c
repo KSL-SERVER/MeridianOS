@@ -49,7 +49,25 @@ const char *os_boot_get_installed_v1(const struct os_boot_info *info,
                                   version, early.bytes, digest, out);
 }
 
-#if OS_EXT4_PROBE
+#if OS_INSTALLED_PAIR_ENTRY
+#if OS_INSTALLED_PAIR_ENTRY != 1 || OS_INSTALLED_PAIR_WATCH != 1 || OS_INSTALLED_SELECTION != 1 || \
+    OS_EXT4_PROBE != 1 || defined(OS_LIVE_MEDIA) || OS_INSTALLED_FIRST || OS_INSTALLED_OUTPUT || \
+    OS_INSTALLED_AUTHORITY || OS_INSTALLED_COMMAND || OS_INSTALLED_LOGIN_FILES
+#error "pair preflight requires its own read-only deployment reader"
+#endif
+/* Check the whole externally approved record, not just the four UUIDs.
+ * Do not read the linked slot until the normal PE reader has succeeded. */
+bool os_boot_pair_record_v1(const struct os_boot_info *info,
+                            const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1]) {
+    struct os_installed_expect_v1 expected;
+    if (!info || (uintptr_t)info % _Alignof(struct os_boot_info) || !record ||
+        !os_scheduler_service_context_v1() ||
+        os_boot_get_installed_v1(info, &expected) || expected.layout != 2) return false;
+    for (size_t i = 0; i < OS_INSTALLED_RECORD_BYTES_V1; ++i)
+        if (os_installed_root_slot_v1[i] != record[i]) return false;
+    return true;
+}
+#elif OS_EXT4_PROBE
 const char *os_boot_check_system_v1(const struct os_boot_info *info,
                                    const struct os_installed_candidates_v1 *selected) {
     struct os_installed_expect_v1 expected;

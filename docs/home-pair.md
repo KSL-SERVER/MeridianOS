@@ -1,6 +1,6 @@
 # 双盘 B：只读系统与独占 HOME 的实验租约
 
-[双盘提供方](../src/kernel/home_provider/volume/pair.rs)是[独立 HOME 输出库](home-provider.md)的另一种私有编译档，**只限自行建立、可丢弃且未经挂载的两个普通文件盘**。系统盘只读，HOME 盘独立核准，不能向 ROOT、ESP、分区表或其他盘写入。它不自动发现设备、不提供生产注册方或用户入口，不改变任何启动档。另有独立的[传输观察档](#只读队列与清单复核)，只做登记前核对，不接通写入。
+[双盘提供方](../src/kernel/home_provider/volume/pair.rs)是[独立 HOME 输出库](home-provider.md)的另一种私有编译档，**只限自行建立、可丢弃且未经挂载的两个普通文件盘**。系统盘只读，HOME 盘独立核准，不能向 ROOT、ESP、分区表或其他盘写入。它不自动发现设备、不提供生产注册方或用户入口，不改变任何启动档。另有独立的[传输观察档](#只读队列与清单复核)，只做登记前核对，不接通写入；[启动前候选交接](#启动前双盘候选交接)另外核对驻留部署记录和两个文件系统。
 
 这里的 B 指独立 HOME 布局。原来[单盘只读的部署视图](installed-root-handoff.md#只读存储视图)即使采用 B，也只选一块只读盘，不能把它当成本档。双盘实验复用 MRDROOT 1 的布局和卷标识，**这份记录本身既不选择第二块设备，也不产生写权限**。安装模式的引导、封存块复验、只读分区访问器、受保护终端和设备服务仍按原规则工作。此处的系统盘是预先制备的带日志 ext4 账户卷，不是已能启动的系统镜像。
 
@@ -40,3 +40,27 @@
 2. 仅接受驱动清单中恰好两个受保护的传统 Virtio 块设备。段 0 的路由编码为 `0x10000 | (bus << 8) | (device << 3) | function`。驱动在队列激活成功后分配不回绕的本次启动代次，内部保留端口租用、DMA 设备与环映射的原始标识，不导出这些句柄。系统盘须报告只读，另一盘须已协商 FLUSH。后者**不证明**持久性，部署驱动仍在请求入口拒绝两盘的写入及刷盘。
 3. 可信调用方在可中断的 BSP 线程上独占串行调用，禁止重入、更换介质或热插拔。`Watch::begin` 先核对 `Site`、设备和角色，再执行第一次 `current`。每次都在完整 GPT 清单读取前后比对原队列、设备、能力与变更计数。按预核准的路由匹配两盘，不按盘序指定 ROOT 或 HOME；精确核对两盘 GUID 及全部已列分区的盘归属、类型、槽号、PARTUUID、起点和长度。因清单行不带属性，独立观察档在扫描原始表项时就要求属性全零。ROOT 盘可另有核准的 ESP，HOME 盘不得有其他分区。失败后此观察对象永久失效，不再发起读取。
 4. 成功只说明这一次可见的设备与清单字段相符。不核实实际 ext4 内容或文件系统 UUID，不代替锁内的完整分区、卷与账户复核，也不能排除同一介质的两个别名、宿主写入或两次采样之间的变更。没有排他传输所有者、可信双盘签发方和真实会话前，不能据此登记、挂载、登录或提交输出。
+
+## 启动前双盘候选交接
+
+[Candidates](../src/kernel/home_pair_watch/entry.rs) 是独立部署方可显式调用的只读入口。它只在 [D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 记录、两台控制器、GPT 和两卷的 ext4 身份都匹配时交付一个可复核的候选。**不接入默认启动，不注册提供方，不发布挂载。**
+
+现有部署的 [discover](../src/boot/installed/selection.rs) 能按 PARTUUID 分别定位两卷，但[系统文件校验](../src/kernel/module_services.c)要求两卷均只读，[发布视图](../src/kernel/installed_view.rs)还要求唯一一盘且两卷同盘。不能用双盘候选替换该视图，也不能移除这些限制。本入口只接受上述实验 B 的两块盘和带内部日志及 EXT_ATTR 的两卷，**不是**当前无日志系统镜像的新引导方式。
+
+### 输入和结果
+
+- 已完成保护分页、早期镜像校验、调度与设备初始化的可信部署方在可中断 BSP 线程独占调用。部署方与设备所有者须在检查前独立固定 [Site](../src/kernel/home_provider/layout.rs) 的完整记录、布局和本次启动绑定，不能把一次探测结果当成核准来源。预留的视图与挂载代次不是已经发布的挂载；原租约上界不递增，不发新租约。
+- 向 `home_pair_watch::entry::Candidates::select` 借出原 `boot_info` 指针与不可变 `&Site`。检查前后由[引导读者](../src/boot/installed/reader.c)重验受保护的驻留 PE、构建版本和早期镜像摘要，并与外部期望逐字节比较整个 256 字节记录。缺少独立输入或记录不匹配时不得根据卷内容补全。
+- 沿用 Watch 的原始队列及全盘检查。先确定系统和 HOME 的位置，再按本次匹配的盘序各借用一个[分区视图](../src/arch/x86_64/virtio_blk.c)。每次访问前后核对两盘完整清单与队列，每次读取前后核对两侧绑定。只允许目标分区内的完整 4 KiB 块和另一数据分区的第 0 块；不允许将同盘 ESP 或相同 LBA 的另一卷作为目标。结束还原驱动原选盘状态。
+- [只读 ext4 读者](../src/kernel/ext4_journal.rs)对每卷重复核对预置 FS UUID、分区整长、超级块、组描述符、根目录及内置日志元数据，拒绝重复 UUID、非 `0:0 0755` 的卷根、需恢复或不支持的日志。两次分区访问还须交叉比对对方的预期卷身份、整长和超级块校验值。只比较所观察的字段，不提供原子快照，也不证明整个目录树或日志区域可用。没有写入、刷盘或回放。
+- 任一失败返回 `None`。成功对象只允许在同一启动环境调用 `current` 再检查；任一不一致使该对象永久失效。它不交出盘号、原始缓冲、挂载或写权限。没有受保护的双盘核准与排他所有者时，不能由内核自动合成 Site 并继续。后续仍需在同一双盘绑定上核对 MRDSYS 及全部系统文件、建立可撤销的唯一只读系统视图和独立 HOME，再交给服务层。此处不检查账户、不登录、不保存文件。
+
+### 独立编译条件
+
+在**独立空目录**输出对象，使用[独立编译](home-provider.md#独立编译)相同的目标与优化参数。此档不编译 `meridian_home`、写事务、普通部署选择器或回调表。
+
+1. 按原命令构建 `meridian_installed_root`。对 `src/kernel/ext4_probe.rs` 仅加 `--crate-name meridian_pair_reader --cfg os_home_pair_entry`，不加 `os_ext4_ordered`、`os_installed_system` 或诊断选项。
+2. 对 `src/kernel/partuuid.rs` 加 `--crate-name meridian_provider --cfg os_home_pair --cfg os_home_pair_watch --cfg os_home_pair_entry`，用 `--extern` 指向上一步的两个库。此档从 `home_pair_watch::entry` 导入 `Site`、`Fence`、`Mount`、`Partition`、`Drive`、`Scope` 和 `Candidates`；不加 `os_home_provider` 或 `os_home_callbacks`。
+3. 单独编译 `src/boot/installed/reader.rs`，仅依赖部署记录库，不加 `os_installed_selection`。独立的 C 对象 `src/boot/installed/reader.c` 和 `src/arch/x86_64/virtio_blk.c` 均用 `-DOS_EXT4_PROBE=1 -DOS_INSTALLED_SELECTION=1 -DOS_INSTALLED_PAIR_WATCH=1 -DOS_INSTALLED_PAIR_ENTRY=1`。使用配套版本头、部署槽、早期镜像、SHA-256 及底层设备支持。这里的 C 选择宏强制驱动只读，不代表启用 Rust 单盘选择和发布。
+
+现有主入口、Live、安装器和回调库不调用此入口，也不接受来自终端或介质的选盘参数。

@@ -6,6 +6,11 @@
 // The partition visitor owns the sole staging buffer. No raw device I/O.
 #[cfg(all(os_ext4_home_create, any(not(os_ext4_ordered), os_ext4_dir_diag, os_vfs_ext4_data)))]
 compile_error!("offline HOME creation requires the isolated ordered library");
+#[cfg(all(os_home_pair_entry, any(os_ext4_ordered, os_ext4_dir_diag, os_vfs_ext4_data,
+                                  os_installed_system, os_ext4_journal_check, os_ext4_rsc_check)))]
+compile_error!("pair preflight requires a separate read-only ext4 reader");
+#[cfg(os_home_pair_entry)]
+pub use ext4_journal::{pair_sample_v1, PairSample};
 // The callback adapter uses a separate transaction rlib next to the
 // installed reader. Never export a second copy of its public inspectors.
 #[cfg(all(os_home_callbacks, not(all(os_ext4_home_output, os_ext4_first_slot))))]
@@ -15,7 +20,7 @@ use core::ffi::c_void;
 mod vfs_read_abi;
 #[cfg(os_ext4_rsc_check)]
 mod ext4_rsc;
-#[cfg(any(os_ext4_journal_check, os_ext4_ordered))]
+#[cfg(any(os_ext4_journal_check, os_ext4_ordered, os_home_pair_entry))]
 mod ext4_journal;
 #[cfg(os_installed_system)]
 mod ext4_system;
@@ -151,9 +156,9 @@ enum LogState {
     Idle,
     #[cfg(os_ext4_ordered)]
     Active,
-    // Clean internal journal with EXT_ATTR. Only the offline HOME library
-    // selects this profile; the public visitor and replacement never do.
-    #[cfg(os_ext4_home_create)]
+    // Clean internal journal with EXT_ATTR. Only the offline HOME library and
+    // isolated pair preflight may select this, never the public visitor.
+    #[cfg(any(os_ext4_home_create, os_home_pair_entry))]
     Home,
 }
 
@@ -173,9 +178,9 @@ fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<S
         LogState::Active if journal => 4,
         #[cfg(os_ext4_ordered)]
         LogState::Active => return Err(Unsupported),
-        #[cfg(os_ext4_home_create)]
+        #[cfg(any(os_ext4_home_create, os_home_pair_entry))]
         LogState::Home if journal => 0,
-        #[cfg(os_ext4_home_create)]
+        #[cfg(any(os_ext4_home_create, os_home_pair_entry))]
         LogState::Home => return Err(Unsupported),
     };
     let sb = &b[1024..2048];
@@ -192,7 +197,7 @@ fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<S
     // public attribute API. The sole legal attribute has a private check.
     #[cfg(os_installed_login_files)]
     let compat = if !journal && u32le(sb, 0x5c)? == 8 { 8 } else { compat };
-    #[cfg(os_ext4_home_create)]
+    #[cfg(any(os_ext4_home_create, os_home_pair_entry))]
     let compat = if matches!(state, LogState::Home) { 0x0c } else { compat };
     if u32le(sb, 0x5c)? != compat ||
         incompat != (0xc2 | recover) || u32le(sb, 0x64)? != 0x440 ||

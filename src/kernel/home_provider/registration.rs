@@ -2,24 +2,10 @@
 //! The deployment, storage registrar and ordinary issuer are distinct.
 //! No concrete registrar or boot hook is supplied by this library.
 
-use super::{system_manifest, Action, Deployment, Device, Fence, Grant, Ledger, Observation,
-            Outcome, Permit, Previous, Provider, SIZE};
-
-/// Approved before enrolment, not constructed from either disk or job.
-/// fence.lease is the last consumed number at handover (zero if fresh).
-/// This snapshot is immutable for the entire registration.
-#[derive(PartialEq, Eq)]
-pub struct Site {
-    pub record: [u8; SIZE],
-    pub fence: Fence,
-}
+use super::{Action, Device, Fence, Grant, Ledger, Observation, Outcome, Permit, Previous, Provider};
+pub use crate::home_layout::Site;
 
 impl Site {
-    pub(crate) fn valid(&self) -> bool {
-        self.fence.lease < u64::MAX && Deployment::decode(&self.record).is_some_and(|r|
-            r.manifest.bytes == system_manifest::SIZE as u64 && self.fence.topology(&r))
-    }
-
     fn includes(&self, f: &Fence) -> bool {
         f.lease > self.fence.lease && *f == Fence { lease: f.lease, ..self.fence }
     }

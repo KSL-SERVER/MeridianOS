@@ -30,7 +30,7 @@ fn sequence_for(block: &Block, uuid: Guid, blocks: u32, state: LogState) -> Chec
         LogState::Idle => 0,
         #[cfg(os_ext4_ordered)]
         LogState::Active => 1,
-        #[cfg(os_ext4_home_create)]
+        #[cfg(any(os_ext4_home_create, os_home_pair_entry))]
         LogState::Home => 0,
     };
     let j = &block[..1024];
@@ -70,10 +70,10 @@ struct Observation {
     report: JournalReport,
 }
 
-fn observe(volume: &mut Volume<'_>, expected: Guid) -> Check<Observation> {
+fn observe(volume: &mut Volume<'_>, expected: Guid, state: LogState) -> Check<Observation> {
     let sectors = volume.0.sectors;
     let first = volume.block(0, 0)?;
-    let sb = check_superblock(first, sectors, true)?;
+    let sb = super_for(first, sectors, true, state)?;
     let backup: [u8; 68] = field(first, 1024 + 0x10c)?;
     if sb.uuid != expected { return Err(Identity); }
     for peer in 1..=volume.0.peers {
@@ -100,7 +100,7 @@ fn observe(volume: &mut Volume<'_>, expected: Guid) -> Check<Observation> {
     let block = volume.block(0, log.block)?;
     let sequence = sequence(block, sb.uuid, log.blocks)?;
     let head = be32(block, 0x58)?;
-    let again = check_superblock(volume.block(0, 0)?, sectors, true)?;
+    let again = super_for(volume.block(0, 0)?, sectors, true, state)?;
     if (again.uuid, again.checksum) != (sb.uuid, sb.checksum) { return Err(Identity); }
     let report = JournalReport {
         root: Report { uuid: sb.uuid, blocks: sb.blocks, uid: root.uid, gid: root.gid, mode: root.mode },
@@ -110,14 +110,69 @@ fn observe(volume: &mut Volume<'_>, expected: Guid) -> Check<Observation> {
     Ok(Observation { checksum: sb.checksum, root, journal, head, report })
 }
 
+fn same(a: &Observation, b: &Observation) -> bool {
+    a.checksum == b.checksum && a.root.block == b.root.block && a.root.seed == b.root.seed &&
+        a.root.uid == b.root.uid && a.root.gid == b.root.gid && a.root.mode == b.root.mode &&
+        a.root.links == b.root.links && a.head == b.head && a.report.sequence == b.report.sequence &&
+        same_name(&a.journal, &b.journal)
+}
+
 fn inspect(volume: &mut Volume<'_>, expected: Guid) -> Check<JournalReport> {
-    let a = observe(volume, expected)?;
-    let b = observe(volume, expected)?;
-    if a.checksum != b.checksum || a.root.block != b.root.block || a.root.seed != b.root.seed ||
-        a.root.uid != b.root.uid || a.root.gid != b.root.gid || a.root.mode != b.root.mode ||
-        a.root.links != b.root.links || a.head != b.head || a.report.sequence != b.report.sequence ||
-        !same_name(&a.journal, &b.journal) { return Err(Identity); }
+    let a = observe(volume, expected, LogState::Idle)?;
+    let b = observe(volume, expected, LogState::Idle)?;
+    if !same(&a, &b) { return Err(Identity); }
     Ok(b.report)
+}
+
+// Only the private pair profile admits HAS_JOURNAL | EXT_ATTR here.
+// The ordinary journal visitor above still requires exactly HAS_JOURNAL.
+#[cfg(os_home_pair_entry)]
+pub struct PairSample {
+    observed: Observation,
+    peer_checksum: u32,
+}
+
+#[cfg(os_home_pair_entry)]
+impl PairSample {
+    /// Match both primary observations to the other visit's independent
+    /// peer check, not just to any non-duplicate filesystem UUID.
+    pub fn reciprocal_v1(&self, other: &Self) -> bool {
+        self.observed.checksum == other.peer_checksum &&
+            other.observed.checksum == self.peer_checksum
+    }
+}
+
+#[cfg(os_home_pair_entry)]
+impl PartialEq for PairSample {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (&self.observed, &other.observed);
+        self.peer_checksum == other.peer_checksum && a.report.root.uuid == b.report.root.uuid &&
+            a.report.root.blocks == b.report.root.blocks && same(a, b)
+    }
+}
+
+/// # Safety
+/// One synchronous trusted partition loan as for os_ext4_probe_v1.
+/// The independently supplied volume must fill this partition exactly.
+/// No file lookup, journal replay, disk handle or grant escapes this call.
+#[cfg(os_home_pair_entry)]
+pub unsafe fn pair_sample_v1(view: *const View, expected: (Guid, u32), peer: (Guid, u32))
+    -> Option<PairSample> {
+    let mut v = unsafe { volume(view).ok()? };
+    let (uuid, blocks) = expected;
+    if v.0.peers != 1 || blocks.checked_mul(8)? != v.0.sectors || uuid == peer.0 { return None; }
+    let sibling = |v: &mut Volume<'_>| {
+        let page = v.block(1, 0).ok()?;
+        let sb = super_for(page, peer.1.checked_mul(8)?, true, LogState::Home).ok()?;
+        ((sb.uuid, sb.blocks) == peer).then_some(sb.checksum)
+    };
+    let peer_checksum = sibling(&mut v)?;
+    let a = observe(&mut v, uuid, LogState::Home).ok()?;
+    let b = observe(&mut v, uuid, LogState::Home).ok()?;
+    (same(&a, &b) && a.report.root.blocks == blocks && b.report.root.blocks == blocks &&
+        a.root.uid == 0 && a.root.gid == 0 && a.root.mode == 0o755 &&
+        a.head == 0 && a.report.sequence != 0 && sibling(&mut v)? == peer_checksum)
+        .then_some(PairSample { observed: b, peer_checksum })
 }
 
 /// # Safety

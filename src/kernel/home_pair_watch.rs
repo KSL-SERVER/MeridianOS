@@ -2,17 +2,15 @@
 //! Validate a pre-approved Site against two actual controller bindings
 //! and the installed inventory. No discovery by label, order or content.
 use crate::{Guid, Report, Row, DISKS};
-use crate::home_provider::{registration::Site, Drive, Partition};
+use crate::home_layout::{Drive, Partition, Site, ESP, LINUX};
 use core::mem::{offset_of, size_of, MaybeUninit};
+
+#[cfg(os_home_pair_entry)]
+pub mod entry;
 
 const VIRTIO: u8 = 1;
 const RO: u32 = 16;
 const FLUSH: u32 = 32;
-const LINUX: Guid = [0x0f, 0xc6, 0x3d, 0xaf, 0x84, 0x83, 0x47, 0x72,
-                     0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4];
-const ESP: Guid = [0xc1, 0x2a, 0x73, 0x28, 0xf8, 0x1f, 0x11, 0xd2,
-                   0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b];
-
 // Read-only C projection. No raw PIO, DMA, controller or process handles.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,11 +106,16 @@ impl<'a> Watch<'a> {
     /// to the installed inventory in interruptible thread context. Both
     /// devices are fixed; the Site is independent of these observations.
     pub unsafe fn begin(site: &'a Site) -> Option<Self> {
+        let mut w = unsafe { Self::bind(site)? };
+        unsafe { w.current() }.then_some(w)
+    }
+
+    // Private until the first successful full inventory sample.
+    unsafe fn bind(site: &'a Site) -> Option<Self> {
         if !site.valid() { return None; }
         let original = unsafe { Links::read()? };
         original.order(site)?;
-        let mut w = Self { site, original, lost: false };
-        unsafe { w.current() }.then_some(w)
+        Some(Self { site, original, lost: false })
     }
 
     /// # Safety
@@ -120,11 +123,14 @@ impl<'a> Watch<'a> {
     /// A true result describes this sample only; it cannot certify a
     /// filesystem, physical separation, write authority or persistence.
     pub unsafe fn current(&mut self) -> bool {
+        unsafe { self.sample(&mut MaybeUninit::uninit()) }
+    }
+
+    unsafe fn sample(&mut self, sample: &mut MaybeUninit<Inventory>) -> bool {
         if self.lost { return false; }
         self.lost = true;
         // SAFETY: synchronous driver, exclusive caller as above. Inventory
         // implements the installed C v1 layout, initialized on success.
-        let mut sample = MaybeUninit::uninit();
         unsafe {
             if Links::read().as_ref() != Some(&self.original) ||
                 !os_disk_installed_pair_inventory_v1(sample.as_mut_ptr()) ||

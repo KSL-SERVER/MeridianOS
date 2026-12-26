@@ -4,6 +4,9 @@
 // visible rows and primary-only probe cannot establish global uniqueness.
 use core::{cell::UnsafeCell, slice, sync::atomic::{AtomicBool, Ordering}};
 
+#[cfg(any(os_home_provider, os_home_pair_entry))]
+#[path = "home_provider/layout.rs"]
+mod home_layout;
 #[cfg(all(os_home_provider, any(os_gpt_copy_diag, os_installed_system)))]
 compile_error!("HOME output provider requires a separate partition library");
 #[cfg(all(os_home_provider, not(any(os_gpt_copy_diag, os_installed_system))))]
@@ -16,9 +19,13 @@ pub mod home_callbacks;
 #[cfg(os_gpt_copy_diag)]
 mod gpt_copy_diag;
 
-#[cfg(all(os_home_pair, any(not(os_home_provider), os_installed_selection, os_installed_broker)))]
-compile_error!("dual-media HOME requires the isolated HOME provider, never installed selection");
+#[cfg(all(os_home_pair, any(not(any(os_home_provider, os_home_pair_entry)),
+                              os_installed_selection, os_installed_broker)))]
+compile_error!("dual-media HOME requires an isolated provider or preflight, never installed selection");
 
+#[cfg(all(os_home_pair_entry, any(not(os_home_pair_watch), os_home_provider, os_home_callbacks,
+                                  os_installed_system, os_installed_login_files, os_gpt_copy_diag)))]
+compile_error!("dual-media preflight requires the isolated watch");
 // Watch needs its own strict GPT scanner exported to the driver. The
 // callback library deliberately does not export a C scanner.
 #[cfg(all(os_home_pair_watch, os_home_callbacks))]
@@ -26,7 +33,7 @@ compile_error!("build HOME observation and the callback adapter as separate libr
 
 #[cfg(all(os_home_pair_watch, not(os_home_pair)))]
 compile_error!("transport observation requires the isolated dual-media HOME library");
-#[cfg(all(os_home_pair_watch, os_home_pair, os_home_provider))]
+#[cfg(all(os_home_pair_watch, os_home_pair, any(os_home_provider, os_home_pair_entry)))]
 pub mod home_pair_watch;
 
 const DISKS: usize = 4;

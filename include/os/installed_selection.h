@@ -73,6 +73,16 @@ struct os_installed_pair_links_v1 {
 bool os_disk_installed_pair_links_v1(struct os_installed_pair_links_v1 *out);
 /* Same inventory, but do not leave a disk selected for the caller. */
 bool os_disk_installed_pair_inventory_v1(struct os_installed_inventory_v1 *out);
+#if OS_INSTALLED_PAIR_ENTRY
+/* Separate preflight only. A trusted, synchronous, non-reentrant boot
+ * owner lends the original immutable inputs. No device selection or
+ * medium is retained. Discard every visitor result on false. */
+bool os_boot_pair_record_v1(const struct os_boot_info *info,
+                            const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1]);
+bool os_disk_installed_pair_visit_v1(const struct os_installed_pair_links_v1 *links,
+    const struct os_installed_inventory_v1 *inventory, uint32_t ordinal,
+    os_partition_visit_v1 visit, void *result);
+#endif
 #endif
 const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected,
     bool (*inventory)(struct os_installed_inventory_v1 *),
