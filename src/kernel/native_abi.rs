@@ -4,32 +4,12 @@
 // No global state, privileged entry, handle lookup or user address access.
 use core::{mem::size_of, ptr, slice};
 
-#[path = "../../sdk/rust/native_v1.rs"]
-pub mod wire;
+mod native_values;
+pub use native_values::{wire, Binding, Plan, Prepared};
 use wire::*;
 
 const FROM_USER: u32 = 1;
 const TO_USER: u32 = 2;
-
-#[repr(C)]
-#[derive(Default)]
-pub struct Plan {
-    status: u32, operation: u32,
-    subject: u64, deadline: u64, address: u64,
-    bytes: u32, direction: u32, inherit: u64,
-}
-
-#[repr(C)]
-pub struct Binding {
-    pid: u64, tick_hz: u32, reserved: u32, handles: Handles,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct Prepared { status: u32, bytes: u32, argc: u32, envc: u32 }
-
-const _: () = assert!(size_of::<Plan>() == 48 && size_of::<Binding>() == 56 &&
-                     size_of::<Prepared>() == 16);
 
 fn span(address: u64, bytes: u64) -> Result<(), u32> {
     if address == 0 || address.checked_add(bytes).is_none() { Err(RANGE) } else { Ok(()) }

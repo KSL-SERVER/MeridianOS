@@ -538,6 +538,10 @@ os_thread_id os_thread_create_cpu_v1(const char *name, os_thread_entry entry,
 }
 
 #if OS_PROCESS_TASKS
+#if OS_NATIVE_CONTEXT
+/* Nominal rate in the native entry header; the tick source remains os_ticks(). */
+const uint32_t os_process_tick_hz_v1 = OS_TICKS_PER_SECOND;
+#endif
 /* This private entry distinguishes process-owned CPU workers from ordinary
  * joinable threads. No arguments, user code or page-table changes here. */
 static struct thread *departed_head, *departed_tail;

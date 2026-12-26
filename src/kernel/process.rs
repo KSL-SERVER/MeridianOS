@@ -7,6 +7,15 @@ use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 
 #[cfg(os_service_tasks)]
 mod process_service;
+#[cfg(os_native_context)]
+mod process_native;
+#[cfg(os_native_context)]
+pub mod native_values;
+#[cfg(os_native_context)]
+pub mod user_copy;
+#[cfg(all(os_native_context, target_arch = "x86_64"))]
+#[path = "../arch/x86_64/native_context.rs"]
+mod native_arch;
 
 const CAPACITY: usize = 4;
 const SUPERVISOR: u64 = 0; // Permanent console only, not a process ID.
@@ -35,6 +44,7 @@ pub struct Wait { status: u32, reason: u32, value: u32, reserved: u32 }
 #[repr(C)]
 struct Principal { token: u64, status: u32, reserved: u32 }
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Space { owner: *const c_void, token: u64 }
 #[repr(C)]
 struct Created { space: Space, status: u32, reserved: u32 }
@@ -68,6 +78,8 @@ fn invariant() -> ! { unsafe { os_panic(c"process ownership lost".as_ptr()) } }
 struct Record {
     pid: u64, parent: u64, task: u64, principal: u64, space: u64,
     entry: Option<Entry>, reason: u32, value: u32,
+    #[cfg(os_native_context)]
+    native_bytes: u32, // zero unless the v1 record was committed to this space
     #[cfg(os_service_tasks)]
     service: process_service::Binding,
 }
@@ -81,15 +93,25 @@ impl Record {
 }
 const EMPTY: Record = Record {
     pid: 0, parent: 0, task: 0, principal: 0, space: 0, entry: None, reason: 0, value: 0,
+    #[cfg(os_native_context)]
+    native_bytes: 0,
     #[cfg(os_service_tasks)]
     service: process_service::Binding::new(core::ptr::null()),
 };
-struct Store { issued: u64, slots: [Record; CAPACITY] }
+struct Store {
+    issued: u64, slots: [Record; CAPACITY],
+    #[cfg(os_native_context)]
+    scratch: process_native::Scratch,
+}
 struct Bsp(UnsafeCell<Store>);
 // SAFETY: one guarded BSP thread at a time. No IRQ/NMI accesses these
 // records. No Store reference crosses park, dispatch or a task entry.
 unsafe impl Sync for Bsp {}
-static BSP: Bsp = Bsp(UnsafeCell::new(Store { issued: 0, slots: [EMPTY; CAPACITY] }));
+static BSP: Bsp = Bsp(UnsafeCell::new(Store {
+    issued: 0, slots: [EMPTY; CAPACITY],
+    #[cfg(os_native_context)]
+    scratch: process_native::Scratch::empty(),
+}));
 // Stable, non-borrowed queue/space identities, never dereferenced. Slot
 // reuse requires prior space destruction and a completed parent wait.
 static KEYS: [u8; CAPACITY] = [0; CAPACITY];
@@ -148,6 +170,11 @@ pub unsafe extern "C" fn os_process_spawn_v1(data: *const u8, bytes: usize,
 }
 
 unsafe fn spawn(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *const c_void) -> Start {
+    create(data, bytes, entry, owner, #[cfg(os_native_context)] None)
+}
+
+unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *const c_void,
+                 #[cfg(os_native_context)] input: Option<process_native::Input>) -> Start {
     let err = |status| Start { pid: 0, status, reserved: 0 };
     let Some(mut g) = Guard::enter() else { return err(CONTEXT); };
     let Some(parent) = g.caller() else { return err(CONTEXT); };
@@ -167,16 +194,27 @@ unsafe fn spawn(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *con
         return err(IMAGE);
     }
     if created.space.owner != key(i) || created.space.token == 0 { invariant(); }
+    let rollback = |status| {
+        if !os_user_space_destroy_v1(created.space) { invariant(); }
+        retire(peer.token);
+        err(status)
+    };
+    #[cfg(os_native_context)]
+    let native_bytes = match input {
+        Some(input) => match s.scratch.stage(created.space, pid, input) {
+            Ok(length) => length,
+            Err(status) => return rollback(status),
+        },
+        None => 0,
+    };
     // The guard spans all fallible preparation and the final association.
     // No ordinary joiner can take this task even after the guard drops.
     let task = os_scheduler_process_start_v1();
-    if task == 0 {
-        if !os_user_space_destroy_v1(created.space) { invariant(); }
-        retire(peer.token);
-        return err(THREAD);
-    }
+    if task == 0 { return rollback(THREAD); }
     *slot = Record { pid, parent, task, principal: peer.token, space: created.space.token,
                      entry, reason: NO_RETURN, value: 0,
+                     #[cfg(os_native_context)]
+                     native_bytes,
                      #[cfg(os_service_tasks)]
                      service: process_service::Binding::new(owner) };
     s.issued = pid;

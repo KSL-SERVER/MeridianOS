@@ -24,6 +24,7 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 - `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；`build/meridian-bios.img` 是含 MBR、二阶段引导器和同一个 PE 内核的 Legacy BIOS 裸磁盘镜像。两者均不依赖其他系统内核或 Windows 运行库。
 - [`build/early.img`](docs/bringup.md#单文件早期镜像) 是独立生成的最小原生静态 ELF，暂时随 PE 交接。默认只在具备写保护与 NX 时建立、复核并回收独立映射。开发选项 `EARLY_RUN=1` 可用独立地址空间在 Ring 3 顺序运行两个内置样本实例，保留并回收各自退出记录，然后进入内核 TTY；不是通用进程或正式 syscall ABI。
 - 可选 `make PROCESS_TASKS=1 all check iso usb`（要求 `EARLY_ELF=1 IPC_ENDPOINTS=1`，不依赖 `EARLY_RUN`）链接[私有进程任务账本](src/kernel/process.h)和控制台回收入口。默认关闭；开启也不自动创建任务，不运行映射中的 ELF。该选项与其他增量组合时仍受 BIOS Live 容量限制。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 all check iso usb` 链接[非活动原生上下文](docs/native-process-abi.md#非活动上下文)。默认关闭。仅为该配置紧凑编译地址空间管理器及编解码器。只支持可信内核任务显式准备用户栈和调用私有值分派，不自动启动任务、激活用户映射或执行 ELF。
 - 可选 `make PROCESS_TASKS=1 SERVICE_TASKS=1 all check iso usb` 另链接[私有服务任务接口](src/kernel/service_tasks.h)，需要 `SERVICE_PLAN=1`。默认关闭；只供控制台显式监督受信内核工作函数，未接入开机流程，不是用户态服务。
 - UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。`help` 按系统、资源、文件、控制分组。128 MiB 磁盘安装后文件命令使用独立 FAT32 数据分区，无合格数据卷时使用易失 RAMFS；`lang` 切换简体中文、繁体中文与英文；`install` 在 Live ISO/USB 中经两次确认，可在合格的 Virtio 或 AHCI/SATA 文件磁盘上重新分区并安装；VMware 与真机需另行实测。参见[命令与安装用法](docs/bringup.md#shell-命令与安装)。
 - 可选 `make SCHED_TTY_BUDGET=1 all check iso` 启用单核控制台轮询预算，默认关闭。只在工作线程正常交出执行权时穿插已就绪的控制台，不改变普通线程的权重或让出接口。组合构建仍须满足 BIOS Live 容量上限。
