@@ -1020,6 +1020,8 @@ sdk-sysroot: sdk sdk-scope sdk-arena
 	cp -p $(addprefix sdk/examples/lines/,$(SDK_LINES_INPUTS)) "$(SDK_ROOT_SHARE)/examples/lines/"
 	cp -p sdk/SYSROOT.md sdk/BUILDING.md sdk/SCOPE.md sdk/ARENA.md "$(SDK_ROOT_SHARE)/"
 
+include src/user/storage_services/native.mk
+
 # Optional standalone C++17 library; not part of the bytes dist or guest.
 sdk-scope: $(SDK_SCOPE_HEADER) $(SDK_SCOPE_ARCHIVE) $(SDK_SCOPE_RUST_FFI) \
            $(SDK_SCOPE)/share/meridian/SCOPE.md
