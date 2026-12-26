@@ -1,6 +1,6 @@
 # 已安装系统根卷交接 v1
 
-[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的部署记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)、[宿主封装与核对](../src/resources/install_bundle.rs)、[双固件测试光盘](#部署交接测试光盘)、[部署内核的驻留记录读取](#部署内核读取驻留记录)和[按独立标识定位卷](#按独立标识定位卷)。**尚未实现**系统清单正文校验、挂载或启动服务。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
+[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的部署记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)、[宿主封装与核对](../src/resources/install_bundle.rs)、[双固件测试光盘](#部署交接测试光盘)、[部署内核的驻留记录读取](#部署内核读取驻留记录)和[按独立标识定位卷](#按独立标识定位卷)。另可在宿主上[生成和复核规范系统清单](installed-system-manifest.md)。**尚未实现**从实卷核对清单与系统文件、挂载或启动服务。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
 
 ## 离线交付
 
@@ -12,7 +12,7 @@
 | `early.img` | `early` | 与内核配套的早期模块镜像 | 16 MiB |
 | `system.manifest` | `manifest` | 同版本不可变系统文件清单的精确字节 | 1 MiB |
 
-这些是非空文件的封装限制，不是内核映射上限，不扩大[原有单文件镜像](../include/os/early.h)的 64 KiB 范围。当前的普通 PE、内置 ELF 和[三项资料预览](../BUILD.md#根文件树预览)不满足已安装系统的内容要求。记录命令按原始字节核对，另有专用命令核对部署 PE 的文件布局。工具不解释 ELF 或清单正文，也不证明镜像内已含所需模块、程序或权限信息。
+这些是非空文件的封装限制，不是内核映射上限，不扩大[原有单文件镜像](../include/os/early.h)的 64 KiB 范围。当前的普通 PE、内置 ELF 和[三项资料预览](../BUILD.md#根文件树预览)不满足已安装系统的内容要求。记录命令按原始字节核对，另有专用命令核对部署 PE 的文件布局。原 `pack/check/seal/verify` 不解释 ELF 或清单正文，也不证明镜像内已含所需模块、程序或权限信息。需核对系统文件时，必须另按[系统清单手册](installed-system-manifest.md#生成与复核)使用 `manifest`、`check-system` 和 `verify-system`。
 
 以独立审定的六行文本为输入。下列尖括号是占位说明，不是字面量：
 

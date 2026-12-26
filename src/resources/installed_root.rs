@@ -114,3 +114,7 @@ impl Deployment {
         item.encode()?.iter().zip(data).all(|(a, b)| a == b).then_some(item)
     }
 }
+
+// The packaging profile is opt-in, not part of the boot reader today.
+#[cfg(mrd_system_manifest_v1)]
+pub mod system_manifest;

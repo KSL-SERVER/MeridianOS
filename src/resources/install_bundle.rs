@@ -3,6 +3,7 @@
 // Offline D-029 producer. The independent plan is data, never a source of
 // paths, program names, command-line options or inferred defaults.
 mod install_pe;
+mod system_package;
 
 use meridian_installed_root::{Artifact, Deployment, Volume, SIZE, VERSION_BYTES};
 use std::{
@@ -48,14 +49,18 @@ fn volume(text: &str) -> Option<Volume> {
     Some(Volume { partuuid: hex(part, true)?, fs_uuid: hex(fs, true)? })
 }
 
-fn plan(text: &str) -> Option<Deployment> {
-    let mut lines = text.strip_suffix('\n')?.split('\n');
-    let name = lines.next()?.strip_prefix("MRDROOT 1 ")?.as_bytes();
+fn version(text: &str) -> Option<[u8; VERSION_BYTES]> {
+    let name = text.as_bytes();
     if !name.iter().all(u8::is_ascii_graphic) { return None; }
     let mut version = [0; VERSION_BYTES];
     version.get_mut(..name.len())?.copy_from_slice(name);
+    Some(version)
+}
+
+fn plan(text: &str) -> Option<Deployment> {
+    let mut lines = text.strip_suffix('\n')?.split('\n');
     let item = Deployment {
-        version,
+        version: version(lines.next()?.strip_prefix("MRDROOT 1 ")?)?,
         kernel: artifact(lines.next()?, "kernel ")?,
         early: artifact(lines.next()?, "early ")?,
         manifest: artifact(lines.next()?, "manifest ")?,
@@ -161,8 +166,12 @@ fn seal(base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
     let receipt = Artifact { bytes: base.bytes, sha256: sha256(&image[..])? };
     publish(SEALED, ".kernel.sealed.pending", &image,
             |path| verify_sealed(path, receipt, base, record))?;
+    report("sealed", receipt)
+}
+
+fn report(role: &str, receipt: Artifact) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    write!(out, "sealed {} ", receipt.bytes)?;
+    write!(out, "{role} {} ", receipt.bytes)?;
     for b in receipt.sha256 { write!(out, "{b:02x}")?; }
     writeln!(out)
 }
@@ -171,15 +180,17 @@ enum Action { Pack, Check, Seal, Verify(Artifact) }
 
 fn run() -> io::Result<()> {
     let usage = || io::Error::other(
-        "usage: mrd-installed-root (pack|check|seal|verify BYTES SHA256) < approved.plan");
+        "usage: mrd-installed-root manifest < system.plan\n\
+         or: mrd-installed-root (pack|check|check-system|seal|verify BYTES SHA256|verify-system BYTES SHA256) < approved.plan");
     let args: Vec<_> = env::args_os().skip(1).take(4).collect();
-    let action = match args.as_slice() {
-        [cmd] if cmd == "pack" => Action::Pack,
-        [cmd] if cmd == "check" => Action::Check,
-        [cmd] if cmd == "seal" => Action::Seal,
-        [cmd, count, sha] if cmd == "verify" => {
+    let (action, system) = match args.as_slice() {
+        [cmd] if cmd == "manifest" => return system_package::create(),
+        [cmd] if cmd == "pack" => (Action::Pack, false),
+        [cmd] if cmd == "check" || cmd == "check-system" => (Action::Check, cmd == "check-system"),
+        [cmd] if cmd == "seal" => (Action::Seal, false),
+        [cmd, count, sha] if cmd == "verify" || cmd == "verify-system" => {
             let receipt = fields(count.to_str().ok_or_else(usage)?, sha.to_str().ok_or_else(usage)?);
-            Action::Verify(receipt.ok_or_else(usage)?)
+            (Action::Verify(receipt.ok_or_else(usage)?), cmd == "verify-system")
         }
         _ => return Err(usage()),
     };
@@ -195,6 +206,7 @@ fn run() -> io::Result<()> {
         verify_artifact("kernel.base", expected.kernel)?;
     }
     verify_artifact("early.img", expected.early)?;
+    if system { return system_package::check(&expected); }
     verify_artifact("system.manifest", expected.manifest)?;
     match action {
         Action::Pack => publish(RECORD, ".installed-root.v1.pending", &bytes,

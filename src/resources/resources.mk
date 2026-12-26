@@ -69,11 +69,14 @@ $(MRD_INSTALL)/kernel.base:
 	@echo 'installed-root-base requires EARLY_ELF=1 EARLY_RUN=0' >&2; exit 1
 endif
 
-$(MRD_INSTALL)/libmeridian_installed_root.rlib: src/resources/installed_root.rs rust-toolchain.toml $(RES_RULES)
+$(MRD_INSTALL)/libmeridian_installed_root.rlib: src/resources/installed_root.rs src/resources/system_manifest.rs \
+                                              rust-toolchain.toml $(RES_RULES)
 	@mkdir -p '$(@D)'
-	$(RUSTC) --edition=2021 --crate-type=rlib --crate-name meridian_installed_root -D warnings $< -o $@
+	$(RUSTC) --edition=2021 --crate-type=rlib --crate-name meridian_installed_root \
+	    --cfg mrd_system_manifest_v1 -D warnings $< -o $@
 
 $(MRD_INSTALL)/mrd-installed-root: src/resources/install_bundle.rs src/resources/install_pe.rs \
+                                   src/resources/system_package.rs \
                                    $(MRD_INSTALL)/libmeridian_installed_root.rlib $(RES_RULES)
 	$(RUSTC) --edition=2021 -D warnings --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib $< -o $@
 
