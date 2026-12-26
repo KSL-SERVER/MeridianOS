@@ -253,10 +253,19 @@ impl Registry {
         let a = self.slot(l.role).as_ref().filter(|a| a.lease == *l).ok_or(DENIED)?;
         let active = a.pipes.stop.open_for_send();
         match r.op {
-            READ if child && active && r.handle == l.reader &&
+            READ if child && r.handle == l.reader &&
                 r.bytes == if l.role == MOUNT { 184 } else { 120 } &&
                 r.deadline != 0 && r.deadline != u64::MAX &&
                 (a.sequence == 0 || !a.pipes.ready.open_for_send()) => {
+                    // A stop can win after a worker's empty RECV poll.
+                    // Do not take another sample or consume the signal.
+                    // Only the already-ready, still-bound reader gets a
+                    // close indication; it must receive the actual stop.
+                    if !active {
+                        if a.sequence != 0 && a.pipes.ready.delivered() && a.pipes.stop.queued() &&
+                            unsafe { os_ticks() } < r.deadline { return Err(CLOSED); }
+                        return Err(DENIED);
+                    }
                     if unsafe { os_ticks() } >= r.deadline { return Err(TIMEOUT); }
                     a.sequence.checked_add(1).map(Some).ok_or(LIMIT)
                 }

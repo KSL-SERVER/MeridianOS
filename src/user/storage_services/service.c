@@ -141,6 +141,12 @@ static uint32_t observe(const Binding *b, uint64_t sequence, uint64_t end, uint6
     while (left) {
         Reply r = call(MERIDIAN_NATIVE_READ_V1, b->reader, (uintptr_t)p, left, end);
         if (r.status == MERIDIAN_NATIVE_CANCELLED_V1 && !r.value) return MRD_STORAGE_CANCELLED;
+        /* A queued stop can close the installed reader after the last
+         * poll. Only the original, independently bound receive handle
+         * delivering the complete stop makes this a normal shutdown. */
+        if (whole && sequence > 1 && r.status == MERIDIAN_NATIVE_CLOSED_V1 && !r.value &&
+            control(b->stop_recv, 0, true) == MRD_STORAGE_STOPPED)
+            return MRD_STORAGE_STOPPED;
         if (r.status || !r.value || r.value > left || (whole && r.value != left))
             return MRD_STORAGE_IO;
         left -= r.value;
