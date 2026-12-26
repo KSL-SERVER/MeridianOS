@@ -2,6 +2,10 @@
 use core::{cell::UnsafeCell, mem::size_of};
 use super::{calculate, Plan, Proposal};
 
+#[cfg(os_service_tasks)]
+#[path = "service_tasks.rs"]
+mod tasks;
+
 const SESSIONS: usize = 4;
 // Public result values.
 const OK: u32 = 0;

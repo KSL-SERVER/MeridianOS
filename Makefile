@@ -504,6 +504,16 @@ OBJECTS += $(BUILD)/obj/src/kernel/process.rs.obj
 else ifneq ($(PROCESS_TASKS),0)
 $(error PROCESS_TASKS must be 0 or 1)
 endif
+# Opt-in, private bridge. No boot caller, user execution or module registration.
+SERVICE_TASKS ?= 0
+ifeq ($(SERVICE_TASKS),1)
+ifneq ($(PROCESS_TASKS)$(SERVICE_PLAN),11)
+$(error SERVICE_TASKS=1 requires PROCESS_TASKS=1 and SERVICE_PLAN=1)
+endif
+SHELL_FLAGS += -DOS_SERVICE_TASKS=1
+else ifneq ($(SERVICE_TASKS),0)
+$(error SERVICE_TASKS must be 0 or 1)
+endif
 IPC_RECV_WORKER ?= $(IPC_CLOCK_QUERY)
 ifeq ($(IPC_RECV_WORKER),1)
 ifneq ($(IPC_ENDPOINTS),1)
@@ -1188,7 +1198,14 @@ $(BUILD)/obj/src/arch/x86_64/early_elf.rs.obj $(BUILD)/obj/src/kernel/user_space
 $(BUILD)/obj/src/kernel/user_space.rs.obj: src/arch/x86_64/user_tables.rs src/kernel/user_copy.rs
 $(BUILD)/obj/src/kernel/early_proc.rs.obj: src/kernel/user_copy.rs
 
+$(BUILD)/obj/src/kernel/process.rs.obj: $(SHELL_CONFIG)
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_order.rs
+ifeq ($(SERVICE_TASKS),1)
+$(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_tasks.rs
+$(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/process_service.rs
+$(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_service_tasks
+$(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/ipc.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+endif
 $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: $(SHELL_CONFIG)
 ifeq ($(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY),11)
 # Live contains an installed PE as well as its own copy of these query dependencies.

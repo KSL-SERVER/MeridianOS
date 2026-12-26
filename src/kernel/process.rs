@@ -5,6 +5,9 @@
 // caller-visible result. See process.h for the trusted entry contract.
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 
+#[cfg(os_service_tasks)]
+mod process_service;
+
 const CAPACITY: usize = 4;
 const SUPERVISOR: u64 = 0; // Permanent console only, not a process ID.
 const OK: u32 = 0;
@@ -65,9 +68,21 @@ fn invariant() -> ! { unsafe { os_panic(c"process ownership lost".as_ptr()) } }
 struct Record {
     pid: u64, parent: u64, task: u64, principal: u64, space: u64,
     entry: Option<Entry>, reason: u32, value: u32,
+    #[cfg(os_service_tasks)]
+    service: process_service::Binding,
+}
+impl Record {
+    fn owned_by(&self, owner: *const c_void) -> bool {
+        #[cfg(os_service_tasks)]
+        { self.service.owner == owner }
+        #[cfg(not(os_service_tasks))]
+        { owner.is_null() }
+    }
 }
 const EMPTY: Record = Record {
     pid: 0, parent: 0, task: 0, principal: 0, space: 0, entry: None, reason: 0, value: 0,
+    #[cfg(os_service_tasks)]
+    service: process_service::Binding::new(core::ptr::null()),
 };
 struct Store { issued: u64, slots: [Record; CAPACITY] }
 struct Bsp(UnsafeCell<Store>);
@@ -129,9 +144,14 @@ pub extern "C" fn os_process_current_v1() -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn os_process_spawn_v1(data: *const u8, bytes: usize,
                                              entry: Option<Entry>) -> Start {
+    spawn(data, bytes, entry, core::ptr::null())
+}
+
+unsafe fn spawn(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *const c_void) -> Start {
     let err = |status| Start { pid: 0, status, reserved: 0 };
     let Some(mut g) = Guard::enter() else { return err(CONTEXT); };
     let Some(parent) = g.caller() else { return err(CONTEXT); };
+    if !owner.is_null() && !g.supervisor { return err(CONTEXT); }
     if entry.is_none() || data.is_null() || bytes == 0 { return err(INVALID); }
     let s = g.store();
     let Some(pid) = s.issued.checked_add(1) else { return err(LIMIT); };
@@ -156,7 +176,9 @@ pub unsafe extern "C" fn os_process_spawn_v1(data: *const u8, bytes: usize,
         return err(THREAD);
     }
     *slot = Record { pid, parent, task, principal: peer.token, space: created.space.token,
-                     entry, reason: NO_RETURN, value: 0 };
+                     entry, reason: NO_RETURN, value: 0,
+                     #[cfg(os_service_tasks)]
+                     service: process_service::Binding::new(owner) };
     s.issued = pid;
     Start { pid, status: OK, reserved: 0 }
 }
@@ -177,7 +199,8 @@ pub unsafe extern "C" fn os_process_run_v1() {
 pub extern "C" fn os_process_child_after_v1(after: u64) -> u64 {
     let Some(mut g) = Guard::enter() else { return 0; };
     let Some(caller) = g.caller() else { return 0; };
-    g.store().slots.iter().filter(|r| r.pid > after && r.parent == caller)
+    g.store().slots.iter().filter(|r| r.pid > after && r.parent == caller &&
+                                  r.owned_by(core::ptr::null()))
         .map(|r| r.pid).min().unwrap_or(0)
 }
 
@@ -224,14 +247,20 @@ pub extern "C" fn os_process_poll_v1() -> bool {
 
 #[no_mangle]
 pub extern "C" fn os_process_wait_v1(child: u64, deadline: u64) -> Wait {
+    wait(child, deadline, core::ptr::null())
+}
+
+fn wait(child: u64, deadline: u64, owner: *const c_void) -> Wait {
     let err = |status| Wait { status, reason: 0, value: 0, reserved: 0 };
     let Some(mut g) = Guard::enter() else { return err(CONTEXT); };
+    if !owner.is_null() && !g.supervisor { return err(CONTEXT); }
     if g.supervisor && deadline != 0 { return err(CONTEXT); }
     let Some(caller) = g.caller() else { return err(CONTEXT); };
     if child == 0 { return err(INVALID); }
     loop {
         let Some((i, r)) = g.store().slots.iter_mut().enumerate()
-            .find(|(_, r)| r.pid == child && r.parent == caller) else { return err(INVALID); };
+            .find(|(_, r)| r.pid == child && r.parent == caller && r.owned_by(owner))
+            else { return err(INVALID); };
         if r.task == 0 {
             if !release(i, r) { return err(RETRY); }
             let wait = Wait { status: OK, reason: r.reason, value: r.value, reserved: 0 };

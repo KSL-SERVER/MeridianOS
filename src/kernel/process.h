@@ -39,6 +39,9 @@ bool os_process_poll_v1(void);
 /* Scheduler/ledger glue only. Never call these from a process entry. */
 uint64_t os_scheduler_process_start_v1(void);
 uint64_t os_scheduler_process_collect_v1(void);
+#if OS_SERVICE_TASKS
+bool os_scheduler_process_live_v1(uint64_t task);
+#endif
 void os_process_run_v1(void);
 
 #endif

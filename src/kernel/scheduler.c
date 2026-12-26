@@ -552,6 +552,18 @@ os_thread_id os_scheduler_process_start_v1(void) {
     if (!os_thread_can_park_v1()) return 0;
     return create("process", process_entry, NULL, OS_PRIORITY_NORMAL, OS_STACK_MIN_PAGES_V1);
 }
+
+#if OS_SERVICE_TASKS
+/* The service ledger must notice EXITED even before the FIFO is polled. */
+bool os_scheduler_process_live_v1(os_thread_id id) {
+    if (!os_thread_can_park_v1()) return false;
+    os_interrupts_disable();
+    const struct thread *t = lookup(id);
+    const bool live = t && t->entry == process_entry && t->state != EXITED;
+    os_arch_interrupts_enable_v1();
+    return live;
+}
+#endif
 #endif
 
 bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out) {
