@@ -97,6 +97,9 @@ static void missing_programs(uint32_t present) {
 
 #if OS_INSTALLED_AUTHORITY
 #include "../../kernel/installed_authority.h"
+#if OS_INSTALLED_PS2
+#include "../../arch/x86_64/installed/console.h"
+#endif
 #if OS_PROTECTED_CONSOLE
 #include "../../kernel/protected_console.h"
 #endif
@@ -226,6 +229,13 @@ static bool locate(const struct os_boot_info *info, const struct os_installed_ex
     }
     os_log("INSTALLED: manifest and 8 system files matched; no execution\n");
 #if OS_INSTALLED_AUTHORITY
+#if OS_INSTALLED_PS2
+    if (!os_x86_installed_console_v1(info)) {
+        os_log("INSTALLED: dedicated console unavailable\n");
+        return false;
+    }
+    os_log("INSTALLED: dedicated console isolated; no input enabled\n");
+#endif
     if (!register_issuer()) {
         os_log("INSTALLED: cannot install service authority\n");
         return false;

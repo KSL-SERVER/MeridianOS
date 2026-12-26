@@ -7,7 +7,31 @@ _Noreturn void os_arch_halt(void);
 static struct os_text diagnostic;
 static bool detached, fatal;
 
+#if OS_INSTALLED_PS2
+/* No detached VT or serial mirror. The diagnostic plane becomes a
+ * hidden, output-only log; a fatal panic may still replace all pixels. */
+static const struct os_surface *scanout;
+
+bool os_log_handoff_scanout_v1(const struct os_surface *owner) {
+    const struct os_surface *s = &diagnostic.surface;
+    if (!owner || scanout || detached || fatal || !diagnostic.visible ||
+        !s->pixels || owner->pixels != s->pixels || owner->width != s->width ||
+        owner->height != s->height || owner->pitch != s->pitch || owner->format != s->format)
+        return false;
+    os_text_hide(&diagnostic);
+    scanout = owner;
+    return true;
+}
+
+bool os_log_scanout_owned_v1(const struct os_surface *owner) {
+    return owner && owner == scanout && !diagnostic.visible && !detached && !fatal;
+}
+#endif
+
 void os_log_screen_init(const struct os_framebuffer *fb) {
+#if OS_INSTALLED_PS2
+    if (scanout) return;
+#endif
     if (os_text_init(&diagnostic, fb, false)) os_text_show(&diagnostic);
 }
 

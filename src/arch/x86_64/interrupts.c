@@ -97,6 +97,7 @@ uint64_t os_ticks(void) {
     return __atomic_load_n(&ticks, __ATOMIC_RELAXED);
 }
 
+#if !OS_INSTALLED_PS2
 /* The 8042 is optional. Never hang the serial console if it is absent. */
 static bool ps2_write(uint16_t port, uint8_t byte) {
     for (unsigned i = 0; i < 100000; ++i) {
@@ -220,6 +221,7 @@ static void keyboard_byte(uint8_t code) {
         ch &= 0x1f;
     enqueue(ch);
 }
+#endif
 
 #if OS_EARLY_RUN
 /* The BSP has IRQs masked; both TSS and IDT are supervisor-only. No
@@ -311,6 +313,7 @@ static uint32_t timer_irq(void *owner, uint32_t line) {
     return OS_IRQ_HANDLED;
 }
 
+#if !OS_INSTALLED_PS2
 static uint32_t keyboard_irq(void *owner, uint32_t line) {
     (void)owner;
     (void)line;
@@ -321,6 +324,7 @@ static uint32_t keyboard_irq(void *owner, uint32_t line) {
         keyboard_byte(code);
     return OS_IRQ_HANDLED;
 }
+#endif
 
 /* IRQs masked. An ordinary native trap is delivered here only after
  * restoring the kernel root and disconnecting the privilege stack. */
@@ -374,24 +378,33 @@ void os_interrupts_init(void) {
     os_interrupts_disable();
     if (!os_x86_legacy_pic_v1()) os_panic("PC-AT interrupt controller required");
     os_pic_init_v1();
+#if !OS_INSTALLED_PS2
     bool keyboard = keyboard_init();
+#endif
     os_x86_clock_init_v1();
     bool apic = os_apic_init_v1();
     /* Built-ins have static owner storage and remain bound for this boot.
      * The PIT is mandatory; the optional keyboard degrades to serial. */
     if (!os_irq_claim_v1(IRQ_TIMER, 0, &ticks, timer_irq, NULL))
         os_panic("cannot claim PIT interrupt");
+#if !OS_INSTALLED_PS2
     if (keyboard && !os_irq_claim_v1(IRQ_KEYBOARD, 0, queue, keyboard_irq, NULL))
         keyboard = false;
+#endif
     struct os_irq_info_v1 info;
     if (!os_irq_query_v1(IRQ_TIMER, &info) || info.owners != 1)
         os_panic("missing PIT interrupt owner");
     os_log(apic ? "IRQ v1: APIC PIT=" : "IRQ v1: PIC PIT="); os_log_uint(info.vector);
+#if OS_INSTALLED_PS2
+    // No controller access, maintenance FIFO, or serial fallback here.
+    os_log("\n");
+#else
     if (keyboard && os_irq_query_v1(IRQ_KEYBOARD, &info)) {
         os_log(" PS/2="); os_log_uint(info.vector);
     }
     os_log("\n");
     os_log(keyboard ? "PS/2 keyboard ready\n" : "PS/2 unavailable; use serial\n");
+#endif
     __asm__ volatile("sti" ::: "memory");
 }
 

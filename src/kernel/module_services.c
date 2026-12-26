@@ -52,6 +52,7 @@ static struct boot_context {
     bool storage_ready;
 } boot;
 
+#if !OS_INSTALLED_PS2
 static const struct os_terminal_module_v1 terminal = {
     ABI(os_terminal_module_v1), os_console_tty, os_console_active, os_console_poll
 };
@@ -65,6 +66,7 @@ static void tty_fini(void *ctx) {
     (void)ctx;
     os_console_reset_v1();
 }
+#endif
 
 struct storage_module_v1 {
     struct os_module_iface_v1 abi;
@@ -1919,7 +1921,9 @@ static const struct os_nvme_probe_module_v1 nvme_probe = {
 #endif
 
 static const struct os_module_desc_v1 builtins[] = {
+#if !OS_INSTALLED_PS2
     DESC(OS_MOD_TTY, OS_MODULE_REQUIRED, 0, 0, terminal, tty_init, tty_fini, &boot),
+#endif
 #if OS_ACCOUNT_DIRECTORY
     DESC(OS_MOD_ACCOUNTS, 0, 0, 0, ACCOUNTS_TABLE, os_accounts_init_v1, os_accounts_fini_v1, 0),
 #endif

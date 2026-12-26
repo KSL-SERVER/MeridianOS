@@ -49,6 +49,21 @@ endif
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
 installed-root-base: $(MRD_INSTALL)/kernel.base
 
+# Dedicated deployment only. A pre-approved target binds the root
+# identifiers and board before the PE is built, not from candidate media.
+INSTALLED_PS2 ?= 0
+ifeq ($(INSTALLED_PS2),1)
+ifneq ($(INSTALLED_AUTHORITY)$(PROTECTED_CONSOLE),11)
+$(error INSTALLED_PS2=1 requires INSTALLED_AUTHORITY=1 and PROTECTED_CONSOLE=1)
+endif
+ifneq ($(origin MRD_PS2_TARGET),environment)
+$(error pass the pre-approved MRD_PS2_TARGET in the environment before make)
+endif
+override export MRD_PS2_TARGET := $(value MRD_PS2_TARGET)
+else ifneq ($(INSTALLED_PS2),0)
+$(error INSTALLED_PS2 must be 0 or 1)
+endif
+
 ifeq ($(EARLY_ELF)$(EARLY_RUN),10)
 MRD_BOOT := $(MRD_INSTALL)/boot
 MRD_BOOT_CODEC := $(MRD_BOOT)/libmeridian_installed_root.rlib
@@ -101,6 +116,32 @@ MRD_BOOT_REPLACED += $(addprefix $(BUILD)/obj/src/kernel/,scheduler.c.obj proces
 MRD_BOOT_C += $(MRD_BOOT)/scheduler.obj
 MRD_BOOT_SYSTEM += $(MRD_BOOT)/process.obj $(MRD_BOOT)/space.obj $(MRD_BOOT)/ipc.obj
 $(MRD_BOOT)/scheduler.obj: src/kernel/scheduler.c
+# Recheck when returning to the ordinary deployment catalog.
+$(MRD_BOOT)/modules.obj: mrd-program-force
+ifeq ($(INSTALLED_PS2),1)
+MRD_BOOT_REPLACED += $(BUILD)/obj/src/arch/x86_64/interrupts.c.obj \
+    $(addprefix $(BUILD)/obj/src/kernel/,console.c.obj log.c.obj irq.rs.obj)
+MRD_PS2_C := $(addprefix $(MRD_BOOT)/,ps2.obj ps2-interrupts.obj ps2-log.obj)
+MRD_BOOT_C += $(MRD_PS2_C)
+MRD_BOOT_SYSTEM += $(MRD_BOOT)/ps2-irq.obj
+$(MRD_PS2_C) $(MRD_BOOT)/main.obj $(MRD_BOOT)/modules.obj: private CFLAGS += -DOS_INSTALLED_PS2=1
+$(MRD_BOOT)/ps2-interrupts.obj: src/arch/x86_64/interrupts.c
+$(MRD_BOOT)/ps2-log.obj: src/kernel/log.c
+$(MRD_BOOT)/ps2-irq.obj: src/kernel/irq.rs $(SHELL_CONFIG) $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes --cfg os_installed_ps2 $< -o $@
+$(MRD_BOOT)/ps2.obj: src/arch/x86_64/installed/console.c $(MRD_BOOT)/ps2-target.h
+$(MRD_BOOT)/ps2.obj: private CFLAGS += -Oz -include $(MRD_BOOT)/ps2-target.h
+$(MRD_BOOT)/ps2-target.h: mrd-program-force
+	@mkdir -p '$(@D)'
+	@set -eu; export LC_ALL=C; \
+	  printf '%s' "$$MRD_PS2_TARGET" | grep -zEq '^(pc|q35):[0-9a-f]{32}:[0-9a-f]{32}$$' || \
+	    { echo 'invalid MRD_PS2_TARGET' >&2; exit 1; }; \
+	  case "$$MRD_PS2_TARGET" in *:00000000000000000000000000000000:*|*:00000000000000000000000000000000) \
+	    echo 'empty deployment identity' >&2; exit 1;; esac; \
+	  tmp=$$(mktemp '$@.XXXXXXXX'); printf '#define OS_PS2_TARGET "%s"\n' "$$MRD_PS2_TARGET" > "$$tmp"; \
+	  mv -fT "$$tmp" '$@'
+endif
 $(MRD_BOOT_C): private CFLAGS += -DOS_INSTALLED_FIRST=1
 # Selection is private to these objects. Recheck when changing profiles
 # in the same directory, including the return to the no-issuer build.

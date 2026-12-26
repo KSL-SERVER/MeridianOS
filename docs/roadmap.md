@@ -69,6 +69,8 @@ graph TD
 | `os_installer_module_v1` | v1 | 安装器可用性与执行入口 | 阶段 2 已落地 |
 | `os_data_io_v1` / `os_install_io_v1` | v1 | 受控数据分区与安装目标块设备 | 阶段 2 已落地（受控设备） |
 | `os_tty_classify_v1` | v1 | 输入字节归类与 CR/LF 归一化（Rust→C） | 阶段 2 已落地 |
+| [`os_console_device_v1` / `os_console_source_v1`](../src/kernel/protected_console.h) | 私有 v1 | 受保护终端的独占、阶段切换、输入、普通会话输出及撤销 | 3A-4，[显式部署设备](protected-console.md#专用设备部署档)与核验方分别登记；不授予登录或会话权限 |
+| [`os_irq_exclusive_v1` / `os_log_handoff_scanout_v1`](../src/arch/x86_64/installed/console.h) | 私有 v1 | 按所有者和票据复核 IRQ 独占，引导诊断扫描面单向移交 | 3A-1 / 3A-4，仅独立部署 PS/2 档；不开放用户态设备访问 |
 | `os_pixel_encode_v1` | v1 | 逻辑 RGB 打包为 scanout 字节（C++→C） | 阶段 1–2 已落地 |
 | syscall ABI | v1（待定） | 原生系统调用边界 | S3-USER 规划，单次早期执行的私有门不作为公开 ABI |
 | IPC 端点协议 | v1（待定） | 端点所有权、权限与消息传递 | S3-IPC 规划 |

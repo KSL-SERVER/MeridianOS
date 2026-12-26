@@ -196,6 +196,21 @@ pub unsafe extern "C" fn os_irq_release_v1(line: u32, owner: *mut c_void, token:
     })
 }
 
+// A line count or vector cannot identify an owner after reuse. This
+// deployment-only check never reveals a token or changes the route.
+#[cfg(os_installed_ps2)]
+#[no_mangle]
+pub extern "C" fn os_irq_exclusive_v1(line: u32, owner: *const c_void, token: u64) -> bool {
+    if owner.is_null() || token == 0 || line >= MESSAGE { return false; }
+    locked(|r, _| {
+        let Some(row) = r.lines.get(line as usize) else { return false; };
+        !r.dispatching && row.flags == 0 && row.vector != u32::MAX &&
+            row.slots.iter().all(|s| s.token == 0 || s.token == token) &&
+            row.slots.iter().any(|s| s.token == token && ptr::eq(s.owner, owner) &&
+                s.handler.is_some() && s.work.is_none())
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn os_irq_query_v1(line: u32, out: *mut Info) -> bool {
     if out.is_null() || !out.is_aligned() {
