@@ -1,11 +1,15 @@
 // Trusted preparation takes immutable kernel snapshots, never user
-// addresses. The optional built-in has a distinct admission and enters
+// addresses. Each optional built-in has distinct admission and enters
 // the shared word dispatcher only after its hardware gate disconnected.
 use core::{mem::size_of, ptr};
 use super::{create, Entry, Guard, Record, Space, Start, IMAGE, INVALID, NO_RETURN};
 use super::native_arch::Layout;
 use super::native_values::{Binding, Plan, Prepared, wire};
 use super::user_copy::{Buffer, Placement, COPY_BYTES};
+
+#[cfg(os_native_wait_diag)]
+#[path = "native_family.rs"]
+pub(super) mod family;
 
 const NATIVE_EXITED: u32 = 0x101; // outside the wire WAIT reason namespace
 const HEADER: usize = size_of::<wire::Entry>();
@@ -53,6 +57,8 @@ pub(super) struct Input {
     start: *const u8, bytes: u32,
     #[cfg(os_native_gate)]
     pub(super) clock: bool,
+    #[cfg(os_native_wait_diag)]
+    pub(super) role: family::Role,
     #[cfg(os_native_handles)]
     pub(super) request: Option<super::native_handles::Request>,
 }
@@ -60,6 +66,8 @@ pub(super) struct Input {
 impl Input {
     pub(super) fn channel(start: *const u8, bytes: u32, request: super::native_handles::Request) -> Self {
         Self { start, bytes, request: Some(request),
+            #[cfg(os_native_wait_diag)]
+            role: family::Role::None,
             #[cfg(os_native_gate)]
             clock: false }
     }
@@ -118,6 +126,8 @@ pub unsafe extern "C" fn os_process_native_prepare_v1(
         start, bytes: start_bytes,
         #[cfg(os_native_gate)]
         clock: false,
+        #[cfg(os_native_wait_diag)]
+        role: family::Role::None,
         #[cfg(os_native_handles)]
         request: None,
     }))
@@ -152,9 +162,18 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     let Some(mut g) = Guard::enter() else { return error(wire::DENIED); };
     let Some((r, _)) = current(&mut g) else { return error(wire::DENIED); };
     #[cfg(os_native_gate)]
-    if r.clock != _gate { return error(wire::DENIED); }
+    if r.executable() != _gate { return error(wire::DENIED); }
     let plan = unsafe { os_native_decode_v1(call) };
     if plan.status != wire::OK { return error(plan.status); }
+    #[cfg(os_native_wait_diag)]
+    if r.family.role.is_program() {
+        match plan.operation {
+            wire::INFO => return family::info(r),
+            wire::SPAWN => return family::spawn(&mut g, plan),
+            wire::WAIT => return family::wait(&mut g, plan),
+            _ => (),
+        }
+    }
     let value = match plan.operation {
         wire::INFO => (1 << wire::INFO) | (1 << wire::PID) | (1 << wire::TICKS) | (1 << wire::EXIT),
         wire::PID => r.pid,
@@ -181,11 +200,11 @@ impl Usage {
 }
 
 #[cfg(os_native_gate)]
-mod clock {
+mod builtin {
     use super::*;
     use crate::{invariant, native_arch::CLOCK, native_frame::{self, Frame}};
-    const UNAVAILABLE: u32 = 0x102;
-    const FAULT: u32 = 0x103;
+    pub(super) const UNAVAILABLE: u32 = 0x102;
+    pub(super) const FAULT: u32 = 0x103;
     extern "C" {
         fn os_user_space_native_turn_v1(space: Space, task: u64, frame: &mut Frame) -> u32;
         fn os_scheduler_native_switches_v1() -> u64;
@@ -197,6 +216,8 @@ mod clock {
     pub extern "C" fn os_process_native_clock_v1() -> Start {
         static ARGS: &[u8] = b"\x01\0\x0f\0\x01\0\0\0\x05\0clock";
         let input = Input { start: ARGS.as_ptr(), bytes: ARGS.len() as u32, clock: true,
+            #[cfg(os_native_wait_diag)]
+            role: family::Role::None,
             #[cfg(os_native_handles)]
             request: None };
         unsafe { create(CLOCK.as_ptr(), CLOCK.len(), Some(run), ptr::null(), Some(input)) }
@@ -215,17 +236,17 @@ mod clock {
     fn stop(reason: u32) -> ! {
         let mut g = guard();
         let Some(r) = g.bound() else { invariant(); };
-        if !r.clock || r.reason != NO_RETURN { invariant(); }
+        if !r.executable() || r.reason != NO_RETURN { invariant(); }
         r.reason = reason;
         r.value = 0;
         drop(g);
         unsafe { os_thread_exit() }
     }
 
-    unsafe extern "C" fn run() -> u32 {
+    pub(super) unsafe extern "C" fn run() -> u32 {
         let mut g = guard();
         let Some((r, layout)) = current(&mut g) else { drop(g); stop(UNAVAILABLE); };
-        if !r.clock { invariant(); }
+        if !r.executable() { invariant(); }
         let mut frame = layout.first_frame();
         let mut pending_timer = false;
         drop(g);
@@ -234,7 +255,7 @@ mod clock {
             let task = g.task;
             let Some((i, r)) = g.store().slots.iter().enumerate().find(|(_, r)| r.task == task)
                 else { invariant(); };
-            if !r.clock || r.reason != NO_RETURN || r.entry.is_some() || !r.owned_by(ptr::null()) ||
+            if !r.executable() || r.reason != NO_RETURN || r.entry.is_some() || !r.owned_by(ptr::null()) ||
                 !valid_size(r.native_bytes) || r.pid == 0 || r.principal == 0 { invariant(); }
             let space = sealed(i, r.space);
             // No store borrow across execution. The guard pins this worker

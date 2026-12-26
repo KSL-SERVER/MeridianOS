@@ -55,6 +55,11 @@ pub extern "C" fn os_x86_native_initial_v1() -> Initial {
 #[cfg(os_native_gate)]
 pub(super) static CLOCK: &[u8] = include_bytes!(env!("MERIDIAN_NATIVE_CLOCK"));
 
+#[cfg(os_native_wait_diag)]
+pub(super) static PARENT: &[u8] = include_bytes!(env!("MERIDIAN_NATIVE_PARENT"));
+#[cfg(os_native_wait_diag)]
+pub(super) static CHILD: &[u8] = include_bytes!(env!("MERIDIAN_NATIVE_CHILD"));
+
 #[cfg(os_native_gate)]
 impl Layout {
     pub(super) fn first_frame(self) -> super::native_frame::Frame {

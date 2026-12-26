@@ -1,7 +1,7 @@
 #![no_std]
 
-// Single-BSP ownership of a private process task. Only the optional clock
-// has an execution admission. No process principal or kernel address in a
+// Single-BSP ownership of a private process task. Only explicit built-ins
+// have an execution admission. No process principal or kernel address in a
 // caller-visible result. See process.h for the trusted entry contract.
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 
@@ -95,12 +95,20 @@ struct Record {
     native_bytes: u32, // zero unless the v1 record was committed to this space
     #[cfg(os_native_gate)]
     clock: bool, // explicit admission, never inferred from a name, ELF or callback
+    #[cfg(os_native_wait_diag)]
+    family: process_native::family::Family,
     #[cfg(os_native_gate)]
     usage: process_native::Usage,
     #[cfg(os_service_tasks)]
     service: process_service::Binding,
 }
 impl Record {
+    #[cfg(os_native_gate)]
+    fn executable(&self) -> bool {
+        #[cfg(os_native_wait_diag)]
+        if self.family.role.is_program() { return true; }
+        self.clock
+    }
     fn owned_by(&self, owner: *const c_void) -> bool {
         #[cfg(os_service_tasks)]
         { self.service.owner == owner }
@@ -114,6 +122,8 @@ const EMPTY: Record = Record {
     native_bytes: 0,
     #[cfg(os_native_gate)]
     clock: false,
+    #[cfg(os_native_wait_diag)]
+    family: process_native::family::Family::EMPTY,
     #[cfg(os_native_gate)]
     usage: process_native::Usage::EMPTY,
     #[cfg(os_service_tasks)]
@@ -215,8 +225,15 @@ unsafe fn spawn(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *con
 
 unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *const c_void,
                  #[cfg(os_native_context)] input: Option<process_native::Input>) -> Start {
+    let Some(mut g) = Guard::enter() else { return Start { pid: 0, status: CONTEXT, reserved: 0 }; };
+    create_locked(&mut g, data, bytes, entry, owner, #[cfg(os_native_context)] input)
+}
+
+// The same guard covers the caller's authorization, all fallible staging
+// and publication. No user pointer or ledger borrow can cross this call.
+unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Option<Entry>,
+                        owner: *const c_void, #[cfg(os_native_context)] input: Option<process_native::Input>) -> Start {
     let err = |status| Start { pid: 0, status, reserved: 0 };
-    let Some(mut g) = Guard::enter() else { return err(CONTEXT); };
     let Some(parent) = g.caller() else { return err(CONTEXT); };
     if !owner.is_null() && !g.supervisor { return err(CONTEXT); }
     if entry.is_none() || data.is_null() || bytes == 0 { return err(INVALID); }
@@ -225,12 +242,20 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
     #[cfg(os_native_gate)]
     if clock && (!g.supervisor || !owner.is_null() || data != native_arch::CLOCK.as_ptr() ||
                  bytes != native_arch::CLOCK.len()) { return err(CONTEXT); }
+    #[cfg(os_native_wait_diag)]
+    let role = input.as_ref().map_or(process_native::family::Role::None, |v| v.role);
+    #[cfg(os_native_wait_diag)]
+    if role.is_program() && (clock || !owner.is_null() || !role.admits(g, data, bytes)) {
+        return err(CONTEXT);
+    }
     #[cfg(os_native_handles)]
     let approval = match input.as_ref().and_then(|v| v.request) {
         Some(request) => {
             #[cfg(os_native_gate)]
             if clock { return err(CONTEXT); }
-            let Ok(a) = native_handles::approve(&mut g, request) else { return err(CONTEXT); };
+            #[cfg(os_native_wait_diag)]
+            if role.is_program() { return err(CONTEXT); }
+            let Ok(a) = native_handles::approve(g, request) else { return err(CONTEXT); };
             Some(a)
         }
         None => None,
@@ -286,7 +311,11 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
         let sealed = process_native::sealed(i, created.space.token);
         let publish = os_user_space_native_start_v1;
         #[cfg(os_native_gate)]
-        let publish = if clock { os_user_space_native_clock_start_v1 } else { publish };
+        let execute = clock;
+        #[cfg(os_native_wait_diag)]
+        let execute = execute || role.is_program();
+        #[cfg(os_native_gate)]
+        let publish = if execute { os_user_space_native_clock_start_v1 } else { publish };
         publish(created.space, sealed.owner, reaper(i))
     };
     if task == 0 {
@@ -300,6 +329,8 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
                      native_bytes,
                      #[cfg(os_native_gate)]
                      clock,
+                     #[cfg(os_native_wait_diag)]
+                     family: process_native::family::Family::new(role),
                      #[cfg(os_native_gate)]
                      usage: process_native::Usage::EMPTY,
                      #[cfg(os_service_tasks)]

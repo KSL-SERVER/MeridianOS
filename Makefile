@@ -548,6 +548,17 @@ $(BUILD)/obj/src/kernel/main.c.obj: private CFLAGS += -Isdk/include -Oz
 else ifneq ($(NATIVE_CLOCK_DIAG),0)
 $(error NATIVE_CLOCK_DIAG must be 0 or 1)
 endif
+# An explicit pair of built-in images; no loose file or console launcher.
+NATIVE_WAIT_DIAG ?= 0
+ifeq ($(NATIVE_WAIT_DIAG),1)
+ifneq ($(NATIVE_GATE),1)
+$(error NATIVE_WAIT_DIAG=1 requires NATIVE_GATE=1)
+endif
+SHELL_FLAGS += -DOS_NATIVE_WAIT_DIAG=1
+$(BUILD)/obj/src/kernel/main.c.obj: private CFLAGS += -Isdk/include -Oz
+else ifneq ($(NATIVE_WAIT_DIAG),0)
+$(error NATIVE_WAIT_DIAG must be 0 or 1)
+endif
 # Opt-in, private bridge. No boot caller, user execution or module registration.
 SERVICE_TASKS ?= 0
 ifeq ($(SERVICE_TASKS),1)
@@ -1201,6 +1212,10 @@ $(BUILD)/native-clock.elf: src/user/x86_64/clock.asm Makefile
 	@mkdir -p $(@D)
 	$(NASM) -f bin -Wall -Werror $< -o $@
 
+$(BUILD)/native-parent.elf $(BUILD)/native-child.elf: $(BUILD)/native-%.elf: src/user/x86_64/wait.asm Makefile
+	@mkdir -p $(@D)
+	$(NASM) -f bin -Wall -Werror -DPROGRAM_$*=1 $< -o $@
+
 $(BUILD)/obj/src/boot/early.asm.obj: src/boot/early.asm $(EARLY_IMAGE) Makefile
 	@mkdir -p $(@D)
 	$(NASM) -f win64 -Wall -Werror -DEARLY_IMAGE='"$(EARLY_IMAGE)"' \
@@ -1291,10 +1306,18 @@ $(BUILD)/obj/src/arch/x86_64/native_gate.c.obj: private CFLAGS += -Oz
 # Compact existing event delivery without changing the enabled modules.
 $(BUILD)/obj/src/kernel/event_set.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
+ifeq ($(NATIVE_WAIT_DIAG),1)
+$(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_family.rs $(BUILD)/native-parent.elf $(BUILD)/native-child.elf
+$(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_wait_diag
+$(BUILD)/obj/src/kernel/process.rs.obj: private export MERIDIAN_NATIVE_PARENT := $(abspath $(BUILD)/native-parent.elf)
+$(BUILD)/obj/src/kernel/process.rs.obj: private export MERIDIAN_NATIVE_CHILD := $(abspath $(BUILD)/native-child.elf)
+endif
 $(BUILD)/obj/src/kernel/sync.rs.obj: $(SHELL_CONFIG)
 ifeq ($(NATIVE_HANDLES),1)
 $(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_handles.rs src/kernel/native_channel.rs
 $(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_handles
+endif
+ifneq ($(filter 1,$(NATIVE_HANDLES) $(NATIVE_WAIT_DIAG)),)
 # Compact the registries and synchronization code in both copies of the Live PE.
 $(BUILD)/obj/src/kernel/sync.rs.obj $(BUILD)/obj/src/kernel/module.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif

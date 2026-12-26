@@ -20,7 +20,7 @@
 #if OS_PROCESS_TASKS
 #include "process.h"
 #endif
-#if OS_NATIVE_CLOCK_DIAG
+#if OS_NATIVE_CLOCK_DIAG || OS_NATIVE_WAIT_DIAG
 #include "process_native.h"
 #endif
 #if OS_SCHED_TTY_BUDGET
@@ -139,6 +139,66 @@ static void sample_clocks(void) {
 }
 #endif
 
+#if OS_NATIVE_WAIT_DIAG
+/* The supervisor only owns the parent. A detached child is normally
+ * consumed by WAIT in that parent, not by this diagnostic observer. */
+static uint64_t family_job;
+static bool family_late, family_orphan;
+
+static void family_result(void) {
+    if (!family_job) return;
+    const struct os_process_wait_trace_v1 t = os_process_native_wait_trace_v1(family_job);
+    const struct os_process_wait_v1 r = os_process_wait_v1(family_job, 0);
+    if (r.status == OS_PROCESS_PENDING || r.status == OS_PROCESS_RETRY) return;
+    os_log(family_late ? "NATIVE: wait late " : "NATIVE: wait ");
+    os_log(family_orphan ? "orphan=" : "parent="); os_log_uint(family_job);
+    family_job = 0;
+    if (r.status) {
+        os_log(" error="); os_log_uint(r.status);
+    } else {
+        os_log(" reason="); os_log_uint(r.reason);
+        os_log(" exit="); os_log_uint(r.value);
+        if (!family_orphan) {
+            os_log(" child="); os_log_uint(t.child);
+            os_log(" calls="); os_log_uint(t.calls);
+            os_log(" child-calls="); os_log_uint(t.child_calls);
+            os_log(" wakes="); os_log_uint(t.wakes);
+            os_log(" result="); os_log_uint(t.result >> 32);
+            os_log(" code="); os_log_uint((uint32_t)t.result);
+            os_log(" repeated="); os_log_uint(t.repeated);
+            if (t.child && !t.result) {
+                /* Parent exited without receiving an outcome. Only now
+                 * may the console poll its separately reported orphan. */
+                family_job = t.child;
+                family_orphan = true;
+            }
+        }
+    }
+    os_log("\n");
+}
+
+static void sample_family(void) {
+    const uint64_t start = os_ticks();
+    const struct os_process_start_v1 r = os_process_native_wait_pair_v1();
+    if (r.status || !r.pid) {
+        os_log("NATIVE: wait create="); os_log_uint(r.status); os_log("\n");
+        return;
+    }
+    family_job = r.pid;
+    for (unsigned n = 0; n < 512 && family_job &&
+            os_ticks() - start < 5 * OS_TICKS_PER_SECOND; ++n) {
+        os_thread_yield();
+        for (unsigned i = 0; i < 2; ++i)
+            if (!os_process_poll_v1()) break;
+        family_result();
+    }
+    if (family_job) {
+        os_log("NATIVE: wait timeout pid="); os_log_uint(family_job); os_log("\n");
+        family_late = true;
+    }
+}
+#endif
+
 static struct os_shell shells[OS_CONSOLE_COUNT];
 
 _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal) {
@@ -152,6 +212,9 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
         if (os_timer_poll_v1()) worked = true;
 #if OS_PROCESS_TASKS
         if (os_process_poll_v1()) worked = true;
+#if OS_NATIVE_WAIT_DIAG
+        if (family_job) family_result();
+#endif
 #if OS_NATIVE_CLOCK_DIAG
         if (clock_jobs[0] || clock_jobs[1]) clock_results();
 #endif
@@ -216,6 +279,9 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
 #endif
 #if OS_NATIVE_CLOCK_DIAG
     sample_clocks();
+#endif
+#if OS_NATIVE_WAIT_DIAG
+    sample_family();
 #endif
     // Temporary MMIO observations use the scheduler guard, before DMA clients.
     os_iommu_init_v1(info);

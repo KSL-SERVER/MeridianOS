@@ -211,6 +211,9 @@ pub unsafe extern "C" fn os_user_space_native_start_v1(
     start(handle, owner, reaper, false)
 }
 
+// Existing private admission hook. The ledger admits only exact, trusted
+// built-ins (the clock or an explicitly configured family), never a caller's
+// image. A prepared continuation always uses the non-executing hook above.
 #[cfg(os_native_gate)]
 #[no_mangle]
 pub unsafe extern "C" fn os_user_space_native_clock_start_v1(
@@ -220,7 +223,7 @@ pub unsafe extern "C" fn os_user_space_native_clock_start_v1(
 }
 
 #[cfg(os_native_context)]
-unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _clock: bool) -> u64 {
+unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _admitted: bool) -> u64 {
     if owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
         reaper == handle.owner || !os_thread_can_park_v1() { return 0; }
     let Ok(slot) = (&mut *BSP.0.get()).find(handle, Access::Staging) else { return 0; };
@@ -231,7 +234,7 @@ unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _cl
         slot.task = task;
         slot.reaper = reaper;
         #[cfg(os_native_gate)]
-        { slot.admitted = _clock; }
+        { slot.admitted = _admitted; }
     }
     task
 }
@@ -248,7 +251,7 @@ pub unsafe extern "C" fn os_user_space_native_current_v1(handle: Handle, task: u
     }).unwrap_or_default()
 }
 
-// The clock worker calls under its single guard. Its private frame stays
+// The admitted worker calls under its single guard. Its private frame stays
 // on that worker's kernel stack. No reference into the manager survives
 // activation, no callback runs under a user root, and the HAL disconnects
 // and restores the kernel root before reporting the saved frame.

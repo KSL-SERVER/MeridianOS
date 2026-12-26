@@ -23,6 +23,16 @@ struct os_process_start_v1 os_process_native_prepare_v1(
 enum { OS_PROCESS_NATIVE_EXITED = 0x101 }; /* NOT a wire WAIT reason */
 struct meridian_native_reply_v1 os_process_native_dispatch_v1(struct meridian_native_call_v1 call);
 
+#if OS_NATIVE_WAIT_DIAG
+/* Supervisor launches a fixed parent. The parent alone issues the public
+ * SPAWN and WAIT calls. This read-only trace never consumes a child. */
+struct os_process_start_v1 os_process_native_wait_pair_v1(void);
+struct os_process_wait_trace_v1 {
+    uint64_t child, result, wakes, calls, child_calls, repeated;
+};
+struct os_process_wait_trace_v1 os_process_native_wait_trace_v1(uint64_t parent);
+#endif
+
 #if OS_NATIVE_GATE
 /* Console supervisor only. Fixed, embedded native v1 clock sampler;
  * no supplied image, startup data, handles or code pointer. The private
