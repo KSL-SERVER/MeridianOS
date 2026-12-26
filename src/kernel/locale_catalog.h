@@ -83,9 +83,9 @@ static const struct message messages[] = {
     {"RAMFS file changed: ", "RAMFS 文件更新: ", "RAMFS 檔案更新: "},
 #endif
     {"Saved to RAMFS.\n", "已保存到 RAMFS。\n", "已儲存到 RAMFS。\n"},
-    {"Usage: echo -o [text] > /file or >> /file\n",
-     "用法: echo -o [文本] > /文件 或 >> /文件\n",
-     "用法: echo -o [文字] > /檔案 或 >> /檔案\n"},
+    {"Usage: echo [text] > file or >> file\n",
+     "用法: echo [文本] > 文件 或 >> 文件\n",
+     "用法: echo [文字] > 檔案 或 >> 檔案\n"},
     {"Output target is protected.\n", "目标受保护。\n", "目標受保護。\n"},
     {"Output target is in use.\n", "目标正在使用。\n", "目標正在使用。\n"},
     {"Invalid output target.\n", "输出目标无效。\n", "輸出目標無效。\n"},

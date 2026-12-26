@@ -159,7 +159,7 @@ struct Fs {
 #[derive(Clone, Copy)]
 enum Message {
     Syntax, Missing, Stale, Invalid, NotDir, IsDir, Exists, Busy, NotEmpty,
-    Full, VersionFull, TooLong, TooLarge, Cycle, Saved, Cancelled, Empty, Capacity,
+    Full, VersionFull, TooLong, TooLarge, Cycle, Created, Saved, Cancelled, Empty, Capacity,
     #[cfg(os_ramfs_pages)]
     NoPage,
 }
@@ -186,6 +186,7 @@ impl Message {
             TooLong => ("Name exceeds 31 bytes.\n", "名称超过 31 字节。\n", "名稱超過 31 位元組。\n"),
             TooLarge => ("File exceeds 1024 bytes.\n", "文件超过 1024 字节。\n", "檔案超過 1024 位元組。\n"),
             Cycle => ("Cannot move a directory into itself.\n", "不能移到自身目录内。\n", "不能移到自身目錄內。\n"),
+            Created => ("File created in RAM.\n", "已在内存中新建文件。\n", "已在記憶體中新建檔案。\n"),
             Saved => ("Saved in RAM.\n", "已保存到内存。\n", "已儲存到記憶體。\n"),
             Cancelled => ("Edit cancelled.\n", "已取消编辑。\n", "已取消編輯。\n"),
             Empty => ("(empty)\n", "（空）\n", "（空）\n"),
@@ -207,6 +208,7 @@ impl Output {
         if !bytes.is_empty() { (self.emit)(self.ctx, bytes.as_ptr(), bytes.len()); }
     }
 
+    #[inline(never)]
     fn message(&self, msg: Message) { self.write(msg.text(self.lang).as_bytes()); }
 
     fn number(&self, n: usize) {
@@ -693,8 +695,12 @@ impl Fs {
                 file.times.read();
                 out.write(file.body.bytes());
             }
-            b"cp" | b"mv" => self.transfer(place, cwd, tail, cmd == b"mv",
-                #[cfg(os_ramfs_shell_commit)] receipt)?,
+            b"cp" | b"mv" => {
+                let mv = cmd == b"mv";
+                self.transfer(place, cwd, tail, mv, #[cfg(os_ramfs_shell_commit)] receipt)?;
+                // A successful copy always publishes a new, non-overwriting file.
+                if !mv { out.message(Created); }
+            }
             _ => {
                 self.writable(parent, name)?;
                 if let Some(i) = id {
@@ -736,6 +742,7 @@ impl Fs {
                         self.publish_file(index, &mut entry)?;
                         #[cfg(os_ramfs_shell_commit)]
                         receipt.record(self, index, id.is_none());
+                        if cmd == b"touch" { out.message(Created); }
                     } else {
                         *self.get_mut(index)? = entry;
                     }

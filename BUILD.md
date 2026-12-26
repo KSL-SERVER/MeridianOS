@@ -129,6 +129,8 @@ VERSION=dev ROOT_STAGE_SHA256="$trusted_sha256" make root-stage-check
 
 ### 可选的 RAMFS 保存通知
 
+当前版本的 RAMFS `touch`、`cp` 成功新建普通文件后，执行命令的终端会直接[提示一次](docs/bringup.md#从控制台验证)，无需构建开关。v0.2.1 默认镜像没有这条回执。下面的 `watchfile` 是独立的路径订阅功能，提示发给订阅终端。
+
 `make RAMFS_WATCH_SHELL=1 RAMFS_SHELL_COMMIT=1 all check iso usb` 在已有 `watchfile` 功能上增加 RAMFS 的 `write`、`edit` 保存以及 `touch`、`cp` 新建文件的通知。两个开关默认关闭；后者需要前者，前者需要 `RAMFS_NOTIFY=1`。仅启用前者时仍只接收已有 VFS 通知（例如 `echo -o`）。
 
 在使用 RAMFS 的 TTY1 执行 `watchfile /note`，在 TTY2 执行 `write note first` 或 `edit note` 并用 `:wq` 保存。若 `/note` 尚不存在，也可从 TTY2 用 `touch /note` 或把文件复制到 `/note`。回到 TTY1 按回车可见路径提示；可用 `cat /note` 重读，`watchfile off` 退订。多个提示可合并，不监视持久卷。默认全局一个订阅槽，需同时订阅时可再开 `RAMFS_MULTI_WATCH=1`。

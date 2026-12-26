@@ -201,17 +201,27 @@ static void watchfile(struct os_shell *s, const char *arg) {
 }
 #endif
 
-static void echo_redirect(struct os_shell *s, const char *text) {
-    /* Nothing except this explicit mode sees a file operator. Its sole
-     * '>' token has a space on either side, or begins the empty payload. */
-    const char *separator = text;
-    while (*separator && *separator != '>') ++separator;
+static void echo_redirect(struct os_shell *s, const char *text, const char *separator, bool absolute_only) {
     if (!*separator || (separator != text && separator[-1] != ' ')) goto syntax;
     const bool append = separator[1] == '>';
     const char *target = separator + (append ? 2 : 1);
     if (*target != ' ') goto syntax;
     while (*target == ' ') ++target;
-    if (*target != '/') goto syntax;
+
+    /* Resolve against this VT at execution, never the last prompt. Include
+     * the terminator in the bounded copy; reject overflow, not a prefix. */
+    struct os_shell_cwd cwd;
+    if (*target != '/') {
+        cwd.len = 0;
+        if (absolute_only || !*target ||
+            !os_shell_files_write_cwd_v1(s->index, capture_cwd, &cwd) || !cwd.len) goto syntax;
+        if (cwd.len != 1) capture_cwd(&cwd, "/", 1);
+        size_t len = 0;
+        while (target[len]) ++len;
+        capture_cwd(&cwd, target, len + 1);
+        if (cwd.len > sizeof cwd.path || cwd.path[0] != '/') goto syntax;
+        target = cwd.path;
+    }
     size_t target_len = 0;
     while (redirect_target_char(target[target_len])) ++target_len;
     if (target[target_len] || target_len > OS_VFS_PATH_MAX_V1) goto syntax;
@@ -242,7 +252,7 @@ static void echo_redirect(struct os_shell *s, const char *text) {
     }
     return;
 syntax:
-    msg(s, "Usage: echo -o [text] > /file or >> /file\n");
+    msg(s, "Usage: echo [text] > file or >> file\n");
 }
 #endif
 
@@ -259,13 +269,6 @@ static void echo_command(struct os_shell *s, const char *line, const char *text,
     }
     if (text[0] == '-' && text[1] == '-' && (!text[2] || text[2] == ' ')) {
         text += 2 + (text[2] == ' ');
-    } else if (text[0] == '-' && text[1] == 'o' && (!text[2] || text[2] == ' ')) {
-#if OS_SHELL_RAMFS || OS_SHELL_FAT32
-        echo_redirect(s, text + 2 + (text[2] == ' '));
-#else
-        msg(s, "RAMFS output unavailable.\n");
-#endif
-        return;
     } else if (text[0] == '-' && text[1] == 'v' && (!text[2] || text[2] == ' ')) {
 #if OS_SHELL_TOOLS
         text += 2 + (text[2] == ' ');
@@ -286,6 +289,21 @@ static void echo_command(struct os_shell *s, const char *line, const char *text,
 #endif
         msg(s, "Echo expansion unavailable.\n");
         return;
+    } else {
+        /* Keep -o's absolute-only contract. Neither -- nor an expanded
+         * value can change the output destination. */
+        const bool legacy = text[0] == '-' && text[1] == 'o' && (!text[2] || text[2] == ' ');
+        if (legacy) text += 2 + (text[2] == ' ');
+        const char *separator = text;
+        while (*separator && *separator != '>') ++separator;
+        if (legacy || (*separator && (separator == text || separator[-1] == ' '))) {
+#if OS_SHELL_RAMFS || OS_SHELL_FAT32
+            echo_redirect(s, text, separator, legacy);
+#else
+            msg(s, "RAMFS output unavailable.\n");
+#endif
+            return;
+        }
     }
     put(s, text);
     put(s, "\n");
