@@ -531,6 +531,14 @@ static void show_help(struct os_shell *s, const char *query) {
                                "read-only FAT32 listing, 8 hex digits for the serial.\n");
         }
 #endif
+#if OS_EXT4_JOURNAL_CHECK
+        if (equal(t->name, "disk") && help_available(t->group)) {
+            put(s, "disk ext4-journal PARTUUID FSUUID: ");
+            put(s, lang == 2 ? "只读检查内部日志，不回放。\n" :
+                   lang == 3 ? "唯讀檢查內部日誌，不回放。\n" :
+                               "inspect an internal journal; no writes or replay.\n");
+        }
+#endif
 #if OS_EXT4_DIR_DIAG
         if (equal(t->name, "disk") && help_available(t->group)) {
             put(s, "disk ext4-dir PARTUUID FSUUID /DIR: read-only data directory.\n");

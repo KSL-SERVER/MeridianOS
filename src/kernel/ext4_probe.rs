@@ -1,13 +1,16 @@
 #![no_std]
 
 // S3-DISK: read-only inspection, not a mount. Only single-group ext4
-// with metadata_csum, no journal, 4 KiB blocks and 256-byte Linux inodes.
+// with metadata_csum, 4 KiB blocks and 256-byte Linux inodes. Journals
+// are rejected except in the separate, opt-in journal observation.
 // The partition visitor owns the sole staging buffer. No raw device I/O.
 use core::ffi::c_void;
 #[allow(dead_code)]
 mod vfs_read_abi;
 #[cfg(os_ext4_rsc_check)]
 mod ext4_rsc;
+#[cfg(os_ext4_journal_check)]
+mod ext4_journal;
 #[cfg(os_installed_system)]
 mod ext4_system;
 #[cfg(os_installed_system)]
@@ -131,20 +134,31 @@ struct Super {
 }
 
 fn superblock(b: &Block, sectors: u32) -> Check<Super> {
+    check_superblock(b, sectors, false)
+}
+
+// Never infer permission to use a journal from the input volume. Only
+// the separate journal observer requests the internal inode 8 profile.
+fn check_superblock(b: &Block, sectors: u32, journal: bool) -> Check<Super> {
     let sb = &b[1024..2048];
     if u16le(sb, 0x38)? != 0xef53 { return Err(Unsupported); }
     let incompat = u32le(sb, 0x60)?;
     // Reject even compatible features outside this profile. In particular,
-    // no journal, csum_seed, flex_bg, indexed directories, or recovery.
+    // no csum_seed, flex_bg, indexed directories, or recovery.
     if u16le(sb, 0x3a)? != 1 || incompat & 4 != 0 ||
         u32le(sb, 0xe8)? != 0 || u32le(sb, 0x194)? != 0 { return Err(Dirty); }
-    // compat=none; incompat=filetype|extent|64bit;
+    // compat=none or exactly HAS_JOURNAL; incompat=filetype|extent|64bit;
     // ro_compat=extra_isize|metadata_csum.
-    if u32le(sb, 0x5c)? != 0 || incompat != 0xc2 || u32le(sb, 0x64)? != 0x440 ||
+    if u32le(sb, 0x5c)? != (if journal { 4 } else { 0 }) ||
+        incompat != 0xc2 || u32le(sb, 0x64)? != 0x440 ||
         sb[0x175] != 1 || u32le(sb, 0x48)? != 0 || u32le(sb, 0x4c)? != 1 ||
         u32le(sb, 0x18)? != 2 || u32le(sb, 0x1c)? != 2 ||
         u16le(sb, 0x58)? != 256 || u16le(sb, 0xfe)? != 64 ||
         u16le(sb, 0x15c)? != 32 || u16le(sb, 0x15e)? != 32 {
+        return Err(Unsupported);
+    }
+    if journal && (u32le(sb, 0xe0)? != 8 || u32le(sb, 0xe4)? != 0 ||
+                   sb[0xd0..0xe0].iter().any(|&x| x != 0) || sb[0xfd] != 1) {
         return Err(Unsupported);
     }
     let checksum = u32le(sb, 0x3fc)?;
@@ -155,7 +169,7 @@ fn superblock(b: &Block, sectors: u32) -> Check<Super> {
     let free_inodes = u32le(sb, 16)?;
     if checksum != crc(!0, &sb[..0x3fc]) || uuid == [0; 16] || uuid == [0xff; 16] ||
         u32le(sb, 0x14)? != 0 || u32le(sb, 0x54)? != 11 || u16le(sb, 0x5a)? != 0 ||
-        u16le(sb, 0xce)? != 0 || sb[0xd0..0xe8].iter().any(|&x| x != 0) ||
+        u16le(sb, 0xce)? != 0 || (!journal && sb[0xd0..0xe8].iter().any(|&x| x != 0)) ||
         sb[0x150..0x15c].iter().any(|&x| x != 0) || blocks > sectors / 8 ||
         u32le(sb, 8)? > blocks || free_blocks > blocks || free_inodes > inodes {
         return Err(Corrupt);

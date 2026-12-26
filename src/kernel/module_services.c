@@ -84,7 +84,7 @@ struct storage_module_v1 {
 #if OS_GPT_COPY_DIAG
     enum os_gpt_copy_status_v1 (*gpt_copy)(const struct os_install_disk_v1 *, struct os_gpt_copy_report_v1 *);
 #endif
-#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK
+#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK || OS_EXT4_JOURNAL_CHECK
     bool (*ext4_dir_stamp)(struct os_ext4_dir_diag_stamp_v1 *);
 #endif
 #if OS_INSTALLED_SELECTION
@@ -122,7 +122,7 @@ static const struct storage_module_v1 storage = {
 #if OS_GPT_COPY_DIAG
     .gpt_copy = os_disk_gpt_copy_check_v1,
 #endif
-#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK
+#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK || OS_EXT4_JOURNAL_CHECK
     .ext4_dir_stamp = os_disk_ext4_dir_diag_stamp_v1,
 #endif
 };
@@ -521,6 +521,70 @@ static enum os_partuuid_status_v1 list_public_ext4_dir(const char *key, uint32_t
     return rc;
 }
 
+#if OS_EXT4_DIR_DIAG || OS_EXT4_JOURNAL_CHECK
+static bool valid_diag_uuid(const uint8_t uuid[16]) {
+    if (!uuid) return false;
+    unsigned nonzero = 0, not_ff = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        nonzero |= uuid[i];
+        not_ff |= uuid[i] ^ 0xffu;
+    }
+    return nonzero && not_ff;
+}
+
+static enum os_partuuid_status_v1 visit_live_ext4(const char *key, uint32_t length,
+                                                 os_partition_visit_v1 visit, void *context) {
+    const struct storage_module_v1 *blk = probe_storage;
+    struct os_ext4_dir_diag_stamp_v1 before, after;
+    if (!blk || blk->abi.size < sizeof(*blk) || !blk->inspect || !blk->ext4_dir_stamp ||
+        !blk->ext4_dir_stamp(&before) || !before.identity || !before.sectors)
+        return OS_PARTUUID_INCOMPLETE;
+    const enum os_partuuid_status_v1 rc = blk->inspect(key, length, visit, context);
+    if (rc != OS_PARTUUID_OK) return rc;
+    if (!blk->ext4_dir_stamp(&after) || before.identity != after.identity ||
+        before.generation != after.generation || before.sectors != after.sectors)
+        return OS_PARTUUID_INCOMPLETE;
+    return OS_PARTUUID_OK;
+}
+#endif
+
+#if OS_EXT4_JOURNAL_CHECK
+_Static_assert(sizeof(struct os_ext4_journal_report_v1) == 40 &&
+               offsetof(struct os_ext4_module_v1, inspect_journal) == 80,
+               "Live journal observation ABI");
+
+struct journal_result {
+    const uint8_t *uuid;
+    enum os_ext4_status_v1 status;
+    bool visited;
+    struct os_ext4_journal_report_v1 report;
+};
+
+static void visit_journal(const struct os_partition_view_v1 *view, void *context) {
+    struct journal_result *result = context;
+    if (result->visited) { result->status = OS_EXT4_IO; return; }
+    result->visited = true;
+    result->status = os_ext4_observe_journal_v1(view, result->uuid, &result->report);
+}
+
+static enum os_partuuid_status_v1 inspect_live_journal(const char *key, uint32_t length,
+    const uint8_t uuid[16], enum os_ext4_status_v1 *status, struct os_ext4_journal_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ext4_journal_report_v1))
+        return OS_PARTUUID_INVALID;
+    *out = (struct os_ext4_journal_report_v1){0};
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_INVALID;
+    if (!key || length != 36 || !valid_diag_uuid(uuid)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_IO;
+    struct journal_result result = {.uuid = uuid, .status = OS_EXT4_IO};
+    const enum os_partuuid_status_v1 rc = visit_live_ext4(key, length, visit_journal, &result);
+    if (rc != OS_PARTUUID_OK) return rc;
+    *status = result.status;
+    if (*status == OS_EXT4_OK) *out = result.report;
+    return OS_PARTUUID_OK;
+}
+#endif
+
 #if OS_EXT4_DIR_DIAG
 _Static_assert(sizeof(struct os_ext4_dir_self_v1) == 36 &&
                offsetof(struct os_ext4_dir_self_v1, generation) == 20 &&
@@ -543,16 +607,6 @@ static void visit_dir_self(const struct os_partition_view_v1 *view, void *contex
                                             result->uuid, &result->self);
 }
 
-static bool valid_dir_self_uuid(const uint8_t uuid[16]) {
-    if (!uuid) return false;
-    unsigned nonzero = 0, not_ff = 0;
-    for (unsigned i = 0; i < 16; ++i) {
-        nonzero |= uuid[i];
-        not_ff |= uuid[i] ^ 0xffu;
-    }
-    return nonzero && not_ff;
-}
-
 static enum os_partuuid_status_v1 inspect_public_ext4_dir(const char *key, uint32_t length,
     const struct os_ext4_path_v1 *path, const uint8_t uuid[16], enum os_ext4_status_v1 *status,
     struct os_ext4_dir_self_v1 *out) {
@@ -560,22 +614,14 @@ static enum os_partuuid_status_v1 inspect_public_ext4_dir(const char *key, uint3
     *out = (struct os_ext4_dir_self_v1){0};
     if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
     *status = OS_EXT4_INVALID;
-    if (!key || length != 36 || !valid_dir_self_uuid(uuid) || !path ||
+    if (!key || length != 36 || !valid_diag_uuid(uuid) || !path ||
         (uintptr_t)path % _Alignof(struct os_ext4_path_v1) || path->reserved ||
         path->length > 32 || !os_ext4_public_path_v1(path->path, path->length))
         return OS_PARTUUID_INVALID;
     *status = OS_EXT4_IO;
-    const struct storage_module_v1 *blk = probe_storage;
-    struct os_ext4_dir_diag_stamp_v1 before, after;
-    if (!blk || blk->abi.size < sizeof(*blk) || !blk->inspect || !blk->ext4_dir_stamp ||
-        !blk->ext4_dir_stamp(&before) || !before.identity || !before.sectors)
-        return OS_PARTUUID_INCOMPLETE;
     struct dir_self_result result = {.path = path, .uuid = uuid, .status = OS_EXT4_IO};
-    const enum os_partuuid_status_v1 rc = blk->inspect(key, length, visit_dir_self, &result);
+    const enum os_partuuid_status_v1 rc = visit_live_ext4(key, length, visit_dir_self, &result);
     if (rc != OS_PARTUUID_OK) return rc;
-    if (!blk->ext4_dir_stamp(&after) || before.identity != after.identity ||
-        before.generation != after.generation || before.sectors != after.sectors)
-        return OS_PARTUUID_INCOMPLETE;
     *status = result.status;
     if (*status == OS_EXT4_OK) *out = result.self;
     return OS_PARTUUID_OK;
@@ -634,6 +680,9 @@ static const struct os_ext4_module_v1 probe = {
 #endif
 #if OS_EXT4_DIR_DIAG
     .inspect_public_dir = inspect_public_ext4_dir,
+#endif
+#if OS_EXT4_JOURNAL_CHECK
+    .inspect_journal = inspect_live_journal,
 #endif
 };
 #endif
@@ -939,7 +988,7 @@ int32_t os_storage_ext4_dir_self_v1(const char *partuuid, const uint8_t uuid[16]
                                     const uint8_t *path, uint32_t len, struct os_ext4_dir_self_v1 *out) {
     if (!out || (uintptr_t)out % _Alignof(struct os_ext4_dir_self_v1)) return OS_VFS_INVALID;
     *out = (struct os_ext4_dir_self_v1){0};
-    if (!partuuid || !valid_dir_self_uuid(uuid) || len > 32 || !os_ext4_public_path_v1(path, len))
+    if (!partuuid || !valid_diag_uuid(uuid) || len > 32 || !os_ext4_public_path_v1(path, len))
         return OS_VFS_INVALID;
     struct os_module_ref_v1 ref;
     const int acquired = os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,

@@ -76,6 +76,15 @@ endif
 else ifneq ($(EXT4_DIR_DIAG),0)
 $(error EXT4_DIR_DIAG must be 0 or 1)
 endif
+# Independent Live-only observation; never changes ordinary ext4 mounts.
+EXT4_JOURNAL_CHECK ?= 0
+ifeq ($(EXT4_JOURNAL_CHECK),1)
+ifneq ($(EXT4_PROBE),1)
+$(error EXT4_JOURNAL_CHECK=1 requires EXT4_PROBE=1)
+endif
+else ifneq ($(EXT4_JOURNAL_CHECK),0)
+$(error EXT4_JOURNAL_CHECK must be 0 or 1)
+endif
 # Live-only, trusted deployment check. Nothing runs automatically.
 EXT4_RSC_CHECK ?= 0
 ifeq ($(EXT4_RSC_CHECK),1)
@@ -193,6 +202,9 @@ LIVE_STORAGE_DIAG_FLAGS += -DOS_EXT4_DIR_DIAG=1
 endif
 ifeq ($(EXT4_RSC_CHECK),1)
 LIVE_STORAGE_DIAG_FLAGS += -DOS_EXT4_RSC_CHECK=1
+endif
+ifeq ($(EXT4_JOURNAL_CHECK),1)
+LIVE_STORAGE_DIAG_FLAGS += -DOS_EXT4_JOURNAL_CHECK=1
 endif
 ifeq ($(DISK_INFO),1)
 LIVE_STORAGE_DIAG_FLAGS += -DOS_DISK_INFO=1
@@ -1459,18 +1471,19 @@ endif
 ifeq ($(MBR_CHAIN_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/arch/x86_64/mbr_chain.c.obj
 endif
-ifneq ($(filter 1,$(EXT4_RSC_CHECK) $(EXT4_DIR_DIAG)),)
-$(LIVE)/ext4_probe.obj: src/kernel/ext4_probe.rs src/kernel/ext4_rsc.rs src/kernel/ext4_dir_self.rs src/kernel/vfs_read_abi.rs rust-toolchain.toml Makefile $(SHELL_CONFIG)
+ifneq ($(filter 1,$(EXT4_RSC_CHECK) $(EXT4_DIR_DIAG) $(EXT4_JOURNAL_CHECK)),)
+$(LIVE)/ext4_probe.obj: src/kernel/ext4_probe.rs src/kernel/ext4_rsc.rs src/kernel/ext4_dir_self.rs src/kernel/ext4_journal.rs src/kernel/vfs_read_abi.rs rust-toolchain.toml Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) \
 	    $(if $(filter 1,$(EXT4_RSC_CHECK)),--cfg os_ext4_rsc_check) \
+	    $(if $(filter 1,$(EXT4_JOURNAL_CHECK)),--cfg os_ext4_journal_check) \
 	    $(if $(filter 1,$(EXT4_DIR_DIAG)),--cfg os_ext4_dir_diag) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
 LIVE_OBJECTS := $(subst $(BUILD)/obj/src/kernel/ext4_probe.rs.obj,$(LIVE)/ext4_probe.obj,$(LIVE_OBJECTS))
 endif
 ifeq ($(EXT4_RSC_CHECK),1)
 $(LIVE)/resource-data.obj: private CFLAGS += -DOS_EXT4_RSC_CHECK=1
 endif
-ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(EXT4_RSC_CHECK)),)
+ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(EXT4_RSC_CHECK) $(EXT4_JOURNAL_CHECK)),)
 # Optional diagnostic tails belong only to Live, not its embedded system.
 ifeq ($(EXT4_DIR_DIAG),1)
 # The directory and resource checks must still fit together in BIOS Live.
@@ -1487,7 +1500,7 @@ endif
 ifeq ($(FAT32_DIR_DIAG),1)
 LIVE_OBJECTS += $(BUILD)/obj/src/kernel/fat32_diag.rs.obj
 endif
-ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(DISK_INFO)),)
+ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(EXT4_JOURNAL_CHECK) $(DISK_INFO)),)
 $(LIVE)/disk-diag-%.obj: src/kernel/%.c Makefile $(SHELL_CONFIG) $(VERSION_HEADER)
 	@mkdir -p $(@D)
 	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -Oz $(LIVE_STORAGE_DIAG_FLAGS) -MMD -MP -MF $(@:.obj=.d) -c $< -o $@

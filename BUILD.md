@@ -135,6 +135,10 @@ VERSION=dev ROOT_STAGE_SHA256="$trusted_sha256" make root-stage-check
 
 仅可信内核客户可在串行上下文中按完整表长借用 [ext4 模块](include/os/ext4_probe.h)，向 `check_live_rsc` 提供 36 字节 GPT PARTUUID 与 16 字节规范序 FS UUID。它只核对上表的 `tty` 项，须本次 Live 已验证自身介质的资源副本。两个状态均为 OK 才表示本次读到的内容相同；没有 Shell 命令，不会自动检查、挂载或修复。见[限制](docs/design.md#目标根卷布局)。
 
+### 可选的 ext4 内部日志检查
+
+`make EXT4_JOURNAL_CHECK=1 all check iso usb` 仅在 Live 增加 [disk ext4-journal](docs/bringup.md#live-只读检查-ext4-内部日志)。默认关闭，要求 `EXT4_PROBE=1`。不自动读盘，不开放日志卷挂载、写入或恢复。
+
 ### 可选的 ext4 普通资料快照
 
 `make VFS_EXT4_DATA=1 all check iso usb` 增加 [VFS 模块](include/os/vfs_read.h)的 `open_ext4_data` 尾接口。默认关闭，需要 `EXT4_PROBE=1` 且 `SHELL_RAMFS` 或 `SHELL_FAT32` 至少一项开启。只有可信内核服务可按完整表长借用并显式调用；构建和启动不会自动读文件。此选项不增加 Shell 命令，不选择系统根卷，不挂载或执行文件。见[只读边界](docs/design.md#只读-ext4-检查边界)。

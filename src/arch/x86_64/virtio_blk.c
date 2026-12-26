@@ -1640,7 +1640,7 @@ enum os_fat32_diag_status_v1 os_disk_fat32_root_diag_v1(
 }
 #endif
 
-#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK
+#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK || OS_EXT4_JOURNAL_CHECK
 bool os_disk_ext4_dir_diag_stamp_v1(struct os_ext4_dir_diag_stamp_v1 *out) {
     if (!out) return false;
     *out = (struct os_ext4_dir_diag_stamp_v1){0};

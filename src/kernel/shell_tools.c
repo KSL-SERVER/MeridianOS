@@ -669,14 +669,14 @@ static bool partition_error(struct os_shell *s, enum os_partuuid_status_v1 rc) {
     }
 }
 
-#if OS_EXT4_DIR_DIAG || OS_FAT32_DIR_DIAG
+#if OS_EXT4_DIR_DIAG || OS_FAT32_DIR_DIAG || OS_EXT4_JOURNAL_CHECK
 static unsigned dir_hex(unsigned c) {
     if (c >= '0' && c <= '9') return c - '0';
     const unsigned lower = c | 32;
     return lower >= 'a' && lower <= 'f' ? lower - 'a' + 10 : 16;
 }
 
-static bool dir_guid(const char *p, uint8_t id[16]) {
+static bool dir_guid(const char *p, uint8_t id[16], char end) {
     unsigned n = 0, hi = 0, nonzero = 0;
     for (unsigned i = 0; i < 36; ++i) {
         const unsigned c = (unsigned char)p[i];
@@ -691,7 +691,7 @@ static bool dir_guid(const char *p, uint8_t id[16]) {
         else hi = digit;
         ++n;
     }
-    return nonzero && p[36] == ' ';
+    return nonzero && p[36] == end;
 }
 #endif
 
@@ -705,7 +705,7 @@ static bool fat32_dir_diag(struct os_shell *s, const char *line) {
     while (*prefix && *line == *prefix) { ++line; ++prefix; }
     if (*prefix || (*line && *line != ' ')) return false;
     uint8_t id[16];
-    if (*line != ' ' || !dir_guid(++line, id)) goto usage;
+    if (*line != ' ' || !dir_guid(++line, id, ' ')) goto usage;
     const char *key = line;
     line += 37;
     uint32_t serial = 0;
@@ -777,10 +777,10 @@ static bool ext4_dir_diag(struct os_shell *s, const char *line) {
                       (line[3] == ' ' || !line[3]);
     if (self) line += 3;
     uint8_t uuid[16];
-    if (*line != ' ' || !dir_guid(++line, uuid)) goto usage;
+    if (*line != ' ' || !dir_guid(++line, uuid, ' ')) goto usage;
     const char *partuuid = line;
     line += 37;
-    if (!dir_guid(line, uuid)) goto usage;
+    if (!dir_guid(line, uuid, ' ')) goto usage;
     line += 37;
     uint32_t len = 0;
     while (len < 33 && line[len]) ++len;
@@ -812,6 +812,42 @@ static bool ext4_dir_diag(struct os_shell *s, const char *line) {
 usage:
     msg(s, self ? "Usage: disk ext4-dir -d PARTUUID FSUUID /DIR\n" :
                   "Usage: disk ext4-dir PARTUUID FSUUID /DIR\n");
+    return true;
+}
+#endif
+
+#if OS_EXT4_JOURNAL_CHECK
+static bool ext4_journal(struct os_shell *s, const char *line) {
+    const char *prefix = "disk ext4-journal";
+    while (*prefix && *line == *prefix) { ++line; ++prefix; }
+    if (*prefix || (*line && *line != ' ')) return false;
+    uint8_t uuid[16];
+    if (*line != ' ' || !dir_guid(++line, uuid, ' ') || !dir_guid(line + 37, uuid, 0)) {
+        put(s, "Usage: disk ext4-journal PARTUUID FSUUID\n");
+        return true;
+    }
+    struct os_module_ref_v1 ref;
+    if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
+                             sizeof(struct os_ext4_module_v1), &ref) != OS_MODULE_OK) {
+        msg(s, "ext4: unavailable.\n");
+        return true;
+    }
+    const struct os_ext4_module_v1 *fs = (const void *)ref.iface;
+    struct os_ext4_journal_report_v1 report = {0};
+    enum os_ext4_status_v1 status = OS_EXT4_IO;
+    const enum os_partuuid_status_v1 part = fs->inspect_journal ?
+        fs->inspect_journal(line, 36, uuid, &status, &report) : OS_PARTUUID_INCOMPLETE;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+        msg(s, "ext4: unavailable.\n");
+        return true;
+    }
+    if (partition_error(s, part)) return true;
+    if (status != OS_EXT4_OK) {
+        put(s, "ext4-journal: rejected, status "); decimal(s, status); put(s, "; no replay\n");
+        return true;
+    }
+    put(s, "ext4-journal: read-only JBD2 blocks="); decimal(s, report.journal_blocks);
+    put(s, " sequence="); decimal(s, report.sequence); put(s, "; no replay\n");
     return true;
 }
 #endif
@@ -1309,6 +1345,10 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
 #endif
 #if OS_EXT4_DIR_DIAG
     } else if (ext4_dir_diag(s, line)) {
+        return true;
+#endif
+#if OS_EXT4_JOURNAL_CHECK
+    } else if (ext4_journal(s, line)) {
         return true;
 #endif
 #if OS_EXT4_PROBE

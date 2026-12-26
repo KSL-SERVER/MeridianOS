@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK
+#if OS_EXT4_DIR_DIAG || OS_EXT4_RSC_CHECK || OS_EXT4_JOURNAL_CHECK
 
 /* Trusted serial BSP, opt-in Live only. Storage stamp reflects cached
  * eligibility of the single enumerated device; obtaining it performs

@@ -37,6 +37,12 @@ struct os_ext4_file_info_v1 {
 };
 struct os_dir_capture_v1;
 struct os_ext4_dir_self_v1;
+#if OS_EXT4_JOURNAL_CHECK
+struct os_ext4_journal_report_v1 {
+    struct os_ext4_report_v1 root;
+    uint32_t journal_blocks, sequence;
+};
+#endif
 struct os_ext4_module_v1 {
     struct os_module_iface_v1 abi;
     enum os_partuuid_status_v1 (*inspect)(const char *key, uint32_t length,
@@ -100,8 +106,8 @@ struct os_ext4_module_v1 {
         const struct os_ext4_path_v1 *path, const uint8_t expected_uuid[16],
         enum os_ext4_status_v1 *status, struct os_ext4_file_info_v1 *info,
         uint8_t *bytes, uint32_t capacity);
-#if OS_EXT4_RSC_CHECK || OS_EXT4_DIR_DIAG
-    /* Optional Live slot; NULL when only the directory option is set.
+#if OS_EXT4_RSC_CHECK || OS_EXT4_DIR_DIAG || OS_EXT4_JOURNAL_CHECK
+    /* Optional Live slot; NULL when the resource check is disabled.
      * Check the pointer while holding a full-size module reference.
      * One serialized trusted BSP caller, disjoint kernel spans. Check only
      * /usr/share/meridian/MERIDIAN.RSC against this Live boot's verified
@@ -110,13 +116,23 @@ struct os_ext4_module_v1 {
     enum os_partuuid_status_v1 (*check_live_rsc)(const char *key, uint32_t length,
         const uint8_t expected_uuid[16], enum os_ext4_status_v1 *status);
 #endif
-#if OS_EXT4_DIR_DIAG
-    /* Full-size v1 reference, synchronous trusted BSP only. Like the
+#if OS_EXT4_DIR_DIAG || OS_EXT4_JOURNAL_CHECK
+    /* NULL without the directory option. Full-size v1 reference,
+     * synchronous trusted BSP only. Like the
      * directory diagnostic, but no target data block is accessed. Only
      * two OK statuses publish a result; see ext4_dir_diag.h. */
     enum os_partuuid_status_v1 (*inspect_public_dir)(const char *key, uint32_t length,
         const struct os_ext4_path_v1 *path, const uint8_t expected_uuid[16],
         enum os_ext4_status_v1 *status, struct os_ext4_dir_self_v1 *out);
+#endif
+#if OS_EXT4_JOURNAL_CHECK
+    /* Live only. Full-size v1 reference; the same trusted BSP contract
+     * as inspect, plus the independent expected FS UUID. Both statuses
+     * must be OK. No journal bytes or block addresses, no recovery,
+     * handle, or write authority. Sequence may wrap and is not an ID. */
+    enum os_partuuid_status_v1 (*inspect_journal)(const char *key, uint32_t length,
+        const uint8_t expected_uuid[16], enum os_ext4_status_v1 *status,
+        struct os_ext4_journal_report_v1 *out);
 #endif
 };
 
@@ -125,6 +141,10 @@ struct os_ext4_module_v1 {
 enum os_ext4_status_v1 os_ext4_observe_dir_v1(const struct os_partition_view_v1 *view,
     const uint8_t *path, uint32_t length, const uint8_t expected_uuid[16],
     struct os_ext4_dir_self_v1 *out);
+#endif
+#if OS_EXT4_JOURNAL_CHECK
+enum os_ext4_status_v1 os_ext4_observe_journal_v1(const struct os_partition_view_v1 *view,
+    const uint8_t expected_uuid[16], struct os_ext4_journal_report_v1 *out);
 #endif
 #if OS_EXT4_RSC_CHECK
 enum os_ext4_status_v1 os_ext4_check_rsc_v1(const struct os_partition_view_v1 *view,

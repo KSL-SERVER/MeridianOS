@@ -283,6 +283,16 @@ disk fat32-dir d4c3b2a1-f6e5-4231-98ba-dcfefdfcfbfa 1234abcd
 - 清单不全、身份重复、读错、元数据异常或需要恢复时不显示根目录记录。不要为了通过检查而在已有卷上删除特性或关闭日志。
 
 
+### Live 只读检查 ext4 内部日志
+
+用 `make EXT4_JOURNAL_CHECK=1 iso usb` 单独加入下列命令（默认关闭，依赖 `EXT4_PROBE=1`）。仅在隔离环境对已确认的唯一、未挂载、受支持的传统 Virtio 或 AHCI 资料盘使用。前一个参数为 GPT 分区 ID，后一个为独立记录的文件系统 UUID。例子中的 UUID 只用于人工卷：
+
+```text
+disk ext4-journal 91da34cd-9a1e-49ac-8bf1-9a0767f61bd1 912bbd12-7fbb-4dd2-837b-186c333ee8a1
+```
+
+例如 4 MiB 内部日志、序号 1 的新卷可输出 `ext4-journal: read-only JBD2 blocks=1024 sequence=1; no replay`。只检查[特定空闲日志布局](ext4-journal.md)，不挂载、不回放、不写盘。`rejected, status N` 对应 [os_ext4_status_v1](../include/os/ext4_probe.h)，不是修复建议。
+
 ### Live 只读列出 ext4 资料目录
 
 `make EXT4_DIR_DIAG=1`（默认关闭）只为 Live 加入 `disk ext4-dir PARTUUID FSUUID /DIR`。仅检查维护者已确认的一块未挂载资料盘：须是唯一已枚举的受控传统 Virtio 或 AHCI 盘，不能是登记的本地安装盘或已选 DATA，也不允许事务在途。GPT Linux filesystem data 类型本身不能鉴别任意第三方系统盘。输入两个完整 GUID 和一个规范的非根 ASCII 目录名（1–31 字节）；不猜盘、不跟链接、不回退、不读普通文件内容。现有受限 ext4 格式、访问位、分区及目录边界保持不变。成功才一次列出最多 32 个受支持的直接文件或目录名称和类型；错误、超额、无法核实或换代时不输出目录项。状态码见 [VFS](../include/os/vfs_read.h)，不表示对条目的权限授权。普通安装系统镜像及原有 `disk ext4` 不变。
