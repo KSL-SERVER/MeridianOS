@@ -56,6 +56,10 @@ sha256sum build/esp/EFI/BOOT/BOOTX64.EFI build/kernel.pdb \
 - 目标是以上七个成品逐字节一致，不含中间目标文件、宿主测试程序、启动日志或截图。复核环境为 Debian 13 x86-64、GNU Make 4.4、GNU coreutils、Clang/LLD 19.1.7、Rust 1.85.1、NASM 2.16.03、dosfstools 4.2、mtools 4.0.48 和 xorriso 1.5.6。保持工具安装路径、调用名称、宿主用户和 umask 一致；不保证跨工具版本、安装路径或宿主复现。
 - 该模式固定 `TZ=UTC`、`LC_ALL=C`，由同一秒数生成文件系统和 ISO 日期。保留 CodeView、两个 PDB 和源行信息，将检出根记录为 `/MeridianOS`。调试时把这个前缀映射到实际检出根，例如在支持 PDB 的 LLDB 会话中使用 `settings set target.source-map /MeridianOS /实际/源码目录`。调试记录仍可包含工具安装路径。本模式不改启动布局、模块默认值或 BIOS 容量限制。
 
+## 部署交接测试光盘
+
+仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-root-handoff.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。当前部署入口核对驻留记录后停止，不挂载系统根卷。
+
 ## Live 只读资源清单 v1
 
 显式构建，要求 `SHELL_LOCALE=1`。默认 `LIVE_RESOURCES=0`，普通启动与旧介质仍用内嵌表。宿主使用已有 C 编译器、Rust 和 Make，不额外下载字体或工具。

@@ -1533,6 +1533,6 @@ smoke-bios: $(BIOS) $(VIRTIO_TEST) $(TOOLS)/scripts/qemu.py
 clean:
 	rm -rf -- '$(BUILD)'
 
-ifeq ($(filter root-stage root-stage-check,$(MAKECMDGOALS)),)
+ifeq ($(filter root-stage root-stage-check installed-root-iso,$(MAKECMDGOALS)),)
 -include $(DEPS)
 endif

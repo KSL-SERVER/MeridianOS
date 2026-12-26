@@ -14,8 +14,8 @@ RES_TOOL := $(RES)/mrd-resource
 RES_FILE := $(RES)/MERIDIAN.RSC
 RES_RULES := Makefile src/resources/resources.mk
 
-# D-029: separate deployment build. No firmware medium or root-stage
-# target selects these objects or implicitly puts them on an ESP.
+# D-029: separate deployment build. Neither Live nor root-stage selects
+# these objects or implicitly puts them on an ESP.
 MRD_INSTALL := $(BUILD)/installed-root
 .PHONY: installed-root-tool installed-root-base
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
@@ -64,6 +64,71 @@ $(MRD_INSTALL)/libmeridian_installed_root.rlib: src/resources/installed_root.rs 
 $(MRD_INSTALL)/mrd-installed-root: src/resources/install_bundle.rs src/resources/install_pe.rs \
                                    $(MRD_INSTALL)/libmeridian_installed_root.rlib $(RES_RULES)
 	$(RUSTC) --edition=2021 -D warnings --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib $< -o $@
+
+# D-029 test CD, never an input to the installer or the two Live targets.
+# The independent receipt is data, not Make expressions or shell syntax.
+ifneq ($(filter installed-root-iso,$(MAKECMDGOALS)),)
+ifneq ($(MAKECMDGOALS):$(value BUILD),installed-root-iso:build)
+$(error invoke installed-root-iso alone with BUILD=build)
+endif
+ifneq ($(origin MRD_SEALED_BYTES):$(origin MRD_SEALED_SHA256),environment:environment)
+$(error pass MRD_SEALED_BYTES and MRD_SEALED_SHA256 in the environment before make)
+endif
+override export MRD_SEALED_BYTES := $(value MRD_SEALED_BYTES)
+override export MRD_SEALED_SHA256 := $(value MRD_SEALED_SHA256)
+ifneq ($(shell for d in build build/installed-root build/installed-root/received; do \
+    test ! -L "$$d" && test -d "$$d" || echo invalid; done),)
+$(error expected an unlinked build/installed-root/received directory)
+endif
+endif
+
+# Use the same verified bytes for the BIOS copy table, optical payload
+# and EFI fallback file. Work inside a fresh directory so no stale NASM
+# include or old media file can be selected. Only two boot images go in.
+# Read back both physical extents from the catalog. xorriso may patch
+# only bytes [8,64) of the BIOS shim, including its own LBA at byte 12.
+.PHONY: installed-root-iso
+installed-root-iso: $(TOOLS)/scripts/bios_image.py $(MRD_INSTALL)/mrd-installed-root src/boot/bios/mbr.asm src/boot/bios/stage2.asm
+	@set -euf; export LC_ALL=C; umask 077; \
+	  base=build/installed-root; in=$$base/received; \
+	  test "$$(stat -c '%a:%u' "$$in")" = "700:$$(id -u)" || \
+	    { echo 'installed-root-iso: private receiver directory required' >&2; exit 1; }; \
+	  (cd "$$in"; ../mrd-installed-root verify "$$MRD_SEALED_BYTES" "$$MRD_SEALED_SHA256"); \
+	  out=$$base/deployment-$$MRD_SEALED_SHA256.iso; \
+	  test ! -e "$$out" && test ! -L "$$out" || \
+	    { echo 'installed-root-iso: destination exists' >&2; exit 1; }; \
+	  dir=$$(mktemp -d "$$base/.iso.XXXXXXXX"); trap 'rm -rf -- "$$dir"' EXIT; \
+	  pe=$$dir/kernel.sealed; cdimg=$$dir/root/bios-cd.img; esp=$$dir/root/esp.img; \
+	  mkdir "$$dir/root"; cp "$$in/kernel.sealed" "$$pe"; \
+	  digest=$$(sha256sum < "$$pe"); test "$${digest%% *}" = "$$MRD_SEALED_SHA256"; \
+	  $(PYTHON) -B '$<' layout "$$pe" "$$dir/bios-kernel.inc"; \
+	  src=$$PWD/src/boot/bios; (cd "$$dir"; \
+	    $(NASM) -DBOOT_CD=1 -f bin -Wall -Werror "$$src/mbr.asm" -o shim; \
+	    $(NASM) -DBOOT_CD=1 -f bin -Wall -Werror "$$src/stage2.asm" -o stage2); \
+	  test "$$(stat -c %s "$$dir/shim")" = 2048; test "$$(stat -c %s "$$dir/stage2")" = 16384; \
+	  cat "$$dir/shim" "$$dir/stage2" "$$pe" > "$$cdimg"; truncate -s %2048 "$$cdimg"; \
+	  mkfs.vfat --invariant -F 16 -s 1 -C "$$esp" 16384; \
+	  mmd -i "$$esp" ::/EFI ::/EFI/BOOT; mcopy -i "$$esp" "$$pe" ::/EFI/BOOT/BOOTX64.EFI; \
+	  $(XORRISO) -no_rc -as mkisofs -iso-level 3 $(if $(REPRO_ISO_DATE),--set_all_file_dates $(REPRO_ISO_DATE)) \
+	    -full-iso9660-filenames -volid MRD_DEPLOY \
+	    -b bios-cd.img -no-emul-boot -boot-load-size 4 -boot-info-table \
+	    -eltorito-alt-boot -e esp.img -no-emul-boot -boot-load-size 32768 \
+	    -o "$$dir/test.iso" "$$dir/root"; \
+	  $(XORRISO) -no_rc -indev "$$dir/test.iso" -report_el_torito plain > "$$dir/catalog"; \
+	  cat "$$dir/catalog"; \
+	  lbas=$$(awk '/^El Torito boot img :/ { n++; if ($$8 != "y" || $$9 != "none" || $$13 !~ /^[1-9][0-9]*$$/) exit 1; \
+	    if ($$6 == 1 && $$7 == "BIOS" && $$12 == 4) b=$$13; \
+	    if ($$6 == 2 && $$7 == "UEFI" && $$12 == 32768) e=$$13 } \
+	    END { if (n != 2 || !b || !e) exit 1; print b,e }' "$$dir/catalog"); \
+	  set -- $$lbas; blocks=$$(( $$(stat -c %s "$$cdimg") / 2048 )); \
+	  test "$$2" -ge "$$(($$1 + blocks))"; \
+	  dd status=none if="$$dir/test.iso" of="$$dir/bios" bs=2048 skip="$$1" count="$$blocks"; \
+	  test "$$(od -An -tu4 --endian=little -j12 -N4 "$$dir/bios")" -eq "$$1"; \
+	  cmp -n 8 "$$cdimg" "$$dir/bios"; cmp -i 64 "$$cdimg" "$$dir/bios"; \
+	  dd status=none if="$$dir/test.iso" of="$$dir/fat" bs=2048 skip="$$2" count=8192; \
+	  cmp "$$esp" "$$dir/fat"; mcopy -i "$$dir/fat" ::/EFI/BOOT/BOOTX64.EFI "$$dir/efi"; \
+	  cmp "$$pe" "$$dir/efi"; chmod 0444 "$$dir/test.iso"; \
+	  ln -T "$$dir/test.iso" "$$out"; sha256sum "$$out"
 
 .PHONY: live-resources mrd-resource-force
 ifeq ($(SHELL_LOCALE),1)

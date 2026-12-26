@@ -1,6 +1,6 @@
 # 已安装系统根卷交接 v1
 
-[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的部署记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)、[宿主封装与核对](../src/resources/install_bundle.rs)和[部署内核的驻留记录读取](#部署内核读取驻留记录)。**尚未实现**系统清单正文校验、挂载或启动服务。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
+[D-029](decisions.md#d-029已安装系统根卷交接首版2026-12-26) 的部署记录供 UEFI 和 Legacy 共用。**已实现**[定长编解码](../src/resources/installed_root.rs)、[部署模板的专用节](../src/resources/installed_slot.c)、[宿主封装与核对](../src/resources/install_bundle.rs)、[双固件测试光盘](#部署交接测试光盘)和[部署内核的驻留记录读取](#部署内核读取驻留记录)。**尚未实现**系统清单正文校验、挂载或启动服务。普通维护版、Live、安装器和 [112 字节启动交接](../include/os/boot.h)均不变。
 
 ## 离线交付
 
@@ -64,6 +64,28 @@ make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 installed-root-base
 ```
 
 `verify` 不依赖 `kernel.base` 或单独的 `installed-root.v1`。它先核对完整 PE 的长度和摘要，再核对专用节布局、计划重新编码出的正文及还原零占位后的原始摘要，最后复核早期镜像和清单。四个命令都不访问卷或修改启动配置。该工具仅核对已审定构建的离线封装，不是通用 PE 验证器。
+
+## 部署交接测试光盘
+
+用与部署 PE 配套的受信源码和工具，在独占的干净检出中打包。除[构建环境](../BUILD.md)外需要 `xorriso`、`dosfstools`、`mtools`。只使用普通文件和本地硬链接，不接触设备、挂载点或安装器。以下在源码根目录执行，`receiver` 指向前述接收目录；`approved_plan`、`sealed_bytes` 和 `sealed_sha256` 仍取自独立审定的计划和凭据，不从接收件计算。
+
+```sh
+umask 077
+in=build/installed-root/received
+mkdir -p build/installed-root
+mkdir -m 0700 "$in"
+cp -p "$receiver/kernel.sealed" "$receiver/early.img" "$receiver/system.manifest" "$in/"
+MRD_SEALED_BYTES="$sealed_bytes" MRD_SEALED_SHA256="$sealed_sha256" \
+  make -j1 REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 installed-root-iso < "$approved_plan"
+```
+
+单独请求此目标，固定 `BUILD=build`。两个凭据字段须作为环境变量传给 Make。三个输入必须符合接收条件；使用本人独占的 0700 目录，不用链接或特殊文件，操作期间不得替换路径、内容或工具。目标调用 `verify` 核对接收件，再在新建的私有目录中复核 PE 副本的摘要。不会重链接内核，也不取普通或 Live 镜像作为替代。
+
+- Legacy：由固定校验的 `bios_image.py layout` 为该副本生成复制表。沿用 1,031,680 字节上限和 [CD 引导](../src/boot/bios/mbr.asm)布局：1 个 2048 字节引导块、8 个[二阶段](../src/boot/bios/stage2.asm)块，再放完整 PE，末块补零。
+- UEFI：在 16 MiB FAT16 引导映像的 `/EFI/BOOT/BOOTX64.EFI` 放同一副本。两项都是无仿真 El Torito 引导项，卷标 `MRD_DEPLOY`。不额外放入计划、凭据、独立早期镜像、系统清单、Live 文件或系统卷。
+- 从成品的引导目录定位并读回两段。Legacy 检查引导信息表的自身 LBA，除表占用的字节 8 至 63 外逐字节比较；UEFI 比较完整 FAT 映像并取回 EFI 文件核对。通过后以硬链接发布只读的 `build/installed-root/deployment-<封装PE的SHA-256>.iso`，输出光盘本身的 SHA-256。已有同名目标不覆盖。临时目录随正常退出清理；异常中断后先检查残留。
+
+仅作隔离环境的只读光盘交接测试，不是可写磁盘、安装源或已装系统。光盘承载的是真实部署入口；当前即使收到匹配的记录，也应在[驻留记录核对](#部署内核读取驻留记录)后明确停止。宿主回读不能代替双固件启动，更不证明已挂载根卷或启动服务。
 
 ## 精确格式
 
