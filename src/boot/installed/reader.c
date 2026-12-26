@@ -113,6 +113,46 @@ _Static_assert(sizeof(struct os_process_start_v1) == 16 &&
                sizeof(struct os_storage_reply_v1) == 192 &&
                sizeof(struct os_storage_source_v1) == 32, "installed storage broker v1");
 extern int32_t os_installed_storage_step_v1(void);
+#if OS_INSTALLED_LOGIN_FILES
+#include "../../kernel/installed_login_files.h"
+_Static_assert(sizeof(struct os_login_files_v1) == 400 &&
+               offsetof(struct os_login_files_v1, ids) == 32 &&
+               offsetof(struct os_login_files_v1, mfac) == 96 &&
+               offsetof(struct os_login_files_v1, mlpv) == 216, "installed login files v1");
+extern bool os_process_boot_login_eligible_v1(struct os_storage_epoch_v1);
+extern bool os_installed_load_login_v1(struct os_storage_epoch_v1, struct os_login_files_v1 *);
+
+static void forget_files(struct os_login_files_v1 *out) {
+    volatile uint8_t *p = (volatile uint8_t *)out;
+    for (size_t i = 0; i < sizeof *out; ++i) p[i] = 0;
+}
+
+bool os_installed_login_records_v1(struct os_storage_epoch_v1 epoch, struct os_login_files_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_login_files_v1)) return false;
+    forget_files(out);
+    const uint32_t size = offsetof(struct os_vfs_module_v1, write_file_path);
+    struct os_module_ref_v1 ref;
+    if (!epoch.view || !epoch.inventory || !os_scheduler_service_context_v1() ||
+        !os_process_boot_login_eligible_v1(epoch) ||
+        os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1, size, &ref) != OS_MODULE_OK)
+        return false;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    // A failed second-volume check or a lost lease never publishes a
+    // prefix, even transiently, in the protected provider's output slot.
+    struct os_login_files_v1 staged = {0};
+    bool ok = vfs->abi.size == size && vfs->open_path == os_vfs_open_installed_v1 &&
+              os_installed_load_login_v1(epoch, &staged);
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK || !os_installed_storage_epoch_v1().view) {
+        os_installed_stop_v1();
+        os_vfs_reset_v1();
+        ok = false;
+    }
+    ok = ok && os_process_boot_login_eligible_v1(epoch);
+    if (ok) *out = staged;
+    forget_files(&staged);
+    return ok;
+}
+#endif
 
 extern struct os_process_start_v1 os_installed_lend_init_v1(os_installed_init_v1);
 struct os_process_start_v1 os_installed_borrow_init_v1(os_installed_init_v1 launch) {

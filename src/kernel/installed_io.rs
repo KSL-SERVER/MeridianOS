@@ -9,6 +9,14 @@ pub const FILE: u32 = 3;
 pub const DIRECTORY: u32 = 4;
 pub const PROGRAMS: u32 = 5;
 pub const RECHECK: u32 = 6;
+#[cfg(os_installed_login_files)]
+pub const LOGIN_FILES: u32 = 7;
+#[cfg(os_installed_login_files)]
+#[repr(C)]
+pub struct Records {
+    pub mfac: [u8;120],
+    pub mlpv: [u8;184],
+}
 pub const ROOT_A: u32 = 1;
 pub const ROOT_B: u32 = 2;
 pub const HOME: u32 = 3;

@@ -81,6 +81,13 @@ struct Meta { supported: u32, uid: u32, gid: u32, mode: u32 }
 // The file and directory slots belong to the locked VFS pool. They are
 // not published until the final partition and inventory checks succeed.
 unsafe fn read(source: &mut Volume<'_>, uuid: Guid, req: &Request) -> Check<i32> {
+    // These roots stay private even if an image loses its access bits.
+    // No public snapshot or directory API can be used as a fallback.
+    #[cfg(os_installed_login_files)]
+    if req.role != HOME &&
+        matches!(dir_path(req.path,req.length)?.next(), Some(b"accounts" | b"credentials")) {
+        return Err(NotPublic);
+    }
     if req.action == DIRECTORY {
         let out = req.dir.cast::<DirCapture>().as_mut().ok_or(Invalid)?;
         list_public(source, dir_path(req.path, req.length)?, uuid, out)?;
@@ -142,6 +149,15 @@ unsafe fn dispatch(view: *const View, req: &Request) -> Check<i32> {
             confirm(&mut source, seal).map(|_| abi::OK)
         }
         CONFIRM => confirm(&mut source, seal).map(|_| abi::OK),
+        #[cfg(os_installed_login_files)]
+        LOGIN_FILES => {
+            if !req.path.is_null() || req.length != 0 || !req.meta.is_null() ||
+               !req.dir.is_null() || !req.programs.is_null() { return Err(Invalid); }
+            let out = req.file.cast::<Records>().as_mut().ok_or(Invalid)?;
+            let record = req.record.as_ref().ok_or(Invalid)?;
+            ext4_login::collect(&mut source,uuid,req.role,record,out)?;
+            Ok(abi::OK)
+        }
         PROGRAMS => {
             if req.role == HOME || !req.path.is_null() || req.length != 0 ||
                 !req.file.is_null() || !req.meta.is_null() || !req.dir.is_null() ||

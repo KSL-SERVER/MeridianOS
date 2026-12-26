@@ -7,6 +7,9 @@ use core::{ffi::c_char, mem::size_of, ptr, sync::atomic::{AtomicBool, AtomicU64,
 
 #[path = "installed_storage_ipc.rs"]
 mod ipc;
+#[cfg(os_installed_login_files)]
+#[path = "installed_login_files.rs"]
+mod login_files;
 
 const MOUNT: u32 = 1;
 const DEVICE: u32 = 2;

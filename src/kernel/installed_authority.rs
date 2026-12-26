@@ -244,6 +244,24 @@ fn console<T:Copy>(fallback: T, f: impl FnOnce(&mut Book) -> T) -> T {
     access(fallback,f)
 }
 
+// Only the preflight of a fully registered issuer or the same ready
+// logind group may borrow the protected files. This guard never spans I/O.
+#[cfg(os_installed_login_files)]
+#[no_mangle]
+pub extern "C" fn os_process_boot_login_eligible_v1(epoch: Epoch) -> bool {
+    let Some(mut guard) = Guard::enter() else { return false; };
+    if !guard.supervisor || !unsafe { os_installed_storage_committed_v1(epoch) } { return false; }
+    let proof = ready_login(guard.store());
+    access(false, |b| {
+        if !b.installed || b.terminal.is_none() || b.credentials.is_none() { return false; }
+        if !b.attempted { return b.status == ABSENT && b.group.is_none(); }
+        if b.status != READY { return false; }
+        let Some(l) = proof else { return false; };
+        b.job(2).is_some_and(|j| j.committed && j.grant.init.epoch == epoch &&
+            j.grant.init == l.init && j.grant.worker == l.worker)
+    })
+}
+
 unsafe extern "C" fn reserve(owner: Owner, epoch: Epoch) -> bool {
     access(false, |b| {
         if b.attempted || b.group.is_some() { return false; }

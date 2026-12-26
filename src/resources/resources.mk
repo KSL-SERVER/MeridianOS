@@ -37,6 +37,14 @@ endif
 else ifneq ($(INSTALLED_AUTHORITY),0)
 $(error INSTALLED_AUTHORITY must be 0 or 1)
 endif
+INSTALLED_LOGIN_FILES ?= 0
+ifeq ($(INSTALLED_LOGIN_FILES),1)
+ifneq ($(INSTALLED_AUTHORITY),1)
+$(error INSTALLED_LOGIN_FILES=1 requires INSTALLED_AUTHORITY=1)
+endif
+else ifneq ($(INSTALLED_LOGIN_FILES),0)
+$(error INSTALLED_LOGIN_FILES must be 0 or 1)
+endif
 .PHONY: installed-root-tool installed-root-base installed-root-programs
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
 installed-root-base: $(MRD_INSTALL)/kernel.base
@@ -55,10 +63,10 @@ MRD_BOOT_REPLACED += $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/
                      $(BUILD)/obj/src/kernel/ext4_probe.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj
 MRD_BOOT_SYSTEM := $(MRD_BOOT)/ext4-system.obj
 $(MRD_BOOT)/ext4-system.obj: src/kernel/ext4_probe.rs src/kernel/ext4_system.rs src/kernel/ext4_mount.rs \
-                    src/kernel/installed_io.rs src/kernel/vfs_read_abi.rs \
+                    src/kernel/installed_io.rs src/kernel/vfs_read_abi.rs src/kernel/ext4_login.rs \
                     $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
-	    $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) --cfg os_installed_system \
+	    $(if $(filter 1,$(VFS_EXT4_DATA)),--cfg os_vfs_ext4_data) --cfg os_installed_system $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
 	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 MRD_BOOT_SYSTEM += $(MRD_BOOT)/vfs.obj
 $(MRD_BOOT)/vfs.obj: src/kernel/vfs_read.rs $(RES_RULES)
@@ -124,7 +132,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
 	MERIDIAN_NATIVE_CLOCK='$(abspath $(BUILD)/native-clock.elf)' \
 	MERIDIAN_NATIVE_PARENT='$(abspath $(BUILD)/native-parent.elf)' \
 	MERIDIAN_NATIVE_CHILD='$(abspath $(BUILD)/native-child.elf)' \
-	$(RUSTC) $(MRD_INIT_RUST) $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
+	$(RUSTC) $(MRD_INIT_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 1,$(NATIVE_WAIT_DIAG)),--cfg os_native_wait_diag) \
 	    $(if $(filter 1,$(NATIVE_SESSIONS)),--cfg os_native_sessions) $< -o $@
 $(MRD_BOOT)/space.obj: src/kernel/user_space.rs src/kernel/init_values.rs \
@@ -152,16 +160,19 @@ $(MRD_BOOT_CODEC): src/resources/installed_root.rs src/resources/system_manifest
 
 $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selection.rs \
                            src/kernel/installed_view.rs src/kernel/installed_io.rs src/kernel/installed_storage.rs \
-                           src/kernel/installed_storage_broker.rs src/kernel/installed_storage_ipc.rs \
+                           src/kernel/installed_storage_broker.rs src/kernel/installed_storage_ipc.rs src/kernel/installed_login_files.rs \
                            src/resources/install_pe.rs $(MRD_BOOT_CODEC) $(SHELL_CONFIG) $(RES_RULES)
 	$(if $(filter 1,$(EXT4_PROBE)),$(mrd_program_pins)) \
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
-	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) \
+	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
 	    $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 111,$(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS)),--cfg os_installed_broker) \
 	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 
 ifeq ($(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS),111)
+# The files option is deployment-only, not an ordinary shell setting.
+$(MRD_BOOT)/reader.obj: private CFLAGS += $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),-DOS_INSTALLED_LOGIN_FILES=1)
+$(MRD_BOOT)/reader.obj $(MRD_BOOT)/ext4-system.obj: mrd-program-force
 # Recheck the private entry even when only the deployment option changes.
 $(MRD_BOOT)/main.obj: mrd-program-force
 ifeq ($(PROTECTED_CONSOLE),1)

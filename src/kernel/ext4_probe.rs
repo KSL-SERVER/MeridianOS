@@ -17,6 +17,10 @@ mod ext4_journal;
 mod ext4_system;
 #[cfg(os_installed_system)]
 mod ext4_mount;
+#[cfg(all(os_installed_system, os_installed_login_files))]
+mod ext4_login;
+#[cfg(all(os_installed_login_files, any(not(os_installed_system), os_ext4_ordered, os_ext4_journal_check)))]
+compile_error!("login file inspection requires the isolated deployment reader");
 #[cfg(os_installed_system)]
 #[allow(dead_code)]
 mod installed_io;
@@ -180,6 +184,10 @@ fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<S
     // compat=none or exactly HAS_JOURNAL; incompat=filetype|extent|64bit;
     // ro_compat=extra_isize|metadata_csum.
     let compat = if journal { 4 } else { 0 };
+    // Deployment login only: permit EXT_ATTR, not a journal or a new
+    // public attribute API. The sole legal attribute has a private check.
+    #[cfg(os_installed_login_files)]
+    let compat = if !journal && u32le(sb, 0x5c)? == 8 { 8 } else { compat };
     #[cfg(os_ext4_home_create)]
     let compat = if matches!(state, LogState::Home) { 0x0c } else { compat };
     if u32le(sb, 0x5c)? != compat ||
@@ -285,18 +293,30 @@ fn extent(inode: &[u8; 256], sb: &Super, offset: usize, logical: u32, len: u32) 
 
 fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32,
          data_extents: bool) -> Check<Inode> {
+    parse_inode(b,sb,number,is_directory,max,data_extents,
+        #[cfg(os_installed_login_files)] None)
+}
+
+fn parse_inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32,
+               data_extents: bool, #[cfg(os_installed_login_files)] home: Option<u64>) -> Check<Inode> {
     let (inode, seed) = checked_inode(b, sb, number, is_directory)?;
+    let attributes = inode[160..].iter().any(|&x| x != 0);
+    #[cfg(os_installed_login_files)]
+    let attributes = if let Some(id) = home {
+        if !is_directory || number < 12 || !ext4_login::matches(&inode,id) { return Err(Identity); }
+        false
+    } else { attributes };
     let mode = u32::from(u16le(&inode, 0)?);
     let links = u32::from(u16le(&inode, 26)?);
-    // No external extent nodes or external attributes. Only the separate
-    // offline HOME profile accepts one canonical inline creation claim.
+    // No external extent nodes or external attributes. Only the explicit
+    // HOME profiles accept one canonical inline creation claim.
     // Regular files must have zero size_high and exactly one link.
     let size = u32le(&inode, 4)?;
     if (is_directory && size != 4096) ||
         (!is_directory && (size == 0 || size > max || links != 1)) ||
         u32le(&inode, 32)? != 0x80000 || u16le(&inode, 128)? != 32 ||
         inode[104..120].iter().any(|&x| x != 0) ||
-        (inode[160..].iter().any(|&x| x != 0) && {
+        (attributes && {
             #[cfg(not(os_ext4_home_create))]
             { true }
             #[cfg(os_ext4_home_create)]
