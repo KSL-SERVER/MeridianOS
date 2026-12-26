@@ -133,24 +133,42 @@ struct Super {
     checksum: u32,
 }
 
+// Only the separately built offline library can request an active log.
+#[derive(Clone, Copy)]
+enum LogState {
+    Idle,
+    #[cfg(os_ext4_ordered)]
+    Active,
+}
+
 fn superblock(b: &Block, sectors: u32) -> Check<Super> {
     check_superblock(b, sectors, false)
 }
 
-// Never infer permission to use a journal from the input volume. Only
-// the separate journal code requests the internal inode 8 profile.
 fn check_superblock(b: &Block, sectors: u32, journal: bool) -> Check<Super> {
+    super_for(b, sectors, journal, LogState::Idle)
+}
+
+#[inline(always)]
+fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<Super> {
+    let recover = match state {
+        LogState::Idle => 0,
+        #[cfg(os_ext4_ordered)]
+        LogState::Active if journal => 4,
+        #[cfg(os_ext4_ordered)]
+        LogState::Active => return Err(Unsupported),
+    };
     let sb = &b[1024..2048];
     if u16le(sb, 0x38)? != 0xef53 { return Err(Unsupported); }
     let incompat = u32le(sb, 0x60)?;
     // Reject even compatible features outside this profile. In particular,
-    // no csum_seed, flex_bg, indexed directories, or recovery.
-    if u16le(sb, 0x3a)? != 1 || incompat & 4 != 0 ||
+    // no csum_seed, flex_bg, indexed directories or unexpected recovery.
+    if u16le(sb, 0x3a)? != 1 || incompat & 4 != recover ||
         u32le(sb, 0xe8)? != 0 || u32le(sb, 0x194)? != 0 { return Err(Dirty); }
     // compat=none or exactly HAS_JOURNAL; incompat=filetype|extent|64bit;
     // ro_compat=extra_isize|metadata_csum.
     if u32le(sb, 0x5c)? != (if journal { 4 } else { 0 }) ||
-        incompat != 0xc2 || u32le(sb, 0x64)? != 0x440 ||
+        incompat != (0xc2 | recover) || u32le(sb, 0x64)? != 0x440 ||
         sb[0x175] != 1 || u32le(sb, 0x48)? != 0 || u32le(sb, 0x4c)? != 1 ||
         u32le(sb, 0x18)? != 2 || u32le(sb, 0x1c)? != 2 ||
         u16le(sb, 0x58)? != 256 || u16le(sb, 0xfe)? != 64 ||

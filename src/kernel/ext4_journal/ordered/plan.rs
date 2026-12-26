@@ -8,6 +8,7 @@ use crate::{
     Route, Super, Unsupported, Volume,
 };
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Target {
     pub(super) journal: u32,
     pub(super) sequence: u32,
@@ -15,7 +16,7 @@ pub(super) struct Target {
     pub(super) table: u32,
 }
 
-fn valid(op: &Update<'_>) -> bool {
+pub(super) fn valid(op: &Update<'_>) -> bool {
     (1..24).contains(&op.account.len()) && op.account[0].is_ascii_lowercase() &&
         op.account != b"root" && op.account.iter().all(|b|
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')) &&
@@ -57,7 +58,7 @@ fn owner(table: &Block, sb: &Super, n: u32) -> Check<Option<(u32, u32, bool)>> {
 // Every allocated data block must be claimed by exactly one direct
 // extent. This is not an fsck or a graph-consistency proof. The caller
 // still owes an offline, checked, stable source and a unique identity.
-fn allocation(v: &mut Volume<'_>, sb: &Super, gd: &Group,
+pub(super) fn allocation(v: &mut Volume<'_>, sb: &Super, gd: &Group,
               map: &mut Block, ids: &mut Block) -> Check<()> {
     if sb.inodes > 4096 || sb.inodes - sb.free_inodes > 128 { return Err(Unsupported); }
     map.copy_from_slice(v.block(0, 2)?);
@@ -90,7 +91,7 @@ fn enter(v: &mut Volume<'_>, sb: &Super, gd: &Group, path: &mut Route,
     Ok(child)
 }
 
-fn regular(v: &mut Volume<'_>, sb: &Super, gd: &Group, id: &Binding,
+pub(super) fn regular(v: &mut Volume<'_>, sb: &Super, gd: &Group, id: &Binding,
            op: &Update<'_>, table: &mut Block) -> Check<(u32, Inode)> {
     let root = inode(v.block(0, 4)?, sb, 2, true, 0, false)?;
     let mut path = Route::root(root.block);
@@ -114,7 +115,7 @@ fn regular(v: &mut Volume<'_>, sb: &Super, gd: &Group, id: &Binding,
     Ok((number, file))
 }
 
-fn record<'a>(table: &'a mut Block, op: &Update<'_>, expected: u64) -> Check<&'a mut [u8]> {
+pub(super) fn record<'a>(table: &'a mut Block, op: &Update<'_>, expected: u64) -> Check<&'a mut [u8]> {
     let pos = (((op.inode - 1) % 16) * 256) as usize;
     let raw = table.get_mut(pos..pos + 256).ok_or(Corrupt)?;
     let version = u64::from(u32le(raw, 36)?) | (u64::from(u32le(raw, 152)?) << 32);
@@ -123,7 +124,7 @@ fn record<'a>(table: &'a mut Block, op: &Update<'_>, expected: u64) -> Check<&'a
 }
 
 // Update size and owner-visible timestamps, not identity or mapping.
-fn stage(table: &mut Block, sb: &Super, file: &Inode, op: &Update<'_>) -> Check<()> {
+pub(super) fn stage(table: &mut Block, sb: &Super, file: &Inode, op: &Update<'_>) -> Check<()> {
     let raw = record(table, op, op.version)?;
     if u32le(raw, 12)? >= op.unix_seconds || u32le(raw, 16)? >= op.unix_seconds ||
         u32le(raw, 132)? & 3 != 0 || u32le(raw, 136)? & 3 != 0 { return Err(Unsupported); }

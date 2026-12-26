@@ -21,6 +21,16 @@ fn be32(b: &[u8], at: usize) -> Check<u32> {
 // Limit v2 to an internal, unshared, featureless journal as made by
 // mke2fs. Reject rather than ignore checksums, fast commits, etc.
 fn sequence(block: &Block, uuid: Guid, blocks: u32) -> Check<u32> {
+    sequence_for(block, uuid, blocks, LogState::Idle)
+}
+
+#[inline(always)]
+fn sequence_for(block: &Block, uuid: Guid, blocks: u32, state: LogState) -> Check<u32> {
+    let start = match state {
+        LogState::Idle => 0,
+        #[cfg(os_ext4_ordered)]
+        LogState::Active => 1,
+    };
     let j = &block[..1024];
     if be32(j, 0)? != 0xc03b3998 { return Err(Corrupt); }
     if be32(j, 4)? != 4 || be32(j, 12)? != 4096 || be32(j, 20)? != 1 ||
@@ -30,8 +40,22 @@ fn sequence(block: &Block, uuid: Guid, blocks: u32) -> Check<u32> {
     }
     if be32(j, 8)? != 0 || be32(j, 16)? != blocks || be32(j, 0x58)? >= blocks ||
         field::<16>(j, 0x30)? != uuid { return Err(Corrupt); }
-    if be32(j, 0x1c)? != 0 || be32(j, 0x20)? != 0 { return Err(Dirty); }
+    if be32(j, 0x1c)? != start || be32(j, 0x20)? != 0 { return Err(Dirty); }
     be32(j, 0x18)
+}
+
+#[inline(always)]
+fn supported(log: &Inode) -> bool {
+    log.uid == 0 && log.gid == 0 && log.mode == 0o600 &&
+        log.size % 4096 == 0 && log.blocks >= 1024
+}
+
+#[inline(always)]
+fn matches_backup(journal: &[u8; 256], backup: &[u8; 68]) -> bool {
+    // s_jnl_blocks[] is the 60-byte i_block, then size_high and size_low.
+    same_name(&backup[..60], &journal[40..100]) &&
+        same_name(&backup[60..64], &journal[108..112]) &&
+        same_name(&backup[64..], &journal[4..8])
 }
 
 // Same observed geometry, root, internal journal inode and header on
@@ -62,12 +86,8 @@ fn observe(volume: &mut Volume<'_>, expected: Guid) -> Check<Observation> {
     let root = inode(table, &sb, 2, true, 0, false)?;
     let log = inode(table, &sb, 8, false, sb.blocks * 4096, false)?;
     let journal: [u8; 256] = field(table, 7 * 256)?;
-    if log.uid != 0 || log.gid != 0 || log.mode != 0o600 ||
-        log.size % 4096 != 0 || log.blocks < 1024 { return Err(Unsupported); }
-    // s_jnl_blocks[] is the 60-byte i_block, then size_high and size_low.
-    if !same_name(&backup[..60], &journal[40..100]) ||
-        !same_name(&backup[60..64], &journal[108..112]) ||
-        !same_name(&backup[64..], &journal[4..8]) { return Err(Corrupt); }
+    if !supported(&log) { return Err(Unsupported); }
+    if !matches_backup(&journal, &backup) { return Err(Corrupt); }
     // inode() accepted only one contiguous, initialized, in-range extent.
     let range = log.block..log.block + log.blocks;
     if range.contains(&root.block) { return Err(Corrupt); }

@@ -3,6 +3,7 @@
 use crate::{same_name, Block, Check, Guid, Invalid, View, Volume};
 use core::ffi::c_void;
 
+pub mod audit;
 mod plan;
 mod log;
 
@@ -138,30 +139,47 @@ impl Access<'_> {
         if self.io.flush(self.id) { Ok(()) } else { Err(Error::Unconfirmed(at)) }
     }
 
-    // Reuse the read-only ext4 parser without giving its one-block loan
-    // any write callback. The view never escapes this synchronous call.
     fn inspect<T>(&mut self, check: impl FnOnce(&mut Volume<'_>) -> Check<T>) -> Check<T> {
-        let view = View { sectors: self.id.blocks * 8, peers: 0,
-            context: core::ptr::from_mut(self).cast(), read: Some(read_one) };
-        // SAFETY: view and Access outlive every loan. No conflicting use
-        // of self is possible until check and the visitor have returned.
-        let mut volume = unsafe { crate::volume(&view)? };
-        check(&mut volume)
+        let Self { io, id, read } = self;
+        inspect_with(id, read, |i, p| io.read(id, i, p), check)
     }
 }
 
+// Only the one-block read callback enters the shared ext4 parser.
+// Neither the visitor nor its page loan can escape this synchronous call.
+struct Loan<'a> {
+    read: &'a mut dyn FnMut(u32, &mut Block) -> bool,
+    page: &'a mut Block,
+}
+
+fn inspect_with<T>(id: &Binding, page: &mut Block,
+                   mut read: impl FnMut(u32, &mut Block) -> bool,
+                   check: impl FnOnce(&mut Volume<'_>) -> Check<T>) -> Check<T> {
+    let mut loan = Loan { read: &mut read, page };
+    let view = View { sectors: id.blocks * 8, peers: 0,
+        context: core::ptr::from_mut(&mut loan).cast(), read: Some(read_one) };
+    // SAFETY: Loan and View outlive the parser. The next read requires
+    // an exclusive borrow of Volume; no competing use of page is possible.
+    let mut volume = unsafe { crate::volume(&view)? };
+    check(&mut volume)
+}
+
 unsafe extern "C" fn read_one(ctx: *mut c_void, peer: u32, index: u32) -> *const u8 {
-    // SAFETY: only Access::inspect creates this private, synchronous view.
-    let a = unsafe { &mut *ctx.cast::<Access<'_>>() };
-    if peer == 0 && a.fetch(index) { a.read.as_ptr() } else { core::ptr::null() }
+    // SAFETY: only inspect_with creates this private, synchronous view.
+    let a = unsafe { &mut *ctx.cast::<Loan<'_>>() };
+    if peer == 0 && (a.read)(index, a.page) { a.page.as_ptr() } else { core::ptr::null() }
 }
 
 fn valid_id(id: Guid) -> bool { id != [0; 16] && id != [0xff; 16] }
 
+fn valid_binding(id: &Binding) -> bool {
+    valid_id(id.partuuid) && valid_id(id.fs_uuid) && id.partuuid != id.fs_uuid &&
+        id.view != 0 && id.mount != 0 && id.epoch != 0 && (1..=32768).contains(&id.blocks)
+}
+
 fn run(io: &mut dyn Exclusive, id: &Binding, op: &Update<'_>, work: &mut Workspace)
        -> Result<Receipt, Error> {
-    if !valid_id(id.partuuid) || !valid_id(id.fs_uuid) || id.partuuid == id.fs_uuid ||
-        id.view == 0 || id.mount == 0 || id.epoch == 0 || !(1..=32768).contains(&id.blocks) {
+    if !valid_binding(id) {
         return Err(Error::Rejected(Invalid as u32));
     }
     let mut a = Access { io, id, read: &mut work.read };
