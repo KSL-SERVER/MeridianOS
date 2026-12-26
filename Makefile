@@ -1267,11 +1267,17 @@ $(HOST_RAMFS): $(RUST_RAMFS) src/kernel/edit_text.rs src/kernel/remove_args.rs s
 	@mkdir -p $(@D)
 	$(RUSTC) $(RUST_KERNEL_FLAGS) $< -o $@
 
+# Keep the ordinary PE and the separately requested D-029 template on
+# the same link profile. Each output has its own map and PDB directory.
+define mrd_link_kernel
+$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
+		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(1)/kernel.map \
+		/debug /pdb:$(1)/kernel.pdb /pdbaltpath:kernel.pdb $(MODULE_STOP_DIAG_LINK) /out:$@ $(OBJECTS) $(2)
+endef
+
 $(EFI): $(OBJECTS) Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /machine:x64 /nodefaultlib \
-		/base:0x200000 /export:os_bios_entry /noimplib /dynamicbase /fixed:no /Brepro /timestamp:0 /map:$(BUILD)/kernel.map \
-		/debug /pdb:$(BUILD)/kernel.pdb /pdbaltpath:kernel.pdb $(MODULE_STOP_DIAG_LINK) /out:$@ $(OBJECTS)
+	$(call mrd_link_kernel,$(BUILD))
 
 $(BIOS_LAYOUT): $(TOOLS)/scripts/bios_image.py $(EFI)
 	$(PYTHON) -B $< layout $(EFI) $@

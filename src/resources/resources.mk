@@ -17,14 +17,25 @@ RES_RULES := Makefile src/resources/resources.mk
 # D-029 is a separate offline product. Neither firmware path, the media
 # targets nor root-stage use the tool or its output.
 MRD_INSTALL := $(BUILD)/installed-root
-.PHONY: installed-root-tool
+.PHONY: installed-root-tool installed-root-base
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
+installed-root-base: $(MRD_INSTALL)/kernel.base
+
+# This object must never enter OBJECTS or LIVE_OBJECTS. Keep the template
+# out of the ESP and do not generate boot media or install a sealed image.
+$(MRD_INSTALL)/slot.obj: src/resources/installed_slot.c $(SHELL_CONFIG) $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(CLANG) $(ARCH_FLAGS) $(CFLAGS) -c $< -o $@
+
+$(MRD_INSTALL)/kernel.base: $(OBJECTS) $(MRD_INSTALL)/slot.obj $(SHELL_CONFIG) $(RES_RULES)
+	$(call mrd_link_kernel,$(MRD_INSTALL),/include:os_installed_root_slot_v1 $(MRD_INSTALL)/slot.obj)
 
 $(MRD_INSTALL)/libmeridian_installed_root.rlib: src/resources/installed_root.rs rust-toolchain.toml $(RES_RULES)
 	@mkdir -p '$(@D)'
 	$(RUSTC) --edition=2021 --crate-type=rlib --crate-name meridian_installed_root -D warnings $< -o $@
 
-$(MRD_INSTALL)/mrd-installed-root: src/resources/install_bundle.rs $(MRD_INSTALL)/libmeridian_installed_root.rlib $(RES_RULES)
+$(MRD_INSTALL)/mrd-installed-root: src/resources/install_bundle.rs src/resources/install_pe.rs \
+                                   $(MRD_INSTALL)/libmeridian_installed_root.rlib $(RES_RULES)
 	$(RUSTC) --edition=2021 -D warnings --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib $< -o $@
 
 .PHONY: live-resources mrd-resource-force

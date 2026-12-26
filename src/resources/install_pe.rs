@@ -1,0 +1,63 @@
+// Offline D-029 envelope only. Accept the fixed PE32+ layout of this
+// project's x64 LLD build, not a general executable or an in-memory image.
+use meridian_installed_root::SIZE;
+use std::io;
+
+const PAGE: usize = 4096;
+const ALIGN: usize = 512;
+const MAX_IMAGE: usize = 32 << 20;
+
+fn word(data: &[u8], at: usize) -> usize {
+    u16::from_le_bytes([data[at], data[at + 1]]) as usize
+}
+
+fn dword(data: &[u8], at: usize) -> usize {
+    word(data, at) | (word(data, at + 2) << 16)
+}
+
+fn locate(image: &[u8]) -> Option<usize> {
+    let dos = image.get(..64)?;
+    let pe = dword(dos, 60);
+    if &dos[..2] != b"MZ" || !(64..=PAGE - 24).contains(&pe) { return None; }
+    let coff = image.get(pe..pe + 24)?;
+    let count = word(coff, 6);
+    if &coff[..4] != b"PE\0\0" || word(coff, 4) != 0x8664 || !(1..=96).contains(&count) ||
+       word(coff, 20) != 240 { return None; }
+
+    let table = pe + 24 + 240;
+    let opt = image.get(pe + 24..table)?;
+    let span = dword(opt, 56);
+    let headers = dword(opt, 60);
+    if word(opt, 0) != 0x20b || word(opt, 68) != 10 || dword(opt, 32) != PAGE ||
+       dword(opt, 36) != ALIGN || span > MAX_IMAGE || headers > PAGE ||
+       headers % ALIGN != 0 || table + 40 * count > headers { return None; }
+
+    // Check both spans before using a raw offset. Sections in this profile
+    // occupy consecutive pages and consecutive file-aligned blocks. A
+    // virtual-only tail (notably .data) never advances the file cursor.
+    let mut file = headers;
+    let mut rva = PAGE;
+    let mut found = None;
+    for row in image.get(table..table + 40 * count)?.chunks_exact(40) {
+        let size = dword(row, 8);
+        let raw = dword(row, 16);
+        let offset = dword(row, 20);
+        if size == 0 || size > span || dword(row, 12) != rva { return None; }
+        let pages = size.div_ceil(PAGE) * PAGE;
+        if raw > pages || raw % ALIGN != 0 || offset != (if raw == 0 { 0 } else { file }) ||
+           file + raw > image.len() || rva + pages > span { return None; }
+        if &row[..8] == b".mrdroot" {
+            if found.is_some() || size != SIZE || raw != ALIGN ||
+               dword(row, 36) != 0x4000_0040 { return None; }
+            found = Some(file);
+        }
+        file += raw;
+        rva += pages;
+    }
+    if rva != span { return None; }
+    found
+}
+
+pub fn slot(image: &[u8]) -> io::Result<usize> {
+    locate(image).ok_or_else(|| io::Error::other("expected a deployment PE with one .mrdroot slot"))
+}

@@ -2,16 +2,18 @@
 
 // Offline D-029 producer. The independent plan is data, never a source of
 // paths, program names, command-line options or inferred defaults.
+mod install_pe;
+
 use meridian_installed_root::{Artifact, Deployment, Volume, SIZE, VERSION_BYTES};
 use std::{
     env, fs::{self, File, OpenOptions, Permissions},
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
 };
 
 const RECORD: &str = "installed-root.v1";
-const TEMP: &str = ".installed-root.v1.pending";
+const SEALED: &str = "kernel.sealed";
 const PLAN_MAX: u64 = 512;
 
 fn hex<const N: usize>(text: &str, uuid: bool) -> Option<[u8; N]> {
@@ -33,6 +35,10 @@ fn hex<const N: usize>(text: &str, uuid: bool) -> Option<[u8; N]> {
 
 fn artifact(line: &str, role: &str) -> Option<Artifact> {
     let (count, sha) = line.strip_prefix(role)?.split_once(' ')?;
+    fields(count, sha)
+}
+
+fn fields(count: &str, sha: &str) -> Option<Artifact> {
     if count.starts_with('0') || !count.bytes().all(|v| v.is_ascii_digit()) { return None; }
     Some(Artifact { bytes: count.parse().ok()?, sha256: hex(sha, false)? })
 }
@@ -70,13 +76,25 @@ fn regular(path: &str, bytes: u64) -> io::Result<File> {
     File::open(path)
 }
 
-fn verify_artifact(path: &str, expected: Artifact) -> io::Result<()> {
-    let file = regular(path, expected.bytes)?;
-    let result = Command::new("sha256sum").env("LC_ALL", "C").stdin(file).output()?;
-    let digest = std::str::from_utf8(&result.stdout).ok()
+fn sha256(mut source: impl Read) -> io::Result<[u8; 32]> {
+    let mut child = Command::new("sha256sum").env("LC_ALL", "C")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    // Always close stdin and reap the child, including after an input error.
+    let sent = match child.stdin.take() {
+        Some(mut sink) => io::copy(&mut source, &mut sink),
+        None => Err(io::Error::other("missing sha256sum input pipe")),
+    };
+    let result = child.wait_with_output()?;
+    sent?;
+    if !result.status.success() { return Err(io::Error::other("sha256sum failed")); }
+    std::str::from_utf8(&result.stdout).ok()
         .and_then(|s| s.strip_suffix("  -\n"))
-        .and_then(|s| hex(s, false));
-    if !result.status.success() || digest != Some(expected.sha256) {
+        .and_then(|s| hex(s, false))
+        .ok_or_else(|| io::Error::other("invalid sha256sum result"))
+}
+
+fn verify_artifact(path: &str, expected: Artifact) -> io::Result<()> {
+    if sha256(regular(path, expected.bytes)?)? != expected.sha256 {
         return Err(io::Error::other(format!("{path}: SHA-256 check failed")));
     }
     Ok(())
@@ -92,39 +110,91 @@ fn verify_record(path: &str, expected: &Deployment) -> io::Result<()> {
     Ok(())
 }
 
-fn publish(bytes: &[u8; SIZE], expected: &Deployment) -> io::Result<()> {
+fn publish(path: &str, pending: &str, bytes: &[u8],
+           check: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
     // Require an exclusive workspace. Never truncate an existing file and
     // never publish the name until the private copy has been read back.
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(TEMP)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(pending)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.set_permissions(Permissions::from_mode(0o444))?;
         file.sync_all()?;
         drop(file);
-        verify_record(TEMP, expected)?;
-        fs::hard_link(TEMP, RECORD)
+        check(pending)?;
+        fs::hard_link(pending, path)
     })();
-    result.and(fs::remove_file(TEMP))
+    result.and(fs::remove_file(pending))
 }
 
+// The canonical plan has already bounded the kernel length to 32 MiB.
+fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
+    if receipt.bytes != base.bytes { return Err(io::Error::other("sealed PE length differs from plan")); }
+    let mut file = regular(path, base.bytes)?;
+    if file.metadata()?.mode() & 0o7777 != 0o444 { return Err(io::Error::other("expected read-only PE")); }
+    let mut image = vec![0; base.bytes as usize];
+    file.read_exact(&mut image)?;
+    if sha256(&image[..])? != receipt.sha256 { return Err(io::Error::other("sealed PE SHA-256 check failed")); }
+    let at = install_pe::slot(&image)?;
+    if &image[at..at + SIZE] != record { return Err(io::Error::other("deployment record differs from plan")); }
+
+    // Hash the original file layout, including all padding, without
+    // changing the input or substituting bytes from another PE.
+    let original = image[..at].chain(&[0; SIZE][..]).chain(&image[at + SIZE..]);
+    if sha256(original)? != base.sha256 { return Err(io::Error::other("base PE SHA-256 check failed")); }
+    Ok(())
+}
+
+fn seal(base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
+    let mut image = vec![0; base.bytes as usize];
+    regular("kernel.base", base.bytes)?.read_exact(&mut image)?;
+    let at = install_pe::slot(&image)?;
+    let body = &mut image[at..at + SIZE];
+    if body != [0; SIZE] { return Err(io::Error::other("expected a zero-filled .mrdroot slot")); }
+    body.copy_from_slice(record);
+    let receipt = Artifact { bytes: base.bytes, sha256: sha256(&image[..])? };
+    publish(SEALED, ".kernel.sealed.pending", &image,
+            |path| verify_sealed(path, receipt, base, record))?;
+    let mut out = io::stdout().lock();
+    write!(out, "sealed {} ", receipt.bytes)?;
+    for b in receipt.sha256 { write!(out, "{b:02x}")?; }
+    writeln!(out)
+}
+
+enum Action { Pack, Check, Seal, Verify(Artifact) }
+
 fn run() -> io::Result<()> {
-    let mut args = env::args_os().skip(1);
-    let packing = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
-        (Some("pack"), None) => true,
-        (Some("check"), None) => false,
-        _ => return Err(io::Error::other("usage: mrd-installed-root pack|check < approved.plan")),
+    let usage = || io::Error::other(
+        "usage: mrd-installed-root (pack|check|seal|verify BYTES SHA256) < approved.plan");
+    let args: Vec<_> = env::args_os().skip(1).take(4).collect();
+    let action = match args.as_slice() {
+        [cmd] if cmd == "pack" => Action::Pack,
+        [cmd] if cmd == "check" => Action::Check,
+        [cmd] if cmd == "seal" => Action::Seal,
+        [cmd, count, sha] if cmd == "verify" => {
+            let receipt = fields(count.to_str().ok_or_else(usage)?, sha.to_str().ok_or_else(usage)?);
+            Action::Verify(receipt.ok_or_else(usage)?)
+        }
+        _ => return Err(usage()),
     };
     let mut text = String::new();
     io::stdin().take(PLAN_MAX + 1).read_to_string(&mut text)?;
     if text.len() as u64 > PLAN_MAX { return Err(io::Error::other("plan exceeds 512 bytes")); }
     let expected = plan(&text).ok_or_else(|| io::Error::other("invalid deployment plan syntax"))?;
     let bytes = expected.encode().ok_or_else(|| io::Error::other("invalid version, artifact or volume identity"))?;
-    if !packing { verify_record(RECORD, &expected)?; }
-    verify_artifact("kernel.base", expected.kernel)?;
+    if let Action::Verify(receipt) = action {
+        verify_sealed(SEALED, receipt, expected.kernel, &bytes)?;
+    } else {
+        if matches!(action, Action::Check | Action::Seal) { verify_record(RECORD, &expected)?; }
+        verify_artifact("kernel.base", expected.kernel)?;
+    }
     verify_artifact("early.img", expected.early)?;
     verify_artifact("system.manifest", expected.manifest)?;
-    if packing { publish(&bytes, &expected)?; }
-    Ok(())
+    match action {
+        Action::Pack => publish(RECORD, ".installed-root.v1.pending", &bytes,
+                                |path| verify_record(path, &expected)),
+        Action::Seal => seal(expected.kernel, &bytes),
+        Action::Check | Action::Verify(_) => Ok(()),
+    }
 }
 
 fn main() -> ExitCode {
