@@ -12,6 +12,9 @@ pub mod home_provider;
 #[cfg(os_gpt_copy_diag)]
 mod gpt_copy_diag;
 
+#[cfg(all(os_home_pair, any(not(os_home_provider), os_installed_selection, os_installed_broker)))]
+compile_error!("dual-media HOME requires the isolated HOME provider, never installed selection");
+
 const DISKS: usize = 4;
 const ENTRIES: usize = 128;
 const ROWS: usize = 16;

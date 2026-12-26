@@ -12,6 +12,8 @@ use core::num::NonZeroU32;
 
 mod volume;
 pub use volume::{Device, Fence, Lock, Mount, Partition, Scope};
+#[cfg(os_home_pair)]
+pub use volume::pair::{Drive, HomeIo, Permit, Side};
 use volume::Port;
 
 const DENIED: Error = Error::Rejected(meridian_home::Status::NotPublic as u32);

@@ -7,6 +7,11 @@ use meridian_home::ordered::{
 };
 use meridian_installed_root::Volume;
 
+#[cfg(os_home_pair)]
+pub mod pair;
+#[cfg(os_home_pair)]
+pub use pair::{Fence, Lock};
+
 const LINUX: Guid = [0x0f, 0xc6, 0x3d, 0xaf, 0x84, 0x83, 0x47, 0x72,
                      0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4];
 const ESP: Guid = [0xc1, 0x2a, 0x73, 0x28, 0xf8, 0x1f, 0x11, 0xd2,
@@ -44,6 +49,7 @@ impl Mount {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope { ReadOnly, EmbeddedHome, SeparateHome }
 
+#[cfg(not(os_home_pair))]
 /// From an independently checked, single-device inventory. epoch is
 /// the device's incarnation/change counter (zero is possible), NOT lease.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,8 +60,9 @@ pub struct Fence {
     pub lease: u64, pub scope: Scope,
 }
 
+#[cfg(not(os_home_pair))]
 impl Fence {
-    fn rows(&self) -> impl Iterator<Item = (Partition, Guid)> {
+    fn rows(&self) -> impl Iterator<Item = (Partition, Guid)> + Clone {
         core::iter::once((self.root.partition, LINUX))
             .chain(self.home.map(|h| (h.partition, LINUX)))
             .chain(self.esp.map(|p| (p, ESP)))
@@ -87,10 +94,21 @@ impl Fence {
         }
         true
     }
+}
 
+impl Fence {
     fn bind(&self, m: Mount, location: Location) -> Binding {
         Binding { partuuid: m.partition.id, fs_uuid: m.fs_uuid, blocks: m.partition.blocks,
             location, view: self.view, mount: m.mount, epoch: self.lease }
+    }
+
+    fn output_at(&self, index: u32) -> Option<u32> {
+        match (self.scope, self.home) {
+            (Scope::SeparateHome, Some(h)) => h.partition.at(index),
+            #[cfg(not(os_home_pair))]
+            (Scope::EmbeddedHome, None) => self.root.partition.at(index),
+            _ => None,
+        }
     }
 
     pub(super) fn output(&self) -> Binding {
@@ -109,6 +127,7 @@ pub trait Device {
     fn lock(&mut self) -> Option<Self::Held<'_>>;
 }
 
+#[cfg(not(os_home_pair))]
 /// Synchronous, no retained buffers. Recheck the fence inside the same
 /// exclusion domain as each transfer. Read 1 or 8 sectors; write exactly
 /// 8 aligned sectors only in the granted HOME region. A successful flush
@@ -146,41 +165,7 @@ impl<'a, L: Ledger, D: Lock> Port<'a, L, D> {
     fn live(&mut self) -> bool {
         let Some(o) = self.ledger.current() else { return false; };
         o.serial == self.cursor.serial && o.action == self.action &&
-            self.cursor.check(self.grant, &o) && self.disk.observed() == Some(self.grant.fence)
-    }
-
-    fn sector(&mut self, at: u32, bytes: &mut [u8; 512]) -> bool {
-        at < self.grant.fence.sectors && self.live() && self.disk.read(at, bytes) && self.live()
-    }
-
-    // The existing PARTUUID parser's protective MBR, header and CRC rules.
-    // Compare BOTH complete arrays. Require the exact approved set, all
-    // partition attributes clear. Never derive a transfer address here.
-    pub(super) fn stable(&mut self) -> bool {
-        let f = &self.grant.fence;
-        let last = f.sectors - 1;
-        let (mut a, mut b) = ([0; 512], [0; 512]);
-        if !self.sector(0, &mut a) || protective(&a, last).ok() != Some(true) ||
-            !self.sector(1, &mut a) || !self.sector(last, &mut b) { return false; }
-        let Ok(h) = header(a, last, false) else { return false; };
-        if h.id != f.disk || header(b, last, true).ok().as_ref() != Some(&h) { return false; }
-        let mut crc = u32::MAX;
-        for i in 0..32 {
-            if !self.sector(i + 2, &mut a) || !self.sector(last - 32 + i, &mut b) ||
-                !a.iter().zip(&b).all(|(x, y)| x == y) {
-                return false;
-            }
-            crc = crc32_extend(crc, &a);
-            for (j, row) in a.chunks_exact(128).enumerate() {
-                let slot = i * 4 + j as u32 + 1;
-                match f.rows().find(|(p, _)| p.slot == slot) {
-                    Some((p, kind)) if p.matches(kind, row, &h) => (),
-                    None if empty(row) => (),
-                    _ => return false,
-                }
-            }
-        }
-        !crc == h.checksum && self.live()
+            self.cursor.check(self.grant, &o) && self.bound()
     }
 
     fn catalogue(&self) -> catalogue::View {
@@ -208,6 +193,56 @@ impl<'a, L: Ledger, D: Lock> Port<'a, L, D> {
     pub(super) fn confirmed(&mut self, work: &mut Workspace) -> bool {
         self.gate == Gate::Publish && self.barriers == 8 && self.stable() &&
             self.published(work) && self.stable()
+    }
+}
+
+// Shared by both profiles. Check both complete arrays. The record
+// authorizes the sole set of partitions; the GPT never selects an LBA.
+fn verified(disk: Guid, sectors: u32, rows: impl Iterator<Item = (Partition, Guid)> + Clone,
+            mut read: impl FnMut(u32, &mut [u8; 512]) -> bool) -> bool {
+    if sectors < 68 { return false; }
+    let last = sectors - 1;
+    let (mut a, mut b) = ([0; 512], [0; 512]);
+    if !read(0, &mut a) || protective(&a, last).ok() != Some(true) ||
+        !read(1, &mut a) || !read(last, &mut b) { return false; }
+    let Ok(h) = header(a, last, false) else { return false; };
+    if h.id != disk || header(b, last, true).ok().as_ref() != Some(&h) { return false; }
+    let mut crc = u32::MAX;
+    for i in 0..32 {
+        if !read(i + 2, &mut a) || !read(last - 32 + i, &mut b) ||
+            !a.iter().zip(&b).all(|(x, y)| x == y) {
+            return false;
+        }
+        crc = crc32_extend(crc, &a);
+        for (j, row) in a.chunks_exact(128).enumerate() {
+            let slot = i * 4 + j as u32 + 1;
+            match rows.clone().find(|(p, _)| p.slot == slot) {
+                Some((p, kind)) if p.matches(kind, row, &h) => (),
+                None if empty(row) => (),
+                _ => return false,
+            }
+        }
+    }
+    !crc == h.checksum
+}
+
+#[cfg(not(os_home_pair))]
+impl<L: Ledger, D: Lock> Port<'_, L, D> {
+    fn bound(&mut self) -> bool { self.disk.observed() == Some(self.grant.fence) }
+
+    pub(super) fn stable(&mut self) -> bool {
+        let f = &self.grant.fence;
+        verified(f.disk, f.sectors, f.rows(), |at, bytes| {
+            at < f.sectors && self.live() && self.disk.read(at, bytes) && self.live()
+        }) && self.live()
+    }
+
+    fn fetch(&mut self, _: &Binding, at: u32, out: &mut [u8; 4096]) -> bool {
+        self.live() && self.disk.read(at, out) && self.live()
+    }
+
+    fn submit(&mut self, at: u32, bytes: &[u8; 4096]) -> bool {
+        self.live() && self.disk.write(at, bytes) && self.live()
     }
 
     fn persist(&mut self) -> bool { self.live() && self.disk.flush() && self.live() }
@@ -244,20 +279,20 @@ impl<L: Ledger, D: Lock> Service for Port<'_, L, D> {
 impl<L: Ledger, D: Lock> Exclusive for Port<'_, L, D> {
     fn read(&mut self, id: &Binding, index: u32, out: &mut [u8; 4096]) -> bool {
         let f = &self.grant.fence;
-        let part = if *id == f.output() {
-            f.home.unwrap_or(f.root).partition
+        let sector = if *id == f.output() {
+            f.output_at(index)
         } else if self.gate == Gate::Catalogue && *id == self.catalogue().root {
-            f.root.partition
+            f.root.partition.at(index)
         } else { return false; };
-        let Some(at) = part.at(index) else { return false; };
-        self.live() && self.disk.read(at, out) && self.live()
+        let Some(at) = sector else { return false; };
+        self.fetch(id, at, out)
     }
 
     fn write(&mut self, id: &Binding, index: u32, bytes: &[u8; 4096]) -> bool {
         let f = &self.grant.fence;
         if self.gate != Gate::Publish || self.barriers >= 8 || *id != f.output() { return false; }
-        let Some(at) = f.home.unwrap_or(f.root).partition.at(index) else { return false; };
-        self.live() && self.disk.write(at, bytes) && self.live()
+        let Some(at) = f.output_at(index) else { return false; };
+        self.submit(at, bytes)
     }
 
     fn flush(&mut self, id: &Binding) -> bool {

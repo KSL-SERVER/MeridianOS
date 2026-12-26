@@ -46,3 +46,5 @@ rustc --edition=2021 --crate-type=rlib --crate-name=meridian_provider \
   -Cno-redzone=yes -Cno-vectorize-loops -Cno-vectorize-slp -Ccodegen-units=1 \
   --target=x86_64-unknown-uefi src/kernel/partuuid.rs
 ```
+
+另一种私有编译档见[双盘 B 实验租约](home-pair.md)。它保留上面的前台事务，只读系统盘与唯一 HOME 写盘分离，不改变默认的部署或单盘接口。
