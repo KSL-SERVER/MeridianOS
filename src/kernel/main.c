@@ -20,6 +20,9 @@
 #if OS_PROCESS_TASKS
 #include "process.h"
 #endif
+#if OS_NATIVE_CLOCK_DIAG
+#include "process_native.h"
+#endif
 #if OS_SCHED_TTY_BUDGET
 #include "sched_policy.h"
 #endif
@@ -78,6 +81,64 @@ static void print_memory(void) {
     os_log(" cr3="); os_log_hex(os_page_root()); os_log("\n");
 }
 
+#if OS_NATIVE_CLOCK_DIAG
+/* Explicit boot diagnostic only. Never log an address, register image
+ * or IPC identity. An endpoint failure is local to that clock. */
+static uint64_t clock_jobs[2];
+static bool clock_late;
+
+static void clock_results(void) {
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint64_t pid = clock_jobs[i];
+        if (!pid) continue;
+        const struct os_process_clock_usage_v1 u = os_process_native_clock_usage_v1(pid);
+        const struct os_process_wait_v1 r = os_process_wait_v1(pid, 0);
+        if (r.status == OS_PROCESS_PENDING || r.status == OS_PROCESS_RETRY) continue;
+        clock_jobs[i] = 0;
+        os_log(clock_late ? "NATIVE: clock late pid=" : "NATIVE: clock pid=");
+        os_log_uint(pid);
+        if (r.status) {
+            os_log(" wait="); os_log_uint(r.status);
+        } else {
+            os_log(" timer="); os_log_uint(u.timer);
+            os_log(" resumed="); os_log_uint(u.resumed);
+            os_log(" preempted="); os_log_uint(u.preempted);
+            os_log(" calls="); os_log_uint(u.calls);
+            os_log(" reason="); os_log_uint(r.reason);
+            os_log(" elapsed="); os_log_uint(r.value);
+        }
+        os_log("\n");
+    }
+}
+
+static void sample_clocks(void) {
+    const uint64_t start = os_ticks();
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct os_process_start_v1 r = os_process_native_clock_v1();
+        if (r.status || !r.pid) {
+            os_log("NATIVE: clock slot="); os_log_uint(i);
+            os_log(" create="); os_log_uint(r.status); os_log("\n");
+        } else {
+            clock_jobs[i] = r.pid;
+        }
+    }
+    /* No synthetic ticks or forced worker yields. The console merely
+     * offers its own turn, and polls only after the old stacks detached. */
+    for (unsigned n = 0; n < 128 && (clock_jobs[0] || clock_jobs[1]) &&
+            os_ticks() - start < 5 * OS_TICKS_PER_SECOND; ++n) {
+        os_thread_yield();
+        for (unsigned i = 0; i < 2; ++i)
+            if (!os_process_poll_v1()) break;
+        clock_results();
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!clock_jobs[i]) continue;
+        os_log("NATIVE: clock timeout pid="); os_log_uint(clock_jobs[i]); os_log("\n");
+        clock_late = true; // terminal service still collects any later exit
+    }
+}
+#endif
+
 static struct os_shell shells[OS_CONSOLE_COUNT];
 
 _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal) {
@@ -91,6 +152,9 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
         if (os_timer_poll_v1()) worked = true;
 #if OS_PROCESS_TASKS
         if (os_process_poll_v1()) worked = true;
+#if OS_NATIVE_CLOCK_DIAG
+        if (clock_jobs[0] || clock_jobs[1]) clock_results();
+#endif
 #endif
         if (terminal->poll()) worked = true;
         const unsigned active = terminal->active();
@@ -149,6 +213,9 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
     os_early_proc_boot_v1(info);
 #elif OS_EARLY_ELF
     stage_early_image(info);
+#endif
+#if OS_NATIVE_CLOCK_DIAG
+    sample_clocks();
 #endif
     // Temporary MMIO observations use the scheduler guard, before DMA clients.
     os_iommu_init_v1(info);

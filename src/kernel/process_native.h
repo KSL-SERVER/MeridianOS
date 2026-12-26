@@ -23,4 +23,18 @@ struct os_process_start_v1 os_process_native_prepare_v1(
 enum { OS_PROCESS_NATIVE_EXITED = 0x101 }; /* NOT a wire WAIT reason */
 struct meridian_native_reply_v1 os_process_native_dispatch_v1(struct meridian_native_call_v1 call);
 
+#if OS_NATIVE_GATE
+/* Console supervisor only. Fixed, embedded native v1 clock sampler;
+ * no supplied image, startup data, handles or code pointer. The private
+ * EXITED value is the sampled interval in ticks (>=8; zero on a failed
+ * measurement). These private reasons are not public WAIT codes. */
+enum { OS_PROCESS_NATIVE_UNAVAILABLE = 0x102, OS_PROCESS_NATIVE_FAULT = 0x103 };
+struct os_process_start_v1 os_process_native_clock_v1(void);
+/* Console only, until successful wait; zero if absent. Confirmed user
+ * timers, subsequent verified reentries, turns that switched to another
+ * thread after user expiration, and hardware calls (including EXIT). */
+struct os_process_clock_usage_v1 { uint64_t timer, resumed, preempted, calls; };
+struct os_process_clock_usage_v1 os_process_native_clock_usage_v1(uint64_t pid);
+#endif
+
 #endif

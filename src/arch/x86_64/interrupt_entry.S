@@ -37,6 +37,11 @@ os_interrupt_vectors:
     .endr
 
 .Ldispatch:
+#if OS_NATIVE_GATE
+    # Save *all* GPRs on the task's private RSP0 before any ABI call.
+    testb $3, 24(%rsp)
+    jnz os_x86_native_interrupt_v1
+#endif
     # Interrupted code may be in the middle of any instruction sequence.
     # Save even volatile FP state: interruption is not an ABI call boundary.
     cld

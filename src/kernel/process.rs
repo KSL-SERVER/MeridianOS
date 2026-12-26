@@ -1,7 +1,7 @@
 #![no_std]
 
-// Single-BSP ownership of a private process task. Image pages are never
-// activated here. There is no process principal or kernel address in a
+// Single-BSP ownership of a private process task. Only the optional clock
+// has an execution admission. No process principal or kernel address in a
 // caller-visible result. See process.h for the trusted entry contract.
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
 
@@ -16,6 +16,9 @@ pub mod user_copy;
 #[cfg(all(os_native_context, target_arch = "x86_64"))]
 #[path = "../arch/x86_64/native_context.rs"]
 mod native_arch;
+#[cfg(all(os_native_gate, target_arch = "x86_64"))]
+#[path = "../arch/x86_64/native_frame.rs"]
+pub mod native_frame;
 
 const CAPACITY: usize = 4;
 const SUPERVISOR: u64 = 0; // Permanent console only, not a process ID.
@@ -67,6 +70,8 @@ extern "C" {
     fn os_user_space_destroy_v1(space: Space) -> bool;
     #[cfg(os_native_context)]
     fn os_user_space_native_start_v1(space: Space, owner: *const c_void, reaper: *const c_void) -> u64;
+    #[cfg(os_native_gate)]
+    fn os_user_space_native_clock_start_v1(space: Space, owner: *const c_void, reaper: *const c_void) -> u64;
     #[cfg(os_native_context)]
     fn os_user_space_native_release_v1(space: Space, reaper: *const c_void) -> bool;
     fn os_panic(why: *const c_char) -> !;
@@ -84,6 +89,10 @@ struct Record {
     entry: Option<Entry>, reason: u32, value: u32,
     #[cfg(os_native_context)]
     native_bytes: u32, // zero unless the v1 record was committed to this space
+    #[cfg(os_native_gate)]
+    clock: bool, // explicit admission, never inferred from a name, ELF or callback
+    #[cfg(os_native_gate)]
+    usage: process_native::Usage,
     #[cfg(os_service_tasks)]
     service: process_service::Binding,
 }
@@ -99,6 +108,10 @@ const EMPTY: Record = Record {
     pid: 0, parent: 0, task: 0, principal: 0, space: 0, entry: None, reason: 0, value: 0,
     #[cfg(os_native_context)]
     native_bytes: 0,
+    #[cfg(os_native_gate)]
+    clock: false,
+    #[cfg(os_native_gate)]
+    usage: process_native::Usage::EMPTY,
     #[cfg(os_service_tasks)]
     service: process_service::Binding::new(core::ptr::null()),
 };
@@ -199,6 +212,11 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
     let Some(parent) = g.caller() else { return err(CONTEXT); };
     if !owner.is_null() && !g.supervisor { return err(CONTEXT); }
     if entry.is_none() || data.is_null() || bytes == 0 { return err(INVALID); }
+    #[cfg(os_native_gate)]
+    let clock = input.as_ref().is_some_and(|v| v.clock);
+    #[cfg(os_native_gate)]
+    if clock && (!g.supervisor || !owner.is_null() || data != native_arch::CLOCK.as_ptr() ||
+                 bytes != native_arch::CLOCK.len()) { return err(CONTEXT); }
     let s = g.store();
     let Some(pid) = s.issued.checked_add(1) else { return err(LIMIT); };
     let Some((i, slot)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.pid == 0)
@@ -233,13 +251,20 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
     #[cfg(os_native_context)]
     let task = if native_bytes == 0 { os_scheduler_process_start_v1() } else {
         let sealed = process_native::sealed(i, created.space.token);
-        os_user_space_native_start_v1(created.space, sealed.owner, reaper(i))
+        let publish = os_user_space_native_start_v1;
+        #[cfg(os_native_gate)]
+        let publish = if clock { os_user_space_native_clock_start_v1 } else { publish };
+        publish(created.space, sealed.owner, reaper(i))
     };
     if task == 0 { return rollback(THREAD); }
     *slot = Record { pid, parent, task, principal: peer.token, space: created.space.token,
                      entry, reason: NO_RETURN, value: 0,
                      #[cfg(os_native_context)]
                      native_bytes,
+                     #[cfg(os_native_gate)]
+                     clock,
+                     #[cfg(os_native_gate)]
+                     usage: process_native::Usage::EMPTY,
                      #[cfg(os_service_tasks)]
                      service: process_service::Binding::new(owner) };
     s.issued = pid;

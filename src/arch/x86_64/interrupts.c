@@ -7,6 +7,9 @@
 #include "apic.h"
 #include "clock.h"
 #include "interrupt_frame.h"
+#if OS_NATIVE_GATE
+#include "native_gate.h"
+#endif
 #include "pic.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -36,13 +39,19 @@ _Static_assert(sizeof(struct interrupt_frame) == 56 &&
 
 static uint64_t gdt[] = {
     0, 0x00af9a000000ffffULL, 0x00cf92000000ffffULL, 0, 0,
-#if OS_EARLY_RUN
+#if OS_EARLY_RUN || OS_NATIVE_GATE
     0x00cff2000000ffffULL, 0x00affa000000ffffULL, /* user data, long code */
 #endif
 };
 static struct task_state tss;
 static _Alignas(16) uint8_t fault_stack[16384];
 static _Alignas(16) struct gate idt[256];
+#if OS_NATIVE_GATE
+/* In particular a nonmaskable arrival in the SYSCALL stack-pivot
+ * window must not use the interrupted RSP even though CS is now 0x08. */
+static _Alignas(16) uint8_t emergency[3][16384];
+static const uint8_t special[3] = {1, 2, 18}; // #DB, NMI, #MC; #DF already uses IST1
+#endif
 
 extern void os_x86_fp_init_v1(void);
 extern void os_load_gdt(const struct table_ptr *table);
@@ -68,6 +77,12 @@ void os_interrupts_prepare(void) {
             .offset_high = (uint32_t)(handler >> 32)
         };
     }
+#if OS_NATIVE_GATE
+    for (unsigned i = 0; i < 3; ++i) {
+        tss.ist[i + 1] = (uintptr_t)(emergency[i] + sizeof emergency[i]);
+        idt[special[i]].ist = (uint8_t)(i + 2);
+    }
+#endif
     const struct table_ptr gdtr = {sizeof gdt - 1, (uintptr_t)gdt};
     const struct table_ptr idtr = {sizeof idt - 1, (uintptr_t)idt};
     os_load_gdt(&gdtr);
@@ -228,6 +243,41 @@ void os_x86_early_gate_v1(uintptr_t top, bool arm) {
 }
 #endif
 
+#if OS_NATIVE_GATE
+/* No DPL3 software-interrupt vector. Validate the installed descriptors
+ * rather than assuming the boot-time private copies still own the CPU. */
+bool os_x86_native_stack_v1(uintptr_t top, bool attach) {
+    if (!top || top % 16 || tss.rsp[0] != (attach ? 0 : top)) return false;
+    if (attach) {
+        const uint64_t fixed = ~(UINT64_C(1) << 40); // CPU may set accessed
+        if ((gdt[1] & fixed) != 0x00af9a000000ffffULL ||
+            (gdt[2] & fixed) != 0x00cf92000000ffffULL ||
+            (gdt[5] & fixed) != 0x00cff2000000ffffULL ||
+            (gdt[6] & fixed) != 0x00affa000000ffffULL) return false;
+        struct table_ptr gdtr, idtr;
+        uint16_t tr, ldt;
+        __asm__ volatile("sgdt %0; sidt %1; str %2; sldt %3"
+                         : "=m"(gdtr), "=m"(idtr), "=r"(tr), "=r"(ldt));
+        if (gdtr.address != (uintptr_t)gdt || gdtr.limit != sizeof gdt - 1 ||
+            idtr.address != (uintptr_t)idt || idtr.limit != sizeof idt - 1 ||
+            tr != 0x18 || ldt || tss.io_map != sizeof tss ||
+            idt[8].ist != 1 || tss.ist[0] != (uintptr_t)(fault_stack + sizeof fault_stack))
+            return false;
+        for (unsigned i = 0; i < 256; ++i)
+            if (idt[i].type != 0x8e || idt[i].selector != 8) return false;
+        for (unsigned i = 0; i < 3; ++i)
+            if (tss.ist[i + 1] != (uintptr_t)(emergency[i] + sizeof emergency[i]) ||
+                idt[special[i]].ist != i + 2) return false;
+    }
+    tss.rsp[0] = attach ? top : 0;
+    return true;
+}
+
+bool os_x86_native_debug_frame_v1(const struct os_x86_native_frame_v1 *f) {
+    return (uintptr_t)f == tss.ist[1] - sizeof *f && f->trap.vector == 1;
+}
+#endif
+
 static _Noreturn void exception(const struct interrupt_frame *frame) {
     uint64_t cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
@@ -272,34 +322,49 @@ static uint32_t keyboard_irq(void *owner, uint32_t line) {
     return OS_IRQ_HANDLED;
 }
 
-/* Called only by interrupt_entry.S with interrupts disabled. */
-void os_interrupt_dispatch(const struct interrupt_frame *frame) {
+/* IRQs masked. An ordinary native trap is delivered here only after
+ * restoring the kernel root and disconnecting the privilege stack. */
+static bool deliver_timer_or_irq(const struct interrupt_frame *frame, bool *confirmed) {
     uint64_t v = frame->vector;
     bool apic = os_apic_active_v1();
-    if (apic && v == APIC_SPURIOUS) return; // no ISR entry, no EOI
+    if (apic && v == APIC_SPURIOUS) return false; // no ISR entry, no EOI
     bool isa = v >= ISA_VECTOR && v < ISA_VECTOR + ISA_LINES;
     if (!isa && !(apic && v >= APIC_POOL && v < APIC_POOL + APIC_COUNT))
         exception(frame);
 
     uint32_t line;
     if (apic) {
-        if (!os_apic_in_service_v1((uint32_t)v)) return;
+        if (!os_apic_in_service_v1((uint32_t)v)) return false;
         // Never infer a device from the old masked ISA vector. A real
         // unowned interrupt still needs EOI, but cannot run an owner.
         line = os_irq_resolve_v1((uint32_t)v);
     } else {
         line = (uint32_t)(v - ISA_VECTOR);
-        if (!os_pic_begin_v1(line)) return;
+        if (!os_pic_begin_v1(line)) return false;
     }
     bool handled = line != UINT32_MAX && os_irq_dispatch_v1(line);
     if (apic) os_apic_end_v1();
     else os_pic_end_v1(line);
-    /* No controller service is outstanding when the interrupted stack is parked.
-     * Only preempt the current kernel CS with an interruptible return frame;
-     * the early CPL3 call has a separate RSP0 and a finite IRQ budget. */
-    if (handled && line == IRQ_TIMER && frame->cs == 0x08 && (frame->rflags & (1u << 9)))
+    if (confirmed) *confirmed = handled; // only after the controller EOI
+    return handled && line == IRQ_TIMER;
+}
+
+/* No controller service remains outstanding at either scheduler hook. */
+void os_interrupt_dispatch(const struct interrupt_frame *frame) {
+    if (deliver_timer_or_irq(frame, NULL) && frame->cs == 0x08 && (frame->rflags & (1u << 9)))
         os_scheduler_tick_v1();
 }
+
+#if OS_NATIVE_GATE
+extern void os_scheduler_native_tick_v1(void);
+bool os_x86_native_irq_v1(const struct interrupt_frame *frame, bool *confirmed) {
+    if (frame->cs != X86_NATIVE_CODE) os_panic("native IRQ origin");
+    *confirmed = false;
+    if (!deliver_timer_or_irq(frame, confirmed)) return false;
+    os_scheduler_native_tick_v1();
+    return true;
+}
+#endif
 
 void os_interrupts_disable(void) {
     __asm__ volatile("cli" ::: "memory");

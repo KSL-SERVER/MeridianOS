@@ -1,5 +1,6 @@
-// Private pre-entry path. The trusted caller supplies immutable kernel
-// snapshots, never user addresses. No user instruction can reach this code.
+// Trusted preparation takes immutable kernel snapshots, never user
+// addresses. The optional built-in has a distinct admission and enters
+// the shared word dispatcher only after its hardware gate disconnected.
 use core::{mem::size_of, ptr};
 use super::{create, Entry, Guard, Record, Space, Start, IMAGE, INVALID, NO_RETURN};
 use super::native_arch::Layout;
@@ -48,7 +49,11 @@ fn layout(space: Space, bytes: u32) -> Option<Layout> {
     Layout::new(info.entry, info.stack_top, info.stack_pages, bytes)
 }
 
-pub(super) struct Input { start: *const u8, bytes: u32 }
+pub(super) struct Input {
+    start: *const u8, bytes: u32,
+    #[cfg(os_native_gate)]
+    pub(super) clock: bool,
+}
 // Avoid placing a 4160-byte temporary on each short kernel worker stack.
 // The ledger guard excludes other producers and no borrow crosses dispatch.
 pub(super) struct Scratch([u8; CAPACITY]);
@@ -98,7 +103,11 @@ pub unsafe extern "C" fn os_process_native_prepare_v1(
     image: *const u8, bytes: usize, start: *const u8, start_bytes: u32,
     continuation: Option<Entry>,
 ) -> Start {
-    create(image, bytes, continuation, ptr::null(), Some(Input { start, bytes: start_bytes }))
+    create(image, bytes, continuation, ptr::null(), Some(Input {
+        start, bytes: start_bytes,
+        #[cfg(os_native_gate)]
+        clock: false,
+    }))
 }
 
 // Only a prepared, running, non-service worker. Neither arguments nor the
@@ -122,9 +131,15 @@ pub(super) fn current_layout() -> Option<Layout> {
 
 #[no_mangle]
 pub extern "C" fn os_process_native_dispatch_v1(call: wire::Call) -> wire::Reply {
+    dispatch(call, false)
+}
+
+fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     let error = |status: u32| wire::Reply { status: u64::from(status), value: 0 };
     let Some(mut g) = Guard::enter() else { return error(wire::DENIED); };
     let Some((r, _)) = current(&mut g) else { return error(wire::DENIED); };
+    #[cfg(os_native_gate)]
+    if r.clock != _gate { return error(wire::DENIED); }
     let plan = unsafe { os_native_decode_v1(call) };
     if plan.status != wire::OK { return error(plan.status); }
     let value = match plan.operation {
@@ -141,4 +156,93 @@ pub extern "C" fn os_process_native_dispatch_v1(call: wire::Call) -> wire::Reply
         _ => return error(wire::UNAVAILABLE),
     };
     wire::Reply { status: 0, value }
+}
+
+#[cfg(os_native_gate)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct Usage { timer: u64, resumed: u64, preempted: u64, calls: u64 }
+#[cfg(os_native_gate)]
+impl Usage {
+    pub(super) const EMPTY: Self = Self { timer: 0, resumed: 0, preempted: 0, calls: 0 };
+}
+
+#[cfg(os_native_gate)]
+mod clock {
+    use super::*;
+    use crate::{invariant, native_arch::CLOCK, native_frame::{self, Frame}};
+    const UNAVAILABLE: u32 = 0x102;
+    const FAULT: u32 = 0x103;
+    extern "C" {
+        fn os_user_space_native_turn_v1(space: Space, task: u64, frame: &mut Frame) -> u32;
+        fn os_scheduler_native_switches_v1() -> u64;
+    }
+
+    // No image or callback parameter. Only this registration can set the
+    // execution bit. The generic preparation path never inherits it.
+    #[no_mangle]
+    pub extern "C" fn os_process_native_clock_v1() -> Start {
+        static ARGS: &[u8] = b"\x01\0\x0f\0\x01\0\0\0\x05\0clock";
+        let input = Input { start: ARGS.as_ptr(), bytes: ARGS.len() as u32, clock: true };
+        unsafe { create(CLOCK.as_ptr(), CLOCK.len(), Some(run), ptr::null(), Some(input)) }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn os_process_native_clock_usage_v1(pid: u64) -> Usage {
+        let Some(mut g) = Guard::enter() else { return Usage::EMPTY; };
+        if !g.supervisor || pid == 0 { return Usage::EMPTY; }
+        g.store().slots.iter().find(|r| r.pid == pid && r.clock && r.parent == crate::SUPERVISOR)
+            .map_or(Usage::EMPTY, |r| r.usage)
+    }
+
+    fn guard() -> Guard { Guard::enter().unwrap_or_else(|| invariant()) }
+
+    fn stop(reason: u32) -> ! {
+        let mut g = guard();
+        let Some(r) = g.bound() else { invariant(); };
+        if !r.clock || r.reason != NO_RETURN { invariant(); }
+        r.reason = reason;
+        r.value = 0;
+        drop(g);
+        unsafe { os_thread_exit() }
+    }
+
+    unsafe extern "C" fn run() -> u32 {
+        let mut g = guard();
+        let Some((r, layout)) = current(&mut g) else { drop(g); stop(UNAVAILABLE); };
+        if !r.clock { invariant(); }
+        let mut frame = layout.first_frame();
+        let mut pending_timer = false;
+        drop(g);
+        loop {
+            let mut g = guard();
+            let task = g.task;
+            let Some((i, r)) = g.store().slots.iter().enumerate().find(|(_, r)| r.task == task)
+                else { invariant(); };
+            if !r.clock || r.reason != NO_RETURN || r.entry.is_some() || !r.owned_by(ptr::null()) ||
+                !valid_size(r.native_bytes) || r.pid == 0 || r.principal == 0 { invariant(); }
+            let space = sealed(i, r.space);
+            // No store borrow across execution. The guard pins this worker
+            // until the HAL returns and the manager revokes activation.
+            let result = os_user_space_native_turn_v1(space, task, &mut frame);
+            // Count a resume only after the next verified user trap, not
+            // merely because a kernel thread was selected to run.
+            if matches!(result, native_frame::CALL | native_frame::INTERRUPT | native_frame::TIMER) {
+                let Some(r) = g.bound() else { invariant(); };
+                let u = &mut r.usage;
+                if pending_timer { u.resumed = u.resumed.saturating_add(1); }
+                pending_timer = result == native_frame::TIMER;
+                if pending_timer { u.timer = u.timer.saturating_add(1); }
+                if result == native_frame::CALL { u.calls = u.calls.saturating_add(1); }
+                u.preempted = os_scheduler_native_switches_v1();
+            }
+            drop(g); // an expired user turn can dispatch here, never on RSP0
+            match result {
+                native_frame::CALL => frame.reply(dispatch(frame.words(), true)),
+                native_frame::INTERRUPT | native_frame::TIMER => (),
+                native_frame::FAULT => stop(FAULT),
+                _ => stop(UNAVAILABLE),
+            }
+        }
+    }
 }

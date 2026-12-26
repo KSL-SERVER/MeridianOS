@@ -1,6 +1,6 @@
 #![no_std]
 
-// Single-BSP management of inactive spaces. The optional early HAL holds
+// Single-BSP management of staged and leased spaces. The optional early HAL holds
 // a preemption guard with no live Rust borrow until the kernel root returns.
 // A caller cannot supply a segment plan, select frames or edit mappings.
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of, ptr};
@@ -13,6 +13,9 @@ use user_copy::Placement;
 #[cfg(target_arch = "x86_64")]
 #[path = "../arch/x86_64/user_tables.rs"]
 mod arch;
+#[cfg(all(os_native_gate, target_arch = "x86_64"))]
+#[path = "../arch/x86_64/native_frame.rs"]
+pub mod native_frame;
 
 const SPACES: usize = 4;
 const IMAGE_PAGES: usize = 64;
@@ -51,6 +54,8 @@ struct Slot {
     task: u64, // nonzero pins this generation until the scheduler retires its stack
     #[cfg(os_native_context)]
     reaper: *const c_void, // private ledger slot; not a scheduler or staging identity
+    #[cfg(os_native_gate)]
+    admitted: bool, // generic prepared callbacks remain non-executable
 }
 enum Access {
     Staging, Read,
@@ -59,7 +64,11 @@ enum Access {
     #[cfg(os_native_context)]
     Reclaim(*const c_void),
 }
-struct Store { issued: u64, slots: [Slot; SPACES] }
+struct Store {
+    issued: u64, slots: [Slot; SPACES],
+    #[cfg(os_native_gate)]
+    active: Handle, // one BSP turn only, never carried into dispatch
+}
 
 struct Bsp(UnsafeCell<Store>);
 // SAFETY: all calls hold the BSP preemption guard; IRQ/NMI handlers never
@@ -67,12 +76,16 @@ struct Bsp(UnsafeCell<Store>);
 unsafe impl Sync for Bsp {}
 static BSP: Bsp = Bsp(UnsafeCell::new(Store {
     issued: 0,
+    #[cfg(os_native_gate)]
+    active: NONE,
     slots: [const { Slot {
         handle: NONE, map: arch::Map::empty(), entry: 0, loads: 0,
         #[cfg(os_native_context)]
         task: 0,
         #[cfg(os_native_context)]
         reaper: ptr::null(),
+        #[cfg(os_native_gate)]
+        admitted: false,
     } }; SPACES],
 }));
 
@@ -96,6 +109,8 @@ unsafe fn guarded<T>(f: impl FnOnce(&mut Store) -> Result<T, u32>) -> Result<T, 
 impl Store {
     unsafe fn find(&mut self, handle: Handle, _access: Access) -> Result<&mut Slot, u32> {
         if handle.token == 0 { return Err(CONTEXT); }
+        #[cfg(os_native_gate)]
+        if self.active != NONE { return Err(CONFLICT); }
         let slot = self.slots.iter_mut().find(|s| s.handle == handle).ok_or(CONTEXT)?;
         #[cfg(os_native_context)]
         match (slot.task, _access) {
@@ -162,6 +177,8 @@ unsafe fn destroy(handle: Handle, access: Access) -> bool {
         slot.map.discard();
         #[cfg(os_native_context)]
         { slot.task = 0; slot.reaper = ptr::null(); }
+        #[cfg(os_native_gate)]
+        { slot.admitted = false; }
         slot.entry = 0;
         slot.loads = 0;
         slot.handle = NONE;
@@ -191,6 +208,19 @@ extern "C" {
 pub unsafe extern "C" fn os_user_space_native_start_v1(
     handle: Handle, owner: *const c_void, reaper: *const c_void,
 ) -> u64 {
+    start(handle, owner, reaper, false)
+}
+
+#[cfg(os_native_gate)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_clock_start_v1(
+    handle: Handle, owner: *const c_void, reaper: *const c_void,
+) -> u64 {
+    start(handle, owner, reaper, true)
+}
+
+#[cfg(os_native_context)]
+unsafe fn start(handle: Handle, owner: *const c_void, reaper: *const c_void, _clock: bool) -> u64 {
     if owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
         reaper == handle.owner || !os_thread_can_park_v1() { return 0; }
     let Ok(slot) = (&mut *BSP.0.get()).find(handle, Access::Staging) else { return 0; };
@@ -200,6 +230,8 @@ pub unsafe extern "C" fn os_user_space_native_start_v1(
         slot.handle = sealed;
         slot.task = task;
         slot.reaper = reaper;
+        #[cfg(os_native_gate)]
+        { slot.admitted = _clock; }
     }
     task
 }
@@ -214,6 +246,41 @@ pub unsafe extern "C" fn os_user_space_native_current_v1(handle: Handle, task: u
         let slot = s.find(handle, Access::Current(task))?;
         Ok(slot.map.placement(slot.entry))
     }).unwrap_or_default()
+}
+
+// The clock worker calls under its single guard. Its private frame stays
+// on that worker's kernel stack. No reference into the manager survives
+// activation, no callback runs under a user root, and the HAL disconnects
+// and restores the kernel root before reporting the saved frame.
+#[cfg(os_native_gate)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_turn_v1(
+    handle: Handle, task: u64, state: &mut native_frame::Frame,
+) -> u32 {
+    use native_frame::{CALL, FAULT, INTERRUPT, TIMER, UNAVAILABLE};
+    if !os_thread_can_park_v1() { return UNAVAILABLE; }
+    let root = {
+        let store = &mut *BSP.0.get();
+        let Ok(slot) = store.find(handle, Access::Current(task)) else { return UNAVAILABLE; };
+        if !slot.admitted { return UNAVAILABLE; }
+        let Some(root) = slot.map.resume_root(state) else { return FAULT; };
+        store.active = handle;
+        root
+    };
+    let result = arch::os_x86_native_turn_v1(root, state);
+    let store = &mut *BSP.0.get();
+    if store.active != handle || !os_thread_can_park_v1() {
+        os_panic(c"native turn ownership".as_ptr());
+    }
+    store.active = NONE;
+    // Recheck task, owner, generation, actual protected kernel root and
+    // all mappings before delivering a single word to the dispatcher.
+    let Ok(slot) = store.find(handle, Access::Current(task)) else { return UNAVAILABLE; };
+    match result {
+        INTERRUPT | TIMER | CALL if slot.admitted && slot.map.resume_root(state) == Some(root) => result,
+        UNAVAILABLE => UNAVAILABLE,
+        _ => FAULT,
+    }
 }
 
 // Console after detachment or an owning wait retry, under the ledger guard.

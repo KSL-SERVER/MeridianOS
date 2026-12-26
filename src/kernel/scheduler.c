@@ -42,6 +42,10 @@ struct thread {
 #if OS_NATIVE_CONTEXT
     struct os_user_space_v1 native; /* identity only; no page-table address */
 #endif
+#if OS_NATIVE_GATE
+    uint64_t native_switches;
+    bool native_expired; /* this guard's slice ended on a confirmed user tick */
+#endif
     struct thread *waiter;
     union {
         const void *queue;      /* PARKED, and during a queue handoff */
@@ -332,12 +336,16 @@ static void dispatch_locked(enum state leaving, bool preempt) {
     }
     check_stack(next);
 #if OS_NATIVE_CONTEXT
-    /* No ordinary user-root switch exists yet. A native lease can move
-     * between stacks only on the protected kernel root. Never run an IRQ
+    /* A native lease can move between stacks only after returning to
+     * the protected kernel root and worker stack. Never run an IRQ
      * through the Rust slot store or pass a user root to the next task. */
     if ((old->native.token && !on_stack(old, (uintptr_t)&old)) ||
         ((old->native.token || next->native.token) && !os_arch_user_kernel_root_v1()))
         os_panic("native handoff outside kernel context");
+#endif
+#if OS_NATIVE_GATE
+    if (preempt && old->native_expired && old->native_switches != UINT64_MAX)
+        ++old->native_switches; // next != old, not merely a scheduler visit
 #endif
     if (preempt) ++old->preemptions;
     ++next->dispatches;
@@ -374,8 +382,29 @@ static bool step_locked(uint32_t event) {
     const uint32_t action = os_slice_turn_v1(&current->slice, event, &current->charged);
     if (action == SLICE_DISPATCH || (action == SLICE_CHECK_MUTEX && !mutex_budget_locked()))
         dispatch_locked(READY, true);
+#if OS_NATIVE_GATE
+    if (event == SLICE_RELEASE && !current->slice.depth) current->native_expired = false;
+#endif
     return action != SLICE_INVALID;
 }
+
+#if OS_NATIVE_GATE
+/* Only after EOI, on the original worker stack and kernel root. Do not
+ * credit a kernel tick that happened to expire before the user IRQ.
+ * The release of this guard, not the interrupt handler, can dispatch. */
+void os_scheduler_native_tick_v1(void) {
+    const struct thread *t = current;
+    if (os_arch_interrupts_enabled() || !t || !t->native.token || t->slice.depth != 1 ||
+        t->state != RUNNING || !on_stack(t, (uintptr_t)&t) || !os_arch_user_kernel_root_v1())
+        os_panic("native timer ownership");
+    current->native_expired = t->slice.remaining == 1;
+    os_scheduler_tick_v1();
+}
+
+uint64_t os_scheduler_native_switches_v1(void) {
+    return os_thread_can_park_v1() && current->native.token ? current->native_switches : 0;
+}
+#endif
 
 void os_scheduler_tick_v1(void) {
     /* Before scheduler initialization ticks only advance the clock. An IRQ

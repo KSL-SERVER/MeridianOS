@@ -26,6 +26,8 @@ const _: () = assert!(STACK_PAGES + 2 <= COUNT && TABLES <= COUNT);
 extern "C" {
     // Returns zero unless *the kernel* is current with NXE and WP active.
     fn os_arch_user_kernel_root_v1() -> u64;
+    #[cfg(os_native_gate)]
+    pub(super) fn os_x86_native_turn_v1(root: u64, state: &mut super::native_frame::Frame) -> u32;
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +108,16 @@ impl Map {
     #[cfg(os_native_context)]
     pub(super) fn placement(&self, entry: u64) -> super::Placement {
         super::Placement { entry, top: STACK_TOP, pages: STACK_PAGES as u32, reserved: 0 }
+    }
+
+    // Only immediately after intact(). A saved RIP must be in an owned
+    // executable, read-only leaf, RSP inside the checked guarded stack.
+    #[cfg(os_native_gate)]
+    pub(super) fn resume_root(&self, state: &super::native_frame::Frame) -> Option<u64> {
+        if !(STACK_LOW..=STACK_TOP).contains(&state.rsp) { return None; }
+        let page = state.rip & !(PAGE - 1);
+        self.leaves.iter().any(|p| p.va == page &&
+            p.entry & (NX | WRITE | USER | PRESENT) == USER | PRESENT).then_some(self.root)
     }
 
     pub(super) fn info(&self, entry: u64, loads: u32) -> Info {

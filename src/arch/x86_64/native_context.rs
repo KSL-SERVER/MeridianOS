@@ -51,3 +51,32 @@ impl Layout {
 pub extern "C" fn os_x86_native_initial_v1() -> Initial {
     super::process_native::current_layout().map(Layout::initial).unwrap_or(Initial::EMPTY)
 }
+
+#[cfg(os_native_gate)]
+pub(super) static CLOCK: &[u8] = include_bytes!(env!("MERIDIAN_NATIVE_CLOCK"));
+
+#[cfg(os_native_gate)]
+impl Layout {
+    pub(super) fn first_frame(self) -> super::native_frame::Frame {
+        super::native_frame::Frame {
+            fx: unsafe { os_x86_clean_fx_v1 },
+            r15: 0, r14: 0, r13: 0, r12: 0, r11: 0, r10: 0, r9: 0, r8: 0,
+            rdi: self.sp, rsi: 0, rbp: 0, rbx: 0, rdx: 0, rcx: 0, rax: 0,
+            vector: 0, error: 0, rip: self.ip, cs: 0x33, flags: 0x202, rsp: self.sp, ss: 0x2b,
+        }
+    }
+}
+
+#[cfg(os_native_gate)]
+impl super::native_frame::Frame {
+    pub(super) fn words(&self) -> super::native_values::wire::Call {
+        super::native_values::wire::Call {
+            selector: self.rax, a: self.rdi, b: self.rsi, c: self.rdx, d: self.r10,
+        }
+    }
+    pub(super) fn reply(&mut self, reply: super::native_values::wire::Reply) {
+        self.rax = reply.status;
+        self.rdx = reply.value;
+        self.flags &= !0x400; // DF clear on syscall return, not on IRQ resume
+    }
+}
