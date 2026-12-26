@@ -93,7 +93,7 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   `-` 表示没有能力链，`malformed`、`unsupported` 和 `unavailable` 分别表示链异常、布局不支持和无法可靠读取。
 - `pci tree` 按总线、设备、功能号列出直接父桥与桥层数。总线 0 显示 `parent=root depth=0`；快照超过 256 个功能或桥路由不符合受控布局时显示 `parent=unknown`，不影响原 `pci` 枚举。
 
-  额外诊断可用 `make VIRTIO_STATE_DIAG=1` 独立编入（需 `SHELL_TOOLS=1`，默认不编入且原命令输出不变）。对枚举中的 Virtio-blk 1001/1042，启用后 `pci tree` 附加已记录的启动和队列状态：`queue-bound` 指传统队列已建立且未被停用，不是新做的活性检查；`queue-stopped` 指曾建立、随后被驱动停用，即使原 I/O 保留仍会显示。拒绝原因限已观察到的只读、容量，或失败发生在配置缓存前/后；现代-only 未支持，DMA 策略跳过和库存超限分别显示。没找到通过原探测复核的记录时显示 `unobserved`；无匹配行只说明这次 PCI 枚举未见支持的 ID。追加状态从缓存读，不探测设备、不读盘也不输出额外地址或序列号，不据此判断 DATA 可挂载或盘可写。
+  额外诊断可用 `make VIRTIO_STATE_DIAG=1` 独立编入（需 `SHELL_TOOLS=1`，默认不编入且原命令输出不变）。对枚举中的 Virtio-blk 1001/1042，启用后 `pci tree` 附加已记录的启动和队列状态：`queue-bound` 指传统队列已建立且未被停用，不是新做的活性检查；`queue-stopped` 指曾建立、随后被驱动停用，即使原 I/O 保留仍会显示。只读资料盘也可为 `queue-bound`；`rejected-read-only` 指只读介质不在允许的资料盘容量范围内。其余拒绝原因限容量，或失败发生在配置缓存前/后；现代-only 未支持，DMA 策略跳过和库存超限分别显示。没找到通过原探测复核的记录时显示 `unobserved`；无匹配行只说明这次 PCI 枚举未见支持的 ID。追加状态从缓存读，不探测设备、不读盘也不输出额外地址或序列号，不据此判断 DATA 可挂载或盘可写。
 
   独立启用 `make AHCI_STATE_DIAG=1`（默认关闭，需 `AHCI=1 SHELL_TOOLS=1`）可在 AHCI PCI 行查看缓存的控制器调查/隔离、DMA 跳过和 ATA 端口状态。只显示现有记录的端口；`none-recorded` 并不证明物理无盘，ATAPI 等设备也可能不在此清单。端口 `unconfirmed` 是未记录到可接受的 IDENTIFY，`online` 是已有 IDENTIFY 且未停用，`stopped` 是曾确认后来停用。`online-no-flush` 仅说明未记录到 FLUSH 能力，并不代表盘是只读。输出不发 PCI/ATA 命令、不读取新 MMIO 或磁盘、不披露序列，不是实时活性、访问许可或容量/安装判定。
 
@@ -232,7 +232,7 @@ make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 IN
 
 ### 可选的 MBR 与 EBR 只读检查
 
-`make MBR_CHAIN_DIAG=1` 仅在 Live 镜像编入 [内核检查接口](../include/os/mbr_diag.h)，需要 `SHELL_TOOLS=1`，默认关闭。受信任的 BSP 控制台调用方必须从现有清单显式提供一个非系统、未挂载、受保护的普通资料盘；支持已绑定的传统 Virtio/AHCI 现有 512 字节寻址路径。原驱动拒绝的容量、设备或只读特性不会因本接口改变。普通安装映像、原 `disk` 菜单与 `disk partuuid` 不改。
+`make MBR_CHAIN_DIAG=1` 仅在 Live 镜像编入 [内核检查接口](../include/os/mbr_diag.h)，需要 `SHELL_TOOLS=1`，默认关闭。受信任的 BSP 控制台调用方必须从现有清单显式提供一个非系统、未挂载、受保护的普通资料盘；支持已绑定的传统 Virtio/AHCI 现有 512 字节寻址路径。沿用驱动的容量、设备和介质只读限制。普通安装映像、原 `disk` 菜单与 `disk partuuid` 不改。
 
 开启时，`help disk` 会列出 `disk mbr <1..4>`。数字是本次启动中普通 `disk` 清单当前显示的编号，不是持久标识；命令没有默认目标，也不会进入旧菜单或触发写盘检查。结果的 `[first,end)` 为 LBA 半开区间，右端不计入。保护或混合 MBR 不在此处解析；检查 GPT 仍使用 `disk partuuid`。无表项不表示整盘为空。不开时，原有的命令、帮助和行为保持不变。
 
@@ -256,7 +256,9 @@ make BUILD=build-min SHELL_TOOLS=0 SHELL_RAMFS=0 SHELL_FAT32=0 SHELL_LOCALE=0 IN
 
 **只读查询（3A-3 增量）。** 在受控测试环境输入 `disk partuuid` 查看磁盘 GUID、分区号、PARTUUID、起始 LBA 和扇区数。列表最多显示前 16 个分区，超出时显示总数与 `truncated`。输入 `disk partuuid d4c3b2a1-f6e5-4231-98ba-dcfefdfcfbfa` 可在全部条目中查找这个示例 ID，同时显示类型 GUID。只接受 8-4-4-4-12 位十六进制，大小写不限，不接受全零、全 F 或前缀匹配。磁盘序号只供本次显示，不是稳定标识。普通 MBR 不生成 GPT 标识。
 
-查询限已接管的 PCI 存储清单（最多四盘，支持刷盘的 transitional Virtio 64 MiB–64 GiB 或 AHCI 128 MiB–64 GiB，512 字节扇区）。不支持的控制器、无法读取的磁盘、普通回归用 2 MiB 标记盘或清单溢出会导致查询报告不完整，而不是跳过它们后宣称唯一。只读是指命令不写盘，不代表现有驱动可接管只读 Virtio 后端。命令不会触发原 `disk` 测试盘往返、安装、修复、格式化或挂载。ID 会显示在当前内核终端和对应串口上，勿把未经处理的真实标识放进公开日志。
+查询限已接管的 PCI 存储清单（最多四盘，transitional Virtio 64 MiB–64 GiB 或 AHCI 128 MiB–64 GiB，按 512 字节寻址）。不支持的控制器、无法读取的磁盘、普通回归用 2 MiB 标记盘或清单溢出会导致查询报告不完整，而不是跳过它们后宣称唯一。命令不会触发原 `disk` 测试盘往返、安装、修复、格式化或挂载。ID 会显示在当前内核终端和对应串口上，勿把未经处理的真实标识放进公开日志。
+
+传统 Virtio 资料盘若提供 `VIRTIO_BLK_F_RO`，驱动仅协商 RO，不协商 FLUSH（即使两者同时提供），可显式查询分区和读取受限数据。启动清单标为只读；不自动查找安装或测试标记，不作为设置盘、安装升级目标、可管理分区或 DATA 挂载源。拒绝写入和刷盘不会停用只读队列。非只读资料盘仍须支持 FLUSH；缺少 FLUSH 不是只读声明。2 MiB 回归盘不适用只读资料盘路径。协商依据见 [OASIS Virtio 1.3 §5.2](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html)。
 
 在分区菜单选择「挂载」后，Shell 从 `/` 访问该 FAT32 卷；同一时刻只挂载一个数据卷。卸载后回到原来的内存盘，原内存盘中的内容不变。两个虚拟控制台共享挂载点；有活动编辑或未完成的输入时拒绝切换。需要访问管理器建立的数据分区时，重启后再次挂载即可。出于安全，已挂载卷不能删改分区或格式化。带标记的 Virtio 回归盘仍保留旧读写诊断。
 

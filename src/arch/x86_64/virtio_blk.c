@@ -130,6 +130,12 @@ bool os_disk_live_v1(void) {
 #endif
 }
 
+/* The original feature offer is immutable for this binding. Installer
+ * state and caller-provided menu snapshots cannot grant write access. */
+static bool media_read_only(const struct drive *d) {
+    return d->type == OS_INSTALL_DISK_VIRTIO && (d->features & BLK_F_RO);
+}
+
 static bool operational(void) {
     return !unit->failure && (unit->io || unit->type == OS_INSTALL_DISK_AHCI);
 }
@@ -256,6 +262,9 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
     if (op != BLK_IN) return false;
 #endif
     const bool write = op == BLK_OUT, flush = op == BLK_FLUSH;
+    // A policy refusal is not a transport failure. Do not touch ports,
+    // mappings, descriptors or the queue; subsequent reads remain valid.
+    if (op != BLK_IN && media_read_only(unit)) return false;
     if (!operational() || (op != BLK_IN && !write && !flush) || blocks > SCAN_SECTORS ||
         (!flush && (!blocks || lba >= unit->capacity || blocks > unit->capacity - lba)) ||
         (flush && (!unit->supports_flush || lba || blocks)) ||
@@ -383,8 +392,9 @@ static const char *prepare_dma(void) {
     unit->control = os_dma_alloc_v1(unit->dma, sizeof(struct virtio_control),
                                    ALIGN, OS_DMA_BIDIRECTIONAL_V1);
     if (unit->control.token) {
-        unit->payload = os_dma_alloc_v1(unit->dma, sizeof unit->sector,
-                                       BYTES, OS_DMA_BIDIRECTIONAL_V1);
+        const unsigned direction = media_read_only(unit) ?
+            OS_DMA_FROM_DEVICE_V1 : OS_DMA_BIDIRECTIONAL_V1;
+        unit->payload = os_dma_alloc_v1(unit->dma, sizeof unit->sector, BYTES, direction);
         if (unit->payload.token) {
             unit->ring = os_dma_map_v1(unit->dma, unit->control, 0, unit->control.bytes,
                                        OS_DMA_BIDIRECTIONAL_V1);
@@ -427,14 +437,18 @@ static bool setup_virtio(unsigned index) {
     unit->capacity = os_in32(unit->io + CAPACITY);
     unit->reported_sectors = unit->capacity | (uint64_t)os_in32(unit->io + CAPACITY + 4) << 32;
     unit->boot_config = true;
-    if ((unit->features & BLK_F_RO) || unit->reported_sectors != unit->capacity) {
-        const bool readonly = (unit->features & BLK_F_RO) != 0;
+    const bool readonly = media_read_only(unit);
+    if (unit->reported_sectors != unit->capacity || (readonly && !data_capacity())) {
         (void)fail(readonly ? "read-only disk" : "unsupported disk size");
         unit->state = readonly ? OS_INSTALL_DISK_READONLY : OS_INSTALL_DISK_UNSUPPORTED;
         return false;
     }
-    unit->supports_flush = (unit->features & BLK_F_FLUSH) != 0;
-    os_out32(unit->io + GUEST_FEATURES, unit->features & BLK_F_FLUSH); // No FEATURES_OK step in legacy operation.
+    // Virtio §5.2.6.1: acknowledge RO if offered. A read-only binding
+    // does not negotiate FLUSH, even when offered alongside RO. The
+    // legacy interface has no FEATURES_OK step.
+    const uint32_t accepted = readonly ? BLK_F_RO : (unit->features & BLK_F_FLUSH);
+    unit->supports_flush = accepted == BLK_F_FLUSH;
+    os_out32(unit->io + GUEST_FEATURES, accepted);
     os_out16(unit->io + QUEUE_SELECT, 0);
     // Legacy queue size is read-only. Some QEMU releases expose a larger
     // ring than the requested backend queue-size; always use the guest value.
@@ -482,6 +496,13 @@ static bool probe_drive(unsigned index) {
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     unit->identity = ((uint64_t)hi << 32 | lo) ^ ((uint64_t)(index + 1) << 48);
     if (!unit->identity) unit->identity = index + 1;
+    if (media_read_only(unit)) {
+        // Explicit reads only, never a fixture, blank target, settings
+        // source or auto-mounted DATA provider. Do not probe for markers.
+        unit->state = OS_INSTALL_DISK_READONLY;
+        unit->kind = PROTECTED;
+        return true;
+    }
     if (data_capacity()) {
         if (!unit->supports_flush) return true;
         if (!transfer(TARGET_MARKER, false)) return false;
@@ -702,7 +723,10 @@ static unsigned language_record(const uint8_t *block) {
 
 static bool recheck_device(bool *changed) {
     *changed = false;
-    if (!operational() || !unit->supports_flush || !data_capacity()) return false;
+    // Read-only media participate in the complete inventory and bounded
+    // partition reads. A writable disk still needs negotiated FLUSH.
+    if (!operational() || (!unit->supports_flush && !media_read_only(unit)) ||
+        !data_capacity()) return false;
 #if OS_AHCI
     if (unit->type == OS_INSTALL_DISK_AHCI)
         return os_ahci_recheck_v1(unit->sata_index, changed) ||
@@ -887,15 +911,17 @@ static bool data_read(uint32_t relative_sector, void *block) {
 
 static bool data_write(uint32_t relative_sector, const void *block) {
     unit = data_provider();
-    if (!unit || !operational() || !unit->data_ready || unit->installing || !block ||
-        relative_sector < OS_DATA_RESERVED_SECTORS || relative_sector >= OS_DATA_PARTITION_SECTORS)
+    if (!unit || media_read_only(unit) || !operational() || !unit->data_ready ||
+        unit->installing || !block || relative_sector < OS_DATA_RESERVED_SECTORS ||
+        relative_sector >= OS_DATA_PARTITION_SECTORS)
         return false;
     return write_verified(data_start() + relative_sector, block);
 }
 
 static bool data_flush(void) {
     unit = data_provider();
-    return unit && operational() && unit->data_ready && !unit->installing && request(0, BLK_FLUSH, 0);
+    return unit && !media_read_only(unit) && operational() && unit->data_ready &&
+           !unit->installing && request(0, BLK_FLUSH, 0);
 }
 
 #if OS_CONFIG_DATA_IMPORT
@@ -953,6 +979,9 @@ bool os_language_save_v1(unsigned language) {
            request(0, BLK_FLUSH, 0);
 }
 
+/* Keep a single inventory serializer for the installer and the GPT
+ * reader in each PE. The Live image also embeds the ordinary PE. */
+__attribute__((noinline))
 uint32_t os_disk_list_v1(struct os_install_disk_v1 *out, uint32_t limit) {
     if (!out) return 0;
 #if OS_SHELL_INSTALLER
@@ -1002,10 +1031,10 @@ enum os_block_geometry_status_v1 os_disk_geometry_v1(uint32_t ordinal,
     uint16_t ata106 = 0;
     if (d->type == OS_INSTALL_DISK_VIRTIO && d->boot_config) {
         g.source = OS_BLOCK_FROM_VIRTIO_LEGACY_V1;
-        /* We negotiate FLUSH only. Protocol addressing always uses 512
-         * bytes; offers for BLK_SIZE and TOPOLOGY are not negotiated. */
+        /* RO is an offer; FLUSH reports negotiated support, not the
+         * raw offer. BLK_SIZE and TOPOLOGY are not negotiated. */
         g.known = OS_BLOCK_CAP_READ_ONLY_V1;
-        if (d->features & BLK_F_RO) g.capabilities |= OS_BLOCK_CAP_READ_ONLY_V1;
+        if (media_read_only(d)) g.capabilities |= OS_BLOCK_CAP_READ_ONLY_V1;
         if (d->boot_ready) {
             g.known |= OS_BLOCK_CAP_FLUSH_V1;
             if (d->supports_flush) g.capabilities |= OS_BLOCK_CAP_FLUSH_V1;
@@ -1530,7 +1559,7 @@ enum os_partuuid_status_v1 os_disk_partuuid_v1(const char *key, uint32_t length,
     if (!out || (uintptr_t)out % _Alignof(struct os_partuuid_report_v1))
         return OS_PARTUUID_INVALID;
     *out = (struct os_partuuid_report_v1){0};
-    struct os_install_disk_v1 list[OS_INSTALL_DISK_LIMIT];
+    struct os_install_disk_v1 list[OS_INSTALL_DISK_LIMIT] = {0};
     uint32_t capacities[OS_INSTALL_DISK_LIMIT] = {0};
     const unsigned count = os_disk_list_v1(list, OS_INSTALL_DISK_LIMIT);
     if (!complete_inventory(list, count)) return OS_PARTUUID_INCOMPLETE;
@@ -1738,7 +1767,8 @@ static bool inspect(const struct os_install_disk_v1 *disk, struct os_disk_view_v
     const bool blank = unit->kind == BLANK && out->table == OS_DISK_TABLE_EMPTY;
     const bool managed = out->table == OS_DISK_TABLE_MBR && managed_layout(mbr, layout);
     if (blank) *layout = (struct os_managed_layout_v1){0};
-    out->can_create = OS_SHELL_FAT32 && mounted != unit && (blank || managed) &&
+    const bool writable = OS_SHELL_FAT32 && !media_read_only(unit);
+    out->can_create = writable && mounted != unit && (blank || managed) &&
                       layout->used != os_disk_slots_v1(unit->capacity);
 #if OS_SHELL_FAT32
     const bool system_data = unit == local_disk && unit->kind == INSTALLED &&
@@ -1750,11 +1780,11 @@ static bool inspect(const struct os_install_disk_v1 *disk, struct os_disk_view_v
         if (!transfer(start, false)) return false;
         p->fs = os_disk_fs_signature_v1(unit->sector);
         p->mounted = mounted == unit && mount_start == start;
-        p->managed = managed && OS_SHELL_FAT32;
+        p->managed = managed && writable;
         // Never expose stale FAT metadata after deleting and recreating a slot.
         if (managed && !(layout->formatted & (1u << (p->number - 1)))) p->fs = OS_DISK_FS_NONE;
 #if OS_SHELL_FAT32
-        if ((managed || (system_data && start == OS_DATA_PARTITION_START)) &&
+        if (writable && (managed || (system_data && start == OS_DATA_PARTITION_START)) &&
             p->fs == OS_DISK_FS_FAT32 && p->sectors == OS_DATA_PARTITION_SECTORS &&
             !mounted && valid_data_headers(start)) p->mountable = true;
 #endif
@@ -1776,7 +1806,11 @@ bool os_disk_inspect_v1(const struct os_install_disk_v1 *disk, struct os_disk_vi
  * LBAs from the fresh, validated view, never from the user's snapshot. */
 static bool current(const struct os_disk_view_v1 *view, struct os_disk_view_v1 *fresh,
                     struct os_managed_layout_v1 *layout) {
-    if (!view || !inspect(&view->disk, fresh, layout) ||
+    // All writable menu operations (including mounting DATA) come here.
+    // Reject against the original binding before even a refresh read.
+    if (!view || view->disk.ordinal - 1u >= OS_INSTALL_DISK_LIMIT ||
+        media_read_only(&drives[view->disk.ordinal - 1u]) ||
+        !inspect(&view->disk, fresh, layout) ||
         view->generation != fresh->generation || view->table != fresh->table ||
         view->count != fresh->count || view->truncated || fresh->truncated ||
         view->can_create != fresh->can_create) return false;

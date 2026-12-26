@@ -116,7 +116,7 @@ UUID 依次取规范文本去掉连字符后的每对十六进制数字，不复
 
 ## 按独立标识定位卷
 
-仅部署模板启用此路径，默认要求 `EXT4_PROBE=1`。裁掉该模块时报告 `volume provider unavailable`，不探测磁盘。通过上述交接后才结束早期内存分配阶段，依次开启 PIT 中断、要求完整 PCI 清单、初始化调度与 IOMMU 准入，再使用原有受支持的磁盘驱动。该模板的[共同请求层](../src/arch/x86_64/virtio_blk.c)在分派到 Virtio 或 AHCI 前拒绝写入和刷盘。这里只读指不修改盘上内容，不放宽原设备准入条件，也不保证支持标记为只读的 Virtio 后端。
+仅部署模板启用此路径，默认要求 `EXT4_PROBE=1`。裁掉该模块时报告 `volume provider unavailable`，不探测磁盘。通过上述交接后才结束早期内存分配阶段，依次开启 PIT 中断、要求完整 PCI 清单、初始化调度与 IOMMU 准入，再使用原有受支持的磁盘驱动。该模板的[共同请求层](../src/arch/x86_64/virtio_blk.c)在分派到 Virtio 或 AHCI 前拒绝写入和刷盘。部署模板对可写盘也只读；[传统 Virtio 只读资料盘](bringup.md#使用-disk-管理隔离的虚拟磁盘)另由驱动协商 RO，不要求或启用 FLUSH。
 
 [独立的静态模块表](../src/kernel/module_services.c)只注册存储和 ext4 检查服务，不启动维护终端、安装器、DATA 或默认 VFS 路由。[选择器](../src/boot/installed/selection.rs)仅使用驻留记录给出的预期值：
 
