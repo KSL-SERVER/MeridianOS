@@ -8,6 +8,8 @@ use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of, ptr};
 mod early_plan;
 mod user_copy;
 use user_copy::{Buffer, Read, COPY_BYTES};
+#[cfg(os_native_context)]
+use user_copy::Placement;
 #[cfg(target_arch = "x86_64")]
 #[path = "../arch/x86_64/user_tables.rs"]
 mod arch;
@@ -43,7 +45,20 @@ pub struct Info {
 const _: () = assert!(size_of::<Handle>() == 16 && size_of::<Created>() == 24 &&
                      size_of::<Info>() == 40 && size_of::<early_plan::Plan>() == 208);
 const NONE: Handle = Handle { owner: ptr::null(), token: 0 };
-struct Slot { handle: Handle, map: arch::Map, entry: u64, loads: u32 }
+struct Slot {
+    handle: Handle, map: arch::Map, entry: u64, loads: u32,
+    #[cfg(os_native_context)]
+    task: u64, // nonzero pins this generation until the scheduler retires its stack
+    #[cfg(os_native_context)]
+    reaper: *const c_void, // private ledger slot; not a scheduler or staging identity
+}
+enum Access {
+    Staging, Read,
+    #[cfg(os_native_context)]
+    Current(u64),
+    #[cfg(os_native_context)]
+    Reclaim(*const c_void),
+}
 struct Store { issued: u64, slots: [Slot; SPACES] }
 
 struct Bsp(UnsafeCell<Store>);
@@ -52,7 +67,13 @@ struct Bsp(UnsafeCell<Store>);
 unsafe impl Sync for Bsp {}
 static BSP: Bsp = Bsp(UnsafeCell::new(Store {
     issued: 0,
-    slots: [const { Slot { handle: NONE, map: arch::Map::empty(), entry: 0, loads: 0 } }; SPACES],
+    slots: [const { Slot {
+        handle: NONE, map: arch::Map::empty(), entry: 0, loads: 0,
+        #[cfg(os_native_context)]
+        task: 0,
+        #[cfg(os_native_context)]
+        reaper: ptr::null(),
+    } }; SPACES],
 }));
 
 extern "C" {
@@ -73,9 +94,23 @@ unsafe fn guarded<T>(f: impl FnOnce(&mut Store) -> Result<T, u32>) -> Result<T, 
 }
 
 impl Store {
-    unsafe fn find(&mut self, handle: Handle) -> Result<&mut Slot, u32> {
+    unsafe fn find(&mut self, handle: Handle, _access: Access) -> Result<&mut Slot, u32> {
         if handle.token == 0 { return Err(CONTEXT); }
         let slot = self.slots.iter_mut().find(|s| s.handle == handle).ok_or(CONTEXT)?;
+        #[cfg(os_native_context)]
+        match (slot.task, _access) {
+            (0, Access::Staging | Access::Read) => (),
+            (0, _) | (_, Access::Staging) => return Err(CONFLICT),
+            (id, Access::Reclaim(key)) => {
+                if key.is_null() || key != slot.reaper || !os_scheduler_native_detached_v1(id) {
+                    return Err(CONFLICT);
+                }
+            }
+            (id, access) => {
+                if matches!(access, Access::Current(expected) if expected != id) ||
+                    !os_scheduler_native_current_v1(id, handle) { return Err(CONFLICT); }
+            }
+        }
         if !slot.map.intact() { return Err(CONFLICT); }
         Ok(slot)
     }
@@ -116,21 +151,77 @@ pub unsafe extern "C" fn os_user_space_create_v1(owner: *const c_void, data: *co
 #[no_mangle]
 pub unsafe extern "C" fn os_user_space_query_v1(handle: Handle) -> Info {
     guarded(|s| {
-        let slot = s.find(handle)?;
+        let slot = s.find(handle, Access::Staging)?;
         Ok(slot.map.info(slot.entry, slot.loads))
     }).unwrap_or_default()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn os_user_space_destroy_v1(handle: Handle) -> bool {
+unsafe fn destroy(handle: Handle, access: Access) -> bool {
     guarded(|s| {
-        let slot = s.find(handle)?;
+        let slot = s.find(handle, access)?;
         slot.map.discard();
+        #[cfg(os_native_context)]
+        { slot.task = 0; slot.reaper = ptr::null(); }
         slot.entry = 0;
         slot.loads = 0;
         slot.handle = NONE;
         Ok(())
     }).is_ok()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_destroy_v1(handle: Handle) -> bool {
+    destroy(handle, Access::Staging)
+}
+
+#[cfg(os_native_context)]
+extern "C" {
+    fn os_thread_can_park_v1() -> bool;
+    fn os_scheduler_native_detached_v1(task: u64) -> bool;
+    fn os_scheduler_native_start_v1(handle: Handle) -> u64;
+    fn os_scheduler_native_current_v1(task: u64, handle: Handle) -> bool;
+}
+
+// Private to the ledger. The caller already holds exactly one guard through
+// PID publication. The scheduler only allocates its own thread and stack;
+// no callback, park, or recursive access to this store. Failure leaves a
+// staging map for the creator's normal rollback, never a runnable orphan.
+#[cfg(os_native_context)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_start_v1(
+    handle: Handle, owner: *const c_void, reaper: *const c_void,
+) -> u64 {
+    if owner.is_null() || owner == handle.owner || reaper.is_null() || reaper == owner ||
+        reaper == handle.owner || !os_thread_can_park_v1() { return 0; }
+    let Ok(slot) = (&mut *BSP.0.get()).find(handle, Access::Staging) else { return 0; };
+    let sealed = Handle { owner, token: handle.token };
+    let task = os_scheduler_native_start_v1(sealed);
+    if task != 0 {
+        slot.handle = sealed;
+        slot.task = task;
+        slot.reaper = reaper;
+    }
+    task
+}
+
+// Return only placement, never the root. Neither the staging diagnostic nor
+// its snapshot is an authority to resume or release a native generation.
+#[cfg(os_native_context)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_current_v1(handle: Handle, task: u64) -> Placement {
+    if !os_thread_can_park_v1() { return Placement::default(); }
+    guarded(|s| {
+        let slot = s.find(handle, Access::Current(task))?;
+        Ok(slot.map.placement(slot.entry))
+    }).unwrap_or_default()
+}
+
+// Console after detachment or an owning wait retry, under the ledger guard.
+// EXITED alone is insufficient. On failure keep the binding and every page.
+#[cfg(os_native_context)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_native_release_v1(handle: Handle, reaper: *const c_void) -> bool {
+    os_thread_can_park_v1() && destroy(handle, Access::Reclaim(reaper))
 }
 
 // A single guarded phase spans both preflight and the infallible copy.
@@ -139,7 +230,7 @@ pub unsafe extern "C" fn os_user_space_destroy_v1(handle: Handle) -> bool {
 pub unsafe extern "C" fn os_user_copy_from_v1(handle: Handle, address: u64, bytes: usize) -> Read {
     let mut buffer = Buffer { data: [0; COPY_BYTES] };
     let result = guarded(|s| {
-        let span = s.find(handle)?.map.copy_span(address, bytes, false)?;
+        let span = s.find(handle, Access::Read)?.map.copy_span(address, bytes, false)?;
         span.read_into(&mut buffer);
         Ok(())
     });
@@ -153,7 +244,7 @@ pub unsafe extern "C" fn os_user_copy_from_v1(handle: Handle, address: u64, byte
 pub unsafe extern "C" fn os_user_copy_to_v1(handle: Handle, address: u64, bytes: usize,
                                              source: Buffer) -> u32 {
     guarded(|s| {
-        let span = s.find(handle)?.map.copy_span(address, bytes, true)?;
+        let span = s.find(handle, Access::Staging)?.map.copy_span(address, bytes, true)?;
         span.write_from(&source);
         Ok(())
     }).err().unwrap_or(OK)

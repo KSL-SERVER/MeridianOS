@@ -65,6 +65,10 @@ extern "C" {
     fn os_ipc_retire_v1(principal: u64) -> u32;
     fn os_user_space_create_v1(owner: *const c_void, data: *const u8, bytes: usize) -> Created;
     fn os_user_space_destroy_v1(space: Space) -> bool;
+    #[cfg(os_native_context)]
+    fn os_user_space_native_start_v1(space: Space, owner: *const c_void, reaper: *const c_void) -> u64;
+    #[cfg(os_native_context)]
+    fn os_user_space_native_release_v1(space: Space, reaper: *const c_void) -> bool;
     fn os_panic(why: *const c_char) -> !;
 }
 
@@ -112,10 +116,19 @@ static BSP: Bsp = Bsp(UnsafeCell::new(Store {
     #[cfg(os_native_context)]
     scratch: process_native::Scratch::empty(),
 }));
-// Stable, non-borrowed queue/space identities, never dereferenced. Slot
-// reuse requires prior space destruction and a completed parent wait.
+// Stable, non-borrowed queue/staging identities, never dereferenced. A
+// native task receives a separate private owner on publication. Slot reuse
+// requires prior space destruction and a completed parent wait.
 static KEYS: [u8; CAPACITY] = [0; CAPACITY];
 fn key(index: usize) -> *const c_void { KEYS.as_ptr().wrapping_add(index).cast() }
+
+// Only the ledger's detached cleanup path can present this identity. It
+// never goes to staging, the scheduler, a continuation or a wait result.
+#[cfg(os_native_context)]
+fn reaper(index: usize) -> *const c_void {
+    static REAPERS: [u8; CAPACITY] = [2; CAPACITY];
+    REAPERS.as_ptr().wrapping_add(index).cast()
+}
 
 struct Guard { supervisor: bool, task: u64 }
 impl Guard {
@@ -149,9 +162,15 @@ fn retire(principal: u64) {
 }
 fn release(index: usize, r: &mut Record) -> bool {
     if r.space == 0 { return true; }
-    if !unsafe { os_user_space_destroy_v1(Space { owner: key(index), token: r.space }) } {
-        return false;
-    }
+    if r.task != 0 || r.principal != 0 { return false; }
+    let ordinary = || unsafe { os_user_space_destroy_v1(Space { owner: key(index), token: r.space }) };
+    #[cfg(not(os_native_context))]
+    let released = ordinary();
+    #[cfg(os_native_context)]
+    let released = if r.native_bytes == 0 { ordinary() } else {
+        unsafe { os_user_space_native_release_v1(process_native::sealed(index, r.space), reaper(index)) }
+    };
+    if !released { return false; }
     r.space = 0;
     true
 }
@@ -209,7 +228,13 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
     };
     // The guard spans all fallible preparation and the final association.
     // No ordinary joiner can take this task even after the guard drops.
+    #[cfg(not(os_native_context))]
     let task = os_scheduler_process_start_v1();
+    #[cfg(os_native_context)]
+    let task = if native_bytes == 0 { os_scheduler_process_start_v1() } else {
+        let sealed = process_native::sealed(i, created.space.token);
+        os_user_space_native_start_v1(created.space, sealed.owner, reaper(i))
+    };
     if task == 0 { return rollback(THREAD); }
     *slot = Record { pid, parent, task, principal: peer.token, space: created.space.token,
                      entry, reason: NO_RETURN, value: 0,
@@ -223,8 +248,14 @@ unsafe fn create(data: *const u8, bytes: usize, entry: Option<Entry>, owner: *co
 
 #[no_mangle]
 pub unsafe extern "C" fn os_process_run_v1() {
-    let Some(entry) = Guard::enter().and_then(|mut g| g.bound()?.entry.take())
-        else { invariant(); };
+    let Some(mut guard) = Guard::enter() else { invariant(); };
+    let Some(r) = guard.bound() else { invariant(); };
+    let Some(entry) = r.entry.take() else { invariant(); };
+    #[cfg(os_native_context)]
+    if r.native_bytes != 0 && process_native::current(&mut guard).is_none() {
+        return; // no continuation; NO_RETURN, then ordinary detached cleanup
+    }
+    drop(guard);
     let value = entry();
     let Some(mut g) = Guard::enter() else { invariant(); };
     let Some(r) = g.bound() else { invariant(); };

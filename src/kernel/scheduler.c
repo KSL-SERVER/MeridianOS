@@ -10,6 +10,13 @@
 #if OS_PROCESS_TASKS
 #include "process.h"
 #endif
+#if OS_NATIVE_CONTEXT
+#include <os/user_space.h>
+_Static_assert(sizeof(struct os_user_space_v1) == 16 &&
+               offsetof(struct os_user_space_v1, token) == 8, "native identity v1");
+/* HAL attestation only: zero if the protected kernel root is not current. */
+extern uint64_t os_arch_user_kernel_root_v1(void);
+#endif
 
 /* Only the HAL knows the saved register layout and how to wait atomically. */
 extern void *os_arch_context_init(void *stack_end);
@@ -32,6 +39,9 @@ struct thread {
     void *context;
     os_thread_entry entry;
     void *argument;
+#if OS_NATIVE_CONTEXT
+    struct os_user_space_v1 native; /* identity only; no page-table address */
+#endif
     struct thread *waiter;
     union {
         const void *queue;      /* PARKED, and during a queue handoff */
@@ -96,6 +106,12 @@ static void check_stack(const struct thread *t) {
     if (t->slot != CONSOLE && *(const uint64_t *)t->stack.base != sentinel)
         os_panic("kernel thread stack sentinel damaged");
 }
+
+#if OS_NATIVE_CONTEXT
+static bool on_stack(const struct thread *t, uintptr_t address) {
+    return address >= t->stack.base && address - t->stack.base < t->stack.pages * OS_PAGE_SIZE;
+}
+#endif
 
 static struct thread *thread_at(unsigned slot) {
     if (slot >= SLOTS) return NULL;
@@ -315,10 +331,24 @@ static void dispatch_locked(enum state leaving, bool preempt) {
         return;
     }
     check_stack(next);
+#if OS_NATIVE_CONTEXT
+    /* No ordinary user-root switch exists yet. A native lease can move
+     * between stacks only on the protected kernel root. Never run an IRQ
+     * through the Rust slot store or pass a user root to the next task. */
+    if ((old->native.token && !on_stack(old, (uintptr_t)&old)) ||
+        ((old->native.token || next->native.token) && !os_arch_user_kernel_root_v1()))
+        os_panic("native handoff outside kernel context");
+#endif
     if (preempt) ++old->preemptions;
     ++next->dispatches;
     current = next;
     os_arch_context_switch(&old->context, next->context);
+#if OS_NATIVE_CONTEXT
+    /* A resumed call is back on its own suspended stack. First entry
+     * instead checks the running binding before invoking a continuation. */
+    if (current->native.token && (current != old || !on_stack(current, (uintptr_t)&old)))
+        os_panic("native stack handoff lost");
+#endif
 }
 
 /* IRQs masked, base slice spent, no outer guard or borrowed ledger.
@@ -557,6 +587,43 @@ os_thread_id os_scheduler_process_start_v1(void) {
     return create("process", process_entry, NULL, OS_PRIORITY_NORMAL, OS_STACK_MIN_PAGES_V1);
 }
 
+#if OS_NATIVE_CONTEXT
+static bool ledger_context(void) {
+    const os_thread_id id = os_thread_current_v1();
+    return id && current->slice.depth && current->state == RUNNING &&
+           (current == &systems[CONSOLE] ||
+            (current->entry == process_entry && on_stack(current, (uintptr_t)&id)));
+}
+
+/* Only the manager calls this, under the ledger guard. No dispatch until
+ * the manager and ledger have both published the same generation. */
+os_thread_id os_scheduler_native_start_v1(struct os_user_space_v1 space) {
+    if (!space.owner || !space.token || !ledger_context()) return 0;
+    os_thread_id task = os_scheduler_process_start_v1();
+    if (task) {
+        struct thread *t = lookup(task);
+        if (!t || t->state != READY || t->entry != process_entry || t->native.token)
+            os_panic("native task binding lost");
+        t->native = space;
+    }
+    return task;
+}
+
+/* Unlike the liveness query, this rejects even a queued EXITED task.
+ * Only the permanent service removes a process record, under a guard,
+ * after checking the real stack and kernel root. IDs never recycle. */
+bool os_scheduler_native_detached_v1(os_thread_id task) {
+    return task && ledger_context() && (!next_id || task < next_id) && !lookup(task);
+}
+
+bool os_scheduler_native_current_v1(os_thread_id task, struct os_user_space_v1 space) {
+    return task && space.owner && space.token && os_thread_current_v1() == task &&
+           current->slice.depth && current->state == RUNNING && current->entry == process_entry &&
+           current->native.token == space.token && current->native.owner == space.owner &&
+           on_stack(current, (uintptr_t)&task);
+}
+#endif
+
 #if OS_SERVICE_TASKS
 /* The service ledger must notice EXITED even before the FIFO is polled. */
 bool os_scheduler_process_live_v1(os_thread_id id) {
@@ -735,6 +802,13 @@ os_thread_id os_scheduler_process_collect_v1(void) {
         os_panic("invalid process departure");
     require_no_mutexes(t);
     check_stack(t);
+#if OS_NATIVE_CONTEXT
+    if (t->native.token && (on_stack(t, (uintptr_t)&t) || !os_arch_user_kernel_root_v1())) {
+        /* No dequeue, stack release or IPC retirement on a failed proof. */
+        os_arch_interrupts_enable_v1();
+        return 0;
+    }
+#endif
     const os_thread_id id = t->id;
     departed_head = t->departed_next;
     if (!departed_head) departed_tail = NULL;

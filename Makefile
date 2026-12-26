@@ -1238,7 +1238,7 @@ $(BUILD)/obj/src/kernel/native_abi.rs.obj: $(SHELL_CONFIG) src/kernel/native_val
 ifeq ($(NATIVE_CONTEXT),1)
 $(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/process_native.rs src/kernel/native_values.rs \
     src/kernel/user_copy.rs src/arch/x86_64/native_context.rs sdk/rust/native_v1.rs
-$(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_context
+$(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_context
 # The Live PE also embeds the installed PE. Keep both copies compact.
 $(BUILD)/obj/src/kernel/native_abi.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
@@ -1247,16 +1247,15 @@ ifeq ($(SERVICE_TASKS),1)
 $(BUILD)/obj/src/kernel/service_plan.rs.obj: src/kernel/service_tasks.rs
 $(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/process_service.rs
 $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_service_tasks
-$(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/ipc.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
+$(BUILD)/obj/src/kernel/service_plan.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
 $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: $(SHELL_CONFIG)
 ifeq ($(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY),11)
 # Live contains an installed PE as well as its own copy of these query dependencies.
 $(BUILD)/obj/src/kernel/service_plan.rs.obj $(BUILD)/obj/src/kernel/service_retry.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
-# Both early exit observation and the combined retry/clock profile
-# need compact IPC in the Live PE and its embedded installed copy.
-ifneq ($(filter 1,$(EARLY_RUN))$(filter 11,$(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY)),)
+# Keep IPC compact in both copies for process and early-exit profiles.
+ifneq ($(filter 1,$(EARLY_RUN) $(SERVICE_TASKS) $(NATIVE_CONTEXT))$(filter 11,$(SERVICE_RETRY_POLICY)$(IPC_CLOCK_QUERY)),)
 $(BUILD)/obj/src/kernel/ipc.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
 $(BUILD)/obj/src/kernel/pty.rs.obj $(BUILD)/obj/src/kernel/pipe.rs.obj: src/kernel/byte_ring.rs

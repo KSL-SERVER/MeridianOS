@@ -7,7 +7,10 @@
 /* NATIVE_CONTEXT=1. Private kernel preparation, NOT a syscall entry.
  * Both spans are stable kernel snapshots for this call. Only the trusted
  * continuation runs (same restrictions as os_process_spawn_v1); the ELF
- * remains inactive. No handles are inherited; no automatic start. */
+ * remains inactive. Its sealed mapping stays pinned across waits and
+ * preemptions until detached cleanup. Failure of first-entry validation
+ * skips the continuation (OS_PROCESS_NO_RETURN). No handles are inherited;
+ * no automatic start. */
 struct os_process_start_v1 os_process_native_prepare_v1(
     const uint8_t *image, size_t bytes, const uint8_t *start, uint32_t start_bytes,
     os_process_entry_v1 continuation);

@@ -103,6 +103,11 @@ impl Map {
             .filter(|&(pa, _)| pa != 0)
     }
 
+    #[cfg(os_native_context)]
+    pub(super) fn placement(&self, entry: u64) -> super::Placement {
+        super::Placement { entry, top: STACK_TOP, pages: STACK_PAGES as u32, reserved: 0 }
+    }
+
     pub(super) fn info(&self, entry: u64, loads: u32) -> Info {
         Info {
             root: self.root, entry, stack_top: STACK_TOP, loads,

@@ -30,7 +30,9 @@ struct os_user_space_result_v1 os_user_space_create_v1(const void *owner,
                                                        const uint8_t *data, size_t bytes);
 /* Diagnostic snapshot, not a borrow or permission to activate the root.
  * Invalid handles or damaged mappings give an all-zero snapshot.
- * Destroy retains all frames on failed preflight. */
+ * Destroy retains all frames on failed preflight. A handed-off native
+ * map revokes the original staging handle; neither query nor destroy
+ * applies to its new identity, including after a deferred cleanup. */
 struct os_user_space_info_v1 os_user_space_query_v1(struct os_user_space_v1 space);
 bool os_user_space_destroy_v1(struct os_user_space_v1 space);
 
@@ -41,7 +43,9 @@ struct os_user_read_v1 { uint32_t status, bytes; struct os_user_buffer_v1 buffer
  * owner/token. The VA is data, never a C pointer. Both calls validate all
  * pages before any copy. A zero-length operation checks the context and
  * live space but ignores the VA. Read errors return bytes=0 and zeros;
- * write errors leave every user byte unchanged. Read tails are zero. */
+ * write errors leave every user byte unchanged. Read tails are zero.
+ * For a sealed native map only the running owner may copy from it;
+ * this staging API cannot copy to that map. */
 struct os_user_read_v1 os_user_copy_from_v1(struct os_user_space_v1 space,
                                             uint64_t address, size_t bytes);
 uint32_t os_user_copy_to_v1(struct os_user_space_v1 space, uint64_t address,

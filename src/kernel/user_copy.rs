@@ -11,3 +11,12 @@ pub struct Read {
     pub bytes: u32,
     pub buffer: Buffer,
 }
+
+// Sealed native placement is deliberately not os_user_space_info_v1:
+// it never carries a page-table address or a claim to resume execution.
+#[cfg(os_native_context)]
+#[repr(C)]
+#[derive(Default)]
+pub struct Placement { pub entry: u64, pub top: u64, pub pages: u32, pub reserved: u32 }
+#[cfg(os_native_context)]
+const _: () = assert!(core::mem::size_of::<Placement>() == 24);

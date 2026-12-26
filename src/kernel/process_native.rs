@@ -1,10 +1,10 @@
 // Private pre-entry path. The trusted caller supplies immutable kernel
 // snapshots, never user addresses. No user instruction can reach this code.
 use core::{mem::size_of, ptr};
-use super::{create, key, Entry, Guard, Record, Space, Start, IMAGE, INVALID, NO_RETURN};
+use super::{create, Entry, Guard, Record, Space, Start, IMAGE, INVALID, NO_RETURN};
 use super::native_arch::Layout;
 use super::native_values::{Binding, Plan, Prepared, wire};
-use super::user_copy::{Buffer, COPY_BYTES};
+use super::user_copy::{Buffer, Placement, COPY_BYTES};
 
 const NATIVE_EXITED: u32 = 0x101; // outside the wire WAIT reason namespace
 const HEADER: usize = size_of::<wire::Entry>();
@@ -24,15 +24,25 @@ extern "C" {
                             out: *mut u8, capacity: u32) -> Prepared;
     fn os_native_decode_v1(call: wire::Call) -> Plan;
     fn os_user_space_query_v1(space: Space) -> Info;
+    fn os_user_space_native_current_v1(space: Space, task: u64) -> Placement;
     fn os_user_copy_to_v1(space: Space, address: u64, bytes: usize, source: Buffer) -> u32;
+}
+
+// Independent of the staging owner and the process wait key. This identity
+// is never handed to a task or derived from an inspection result.
+pub(super) fn sealed(index: usize, token: u64) -> Space {
+    static OWNERS: [u8; super::CAPACITY] = [1; super::CAPACITY];
+    Space { owner: OWNERS.as_ptr().wrapping_add(index).cast(), token }
+}
+
+fn valid_size(bytes: u32) -> bool {
+    (HEADER + wire::START_MIN as usize..=CAPACITY).contains(&(bytes as usize))
 }
 
 // Query verifies owner, generation, all mappings and the *kernel* root.
 // A nonzero diagnostic root is never returned to the task or activated.
 fn layout(space: Space, bytes: u32) -> Option<Layout> {
-    if !(HEADER + wire::START_MIN as usize..=CAPACITY).contains(&(bytes as usize)) {
-        return None;
-    }
+    if !valid_size(bytes) { return None; }
     let info = unsafe { os_user_space_query_v1(space) };
     if info.root == 0 { return None; }
     Layout::new(info.entry, info.stack_top, info.stack_pages, bytes)
@@ -93,14 +103,15 @@ pub unsafe extern "C" fn os_process_native_prepare_v1(
 
 // Only a prepared, running, non-service worker. Neither arguments nor the
 // copied startup header supply identity. Recheck the space on each use.
-fn current(g: &mut Guard) -> Option<(&mut Record, Layout)> {
+pub(super) fn current(g: &mut Guard) -> Option<(&mut Record, Layout)> {
     if g.supervisor { return None; }
     let task = g.task;
     let (index, r) = g.store().slots.iter_mut().enumerate().find(|(_, r)| r.task == task)?;
-    if r.native_bytes == 0 || r.entry.is_some() || r.reason != NO_RETURN ||
+    if !valid_size(r.native_bytes) || r.entry.is_some() || r.reason != NO_RETURN ||
         !r.owned_by(ptr::null()) || r.pid == 0 || r.principal == 0 { return None; }
-    let space = Space { owner: key(index), token: r.space };
-    let values = layout(space, r.native_bytes)?;
+    let p = unsafe { os_user_space_native_current_v1(sealed(index, r.space), task) };
+    if p.reserved != 0 { return None; }
+    let values = Layout::new(p.entry, p.top, p.pages, r.native_bytes)?;
     Some((r, values))
 }
 
