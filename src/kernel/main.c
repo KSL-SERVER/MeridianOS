@@ -17,6 +17,9 @@
 #include <os/user_space.h>
 #include <os/virtio_blk.h>
 #include "slab.h"
+#if OS_PROCESS_TASKS
+#include "process.h"
+#endif
 #if OS_SCHED_TTY_BUDGET
 #include "sched_policy.h"
 #endif
@@ -86,6 +89,9 @@ _Noreturn static void run_terminals(const struct os_terminal_module_v1 *terminal
     for (;;) {
         bool worked = os_irq_poll_v1();
         if (os_timer_poll_v1()) worked = true;
+#if OS_PROCESS_TASKS
+        if (os_process_poll_v1()) worked = true;
+#endif
         if (terminal->poll()) worked = true;
         const unsigned active = terminal->active();
         for (unsigned i = 0; i < OS_CONSOLE_COUNT; ++i) {

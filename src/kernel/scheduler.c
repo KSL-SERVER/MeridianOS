@@ -7,6 +7,9 @@
 #include <os/sync.h>
 #include "sched_policy.h"
 #include "slab.h"
+#if OS_PROCESS_TASKS
+#include "process.h"
+#endif
 
 /* Only the HAL knows the saved register layout and how to wait atomically. */
 extern void *os_arch_context_init(void *stack_end);
@@ -33,6 +36,9 @@ struct thread {
     union {
         const void *queue;      /* PARKED, and during a queue handoff */
         struct thread *joining; /* JOINING only, never after a timeout */
+#if OS_PROCESS_TASKS
+        struct thread *departed_next; /* EXITED only, no more queue/wait edges */
+#endif
     };
     enum os_park_result_v1 result;
     uint64_t deadline, dispatches;
@@ -531,6 +537,23 @@ os_thread_id os_thread_create_cpu_v1(const char *name, os_thread_entry entry,
     return create(name, entry, arg, priority, OS_STACK_MIN_PAGES_V1);
 }
 
+#if OS_PROCESS_TASKS
+/* This private entry distinguishes process-owned CPU workers from ordinary
+ * joinable threads. No arguments, user code or page-table changes here. */
+static struct thread *departed_head, *departed_tail;
+static void process_entry(void *unused) {
+    (void)unused;
+    os_process_run_v1();
+}
+
+os_thread_id os_scheduler_process_start_v1(void) {
+    /* The caller holds the BSP guard through binding the returned task ID.
+     * No IRQ consults process state, and the new entry cannot run yet. */
+    if (!os_thread_can_park_v1()) return 0;
+    return create("process", process_entry, NULL, OS_PRIORITY_NORMAL, OS_STACK_MIN_PAGES_V1);
+}
+#endif
+
 bool os_thread_runtime_v1(os_thread_id id, struct os_thread_runtime_v1 *out) {
     if (!os_thread_current_v1() || !out) return false;
     os_interrupts_disable();
@@ -657,6 +680,16 @@ _Noreturn void os_thread_exit(void) {
      * runs later with IRQs enabled, after this stack cannot resume. */
     if (notice_thread == current->id) notice_ready = true;
 #endif
+#if OS_PROCESS_TASKS
+    if (current->entry == process_entry) {
+        /* Latch departure only. Neither the IRQ nor this stack can
+         * publish an exit result or release any process resources. */
+        current->departed_next = NULL;
+        if (departed_tail) departed_tail->departed_next = current;
+        else departed_head = current;
+        departed_tail = current;
+    }
+#endif
     if (current->waiter) resolve_join_locked(current->waiter, os_ticks(), JOIN_DEPARTING);
     dispatch_locked(EXITED, false);
     os_panic("exited thread resumed");
@@ -675,9 +708,33 @@ static void release_worker_locked(struct thread *target) {
     discard_locked(target, empty ? g : NULL);
 }
 
+#if OS_PROCESS_TASKS
+/* The console now owns the CPU and cannot be preempted until the process
+ * ledger has retired the matching ID. No queue pointers survive release. */
+os_thread_id os_scheduler_process_collect_v1(void) {
+    if (current != &systems[CONSOLE] || !os_thread_can_park_v1() || !departed_head) return 0;
+    os_interrupts_disable();
+    struct thread *t = departed_head;
+    if (t->entry != process_entry || t->state != EXITED || t->waiter)
+        os_panic("invalid process departure");
+    require_no_mutexes(t);
+    check_stack(t);
+    const os_thread_id id = t->id;
+    departed_head = t->departed_next;
+    if (!departed_head) departed_tail = NULL;
+    release_worker_locked(t);
+    ++reclaimed;
+    os_arch_interrupts_enable_v1();
+    return id;
+}
+#endif
+
 static enum os_join_result_v1 join_locked(os_thread_id id, uint64_t deadline) {
     struct thread *target = lookup(id);
     if (!target || target == current || target->slot < FIRST_WORKER) return OS_JOIN_INVALID;
+#if OS_PROCESS_TASKS
+    if (target->entry == process_entry) return OS_JOIN_INVALID;
+#endif
     const uint64_t now = os_ticks();
     if (joiner_locked(target, now)) return OS_JOIN_BUSY;
     /* A single joiner owns the slot until reclamation. Reject self-joins

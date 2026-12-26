@@ -1,0 +1,251 @@
+#![no_std]
+
+// Single-BSP ownership of a private process task. Image pages are never
+// activated here. There is no process principal or kernel address in a
+// caller-visible result. See process.h for the trusted entry contract.
+use core::{cell::UnsafeCell, ffi::{c_char, c_void}, mem::size_of};
+
+const CAPACITY: usize = 4;
+const SUPERVISOR: u64 = 0; // Permanent console only, not a process ID.
+const OK: u32 = 0;
+const CONTEXT: u32 = 1;
+const INVALID: u32 = 2;
+const LIMIT: u32 = 3;
+const IDENTITY: u32 = 4;
+const IMAGE: u32 = 5;
+const THREAD: u32 = 6;
+const PENDING: u32 = 7;
+const TIMEOUT: u32 = 8;
+const CANCELLED: u32 = 9;
+const RETRY: u32 = 10;
+const RETURNED: u32 = 1;
+const NO_RETURN: u32 = 2;
+const PARK_WAKE: u32 = 1;
+const PARK_TIMEOUT: u32 = 2;
+const PARK_CANCEL: u32 = 3;
+
+type Entry = unsafe extern "C" fn() -> u32;
+#[repr(C)]
+pub struct Start { pid: u64, status: u32, reserved: u32 }
+#[repr(C)]
+pub struct Wait { status: u32, reason: u32, value: u32, reserved: u32 }
+#[repr(C)]
+struct Principal { token: u64, status: u32, reserved: u32 }
+#[repr(C)]
+struct Space { owner: *const c_void, token: u64 }
+#[repr(C)]
+struct Created { space: Space, status: u32, reserved: u32 }
+const _: () = assert!(size_of::<Start>() == 16 && size_of::<Wait>() == 16 &&
+    size_of::<Principal>() == 16 && size_of::<Space>() == 16 && size_of::<Created>() == 24);
+
+extern "C" {
+    fn os_thread_current_v1() -> u64;
+    fn os_scheduler_service_context_v1() -> bool;
+    fn os_preempt_disable_v1() -> bool;
+    fn os_preempt_enable_v1() -> bool;
+    fn os_thread_can_park_v1() -> bool;
+    fn os_thread_park_v1(queue: *const c_void, deadline: u64) -> u32;
+    fn os_thread_wake_v1(task: u64, queue: *const c_void, cancel: bool) -> bool;
+    fn os_scheduler_process_start_v1() -> u64;
+    fn os_scheduler_process_collect_v1() -> u64;
+    fn os_ipc_register_v1() -> Principal;
+    fn os_ipc_retire_v1(principal: u64) -> u32;
+    fn os_user_space_create_v1(owner: *const c_void, data: *const u8, bytes: usize) -> Created;
+    fn os_user_space_destroy_v1(space: Space) -> bool;
+    fn os_panic(why: *const c_char) -> !;
+}
+
+#[cold]
+fn invariant() -> ! { unsafe { os_panic(c"process ownership lost".as_ptr()) } }
+
+// A nonzero PID owns its slot until a successful wait. A nonzero task
+// owns the stack and IPC principal, even after it has stopped running.
+// A detached slot with a remaining space token needs a cleanup retry.
+#[derive(Clone, Copy)]
+struct Record {
+    pid: u64, parent: u64, task: u64, principal: u64, space: u64,
+    entry: Option<Entry>, reason: u32, value: u32,
+}
+const EMPTY: Record = Record {
+    pid: 0, parent: 0, task: 0, principal: 0, space: 0, entry: None, reason: 0, value: 0,
+};
+struct Store { issued: u64, slots: [Record; CAPACITY] }
+struct Bsp(UnsafeCell<Store>);
+// SAFETY: one guarded BSP thread at a time. No IRQ/NMI accesses these
+// records. No Store reference crosses park, dispatch or a task entry.
+unsafe impl Sync for Bsp {}
+static BSP: Bsp = Bsp(UnsafeCell::new(Store { issued: 0, slots: [EMPTY; CAPACITY] }));
+// Stable, non-borrowed queue/space identities, never dereferenced. Slot
+// reuse requires prior space destruction and a completed parent wait.
+static KEYS: [u8; CAPACITY] = [0; CAPACITY];
+fn key(index: usize) -> *const c_void { KEYS.as_ptr().wrapping_add(index).cast() }
+
+struct Guard { supervisor: bool, task: u64 }
+impl Guard {
+    fn enter() -> Option<Self> {
+        unsafe {
+            let supervisor = os_scheduler_service_context_v1();
+            let task = os_thread_current_v1();
+            if task == 0 || !os_preempt_disable_v1() { return None; }
+            let guard = Self { supervisor, task };
+            // In particular, no recursion while another guard owns Store.
+            os_thread_can_park_v1().then_some(guard)
+        }
+    }
+    fn store(&mut self) -> &mut Store { unsafe { &mut *BSP.0.get() } }
+    fn bound(&mut self) -> Option<&mut Record> {
+        let task = self.task;
+        self.store().slots.iter_mut().find(|r| r.task == task)
+    }
+    fn caller(&mut self) -> Option<u64> {
+        if self.supervisor { Some(SUPERVISOR) } else { self.bound().map(|r| r.pid) }
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if !unsafe { os_preempt_enable_v1() } { invariant(); }
+    }
+}
+
+fn retire(principal: u64) {
+    if unsafe { os_ipc_retire_v1(principal) } != OK { invariant(); }
+}
+fn release(index: usize, r: &mut Record) -> bool {
+    if r.space == 0 { return true; }
+    if !unsafe { os_user_space_destroy_v1(Space { owner: key(index), token: r.space }) } {
+        return false;
+    }
+    r.space = 0;
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn os_process_current_v1() -> u64 {
+    Guard::enter().and_then(|mut g| g.caller()).unwrap_or(0)
+}
+
+// SAFETY: immutable kernel span (user_space.h), permanent trusted kernel
+// entry. No reference to this span is stored or passed to the new task.
+#[no_mangle]
+pub unsafe extern "C" fn os_process_spawn_v1(data: *const u8, bytes: usize,
+                                             entry: Option<Entry>) -> Start {
+    let err = |status| Start { pid: 0, status, reserved: 0 };
+    let Some(mut g) = Guard::enter() else { return err(CONTEXT); };
+    let Some(parent) = g.caller() else { return err(CONTEXT); };
+    if entry.is_none() || data.is_null() || bytes == 0 { return err(INVALID); }
+    let s = g.store();
+    let Some(pid) = s.issued.checked_add(1) else { return err(LIMIT); };
+    let Some((i, slot)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.pid == 0)
+        else { return err(LIMIT); };
+
+    let peer = os_ipc_register_v1();
+    if peer.status != OK { return err(IDENTITY); }
+    if peer.token == 0 { invariant(); }
+    let created = os_user_space_create_v1(key(i), data, bytes);
+    if created.status != OK {
+        retire(peer.token);
+        return err(IMAGE);
+    }
+    if created.space.owner != key(i) || created.space.token == 0 { invariant(); }
+    // The guard spans all fallible preparation and the final association.
+    // No ordinary joiner can take this task even after the guard drops.
+    let task = os_scheduler_process_start_v1();
+    if task == 0 {
+        if !os_user_space_destroy_v1(created.space) { invariant(); }
+        retire(peer.token);
+        return err(THREAD);
+    }
+    *slot = Record { pid, parent, task, principal: peer.token, space: created.space.token,
+                     entry, reason: NO_RETURN, value: 0 };
+    s.issued = pid;
+    Start { pid, status: OK, reserved: 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn os_process_run_v1() {
+    let Some(entry) = Guard::enter().and_then(|mut g| g.bound()?.entry.take())
+        else { invariant(); };
+    let value = entry();
+    let Some(mut g) = Guard::enter() else { invariant(); };
+    let Some(r) = g.bound() else { invariant(); };
+    r.reason = RETURNED;
+    r.value = value;
+    // Not yet waitable: return through the normal scheduler exit checks.
+}
+
+#[no_mangle]
+pub extern "C" fn os_process_child_after_v1(after: u64) -> u64 {
+    let Some(mut g) = Guard::enter() else { return 0; };
+    let Some(caller) = g.caller() else { return 0; };
+    g.store().slots.iter().filter(|r| r.pid > after && r.parent == caller)
+        .map(|r| r.pid).min().unwrap_or(0)
+}
+
+fn signal(s: &Store, index: usize, parent: u64, cancel: bool) -> bool {
+    if parent == SUPERVISOR { return false; }
+    let Some(p) = s.slots.iter().find(|r| r.pid == parent && r.task != 0) else { return false; };
+    unsafe { os_thread_wake_v1(p.task, key(index), cancel) }
+}
+
+#[no_mangle]
+pub extern "C" fn os_process_cancel_wait_v1(child: u64) -> bool {
+    let Some(mut g) = Guard::enter() else { return false; };
+    if !g.supervisor || child == 0 { return false; }
+    let s = g.store();
+    let Some((i, r)) = s.slots.iter().enumerate().find(|(_, r)| r.pid == child)
+        else { return false; };
+    signal(s, i, r.parent, true)
+}
+
+#[no_mangle]
+pub extern "C" fn os_process_poll_v1() -> bool {
+    let Some(mut g) = Guard::enter() else { return false; };
+    if !g.supervisor { return false; }
+    // Only the permanent service, already off the old stack, can pop this
+    // FIFO. The exact task first ceases to exist in the scheduler.
+    let task = unsafe { os_scheduler_process_collect_v1() };
+    if task == 0 { return false; }
+    let s = g.store();
+    let Some((i, r)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.task == task)
+        else { invariant(); };
+    let (pid, parent) = (r.pid, r.parent);
+    retire(r.principal);
+    r.principal = 0;
+    r.task = 0;
+    // Failed preflight retains the generation and exit result. A later
+    // wait can retry only space destruction, never task or IPC retirement.
+    release(i, r);
+    for child in &mut s.slots {
+        if child.parent == pid { child.parent = SUPERVISOR; }
+    }
+    signal(s, i, parent, false);
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn os_process_wait_v1(child: u64, deadline: u64) -> Wait {
+    let err = |status| Wait { status, reason: 0, value: 0, reserved: 0 };
+    let Some(mut g) = Guard::enter() else { return err(CONTEXT); };
+    if g.supervisor && deadline != 0 { return err(CONTEXT); }
+    let Some(caller) = g.caller() else { return err(CONTEXT); };
+    if child == 0 { return err(INVALID); }
+    loop {
+        let Some((i, r)) = g.store().slots.iter_mut().enumerate()
+            .find(|(_, r)| r.pid == child && r.parent == caller) else { return err(INVALID); };
+        if r.task == 0 {
+            if !release(i, r) { return err(RETRY); }
+            let wait = Wait { status: OK, reason: r.reason, value: r.value, reserved: 0 };
+            *r = EMPTY;
+            return wait;
+        }
+        if deadline == 0 { return err(PENDING); }
+        // The check and the scheduler's park are covered by the same
+        // guard. No Rust ledger reference survives the context switch.
+        match unsafe { os_thread_park_v1(key(i), deadline) } {
+            PARK_WAKE => (),
+            PARK_TIMEOUT => return err(TIMEOUT),
+            PARK_CANCEL => return err(CANCELLED),
+            _ => return err(CONTEXT),
+        }
+    }
+}

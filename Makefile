@@ -493,6 +493,17 @@ else ifneq ($(IPC_ENDPOINTS),0)
 $(error IPC_ENDPOINTS must be 0 or 1)
 endif
 SHELL_FLAGS += -DOS_IPC_ENDPOINTS=$(IPC_ENDPOINTS)
+# Private process ownership only; no image execution or user entry.
+PROCESS_TASKS ?= 0
+ifeq ($(PROCESS_TASKS),1)
+ifneq ($(EARLY_ELF)$(IPC_ENDPOINTS),11)
+$(error PROCESS_TASKS=1 requires EARLY_ELF=1 and IPC_ENDPOINTS=1)
+endif
+SHELL_FLAGS += -DOS_PROCESS_TASKS=1
+OBJECTS += $(BUILD)/obj/src/kernel/process.rs.obj
+else ifneq ($(PROCESS_TASKS),0)
+$(error PROCESS_TASKS must be 0 or 1)
+endif
 IPC_RECV_WORKER ?= $(IPC_CLOCK_QUERY)
 ifeq ($(IPC_RECV_WORKER),1)
 ifneq ($(IPC_ENDPOINTS),1)
@@ -964,6 +975,7 @@ endif
 ifeq ($(PTY_LINE_CLEAR),1)
 $(BUILD)/obj/src/kernel/pty.rs.obj: RUST_MODULE_FLAGS += --cfg os_pty_line_clear
 endif
+$(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 $(BUILD)/obj/src/kernel/sched_policy.rs.obj: $(SHELL_CONFIG)
 ifeq ($(SCHED_TTY_BUDGET),1)
 $(BUILD)/obj/src/kernel/sched_policy.rs.obj: private RUST_MODULE_FLAGS += --cfg os_sched_tty_budget
