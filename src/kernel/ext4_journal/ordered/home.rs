@@ -8,6 +8,8 @@ mod journal;
 mod path;
 #[cfg(os_ext4_first_slot)]
 pub mod catalogue;
+#[cfg(os_ext4_home_output)]
+pub mod output;
 
 use super::{audit::Source, inspect_with, plan, valid_binding, Access, Binding, Error, Exclusive, Step};
 use crate::{Block, Check, Invalid, NotPublic, Status};

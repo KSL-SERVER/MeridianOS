@@ -181,7 +181,7 @@ pub(super) fn stage(v: &mut Volume<'_>, id: &Binding, op: &Request<'_>, expected
     create(v, volume, p, op, Owner::Ordinary, batch)
 }
 
-fn targets(volume: &Clean, plan: &Plan) -> Check<()> {
+pub(super) fn targets(volume: &Clean, plan: &Plan) -> Check<()> {
     let log = volume.journal..volume.journal + volume.journal_len;
     for (i, &n) in plan.targets().iter().enumerate() {
         if n >= volume.sb.blocks || log.contains(&n) || plan.addresses[..i].contains(&n) {
