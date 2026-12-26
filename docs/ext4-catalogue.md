@@ -32,3 +32,5 @@ rustc --edition=2021 --crate-type=rlib --crate-name=meridian_slot \
 ```
 
 省去 `--target` 仅生成宿主库。没有默认构建选项；不与已安装系统、Live 诊断或两块替换恢复入口混编。卷格式依据与[离线 HOME 创建](ext4-home.md#独立编译)相同。
+
+[离线密码记录槽](ext4-vault.md)在独立的受保护目录制备和重读凭据，不向本目录添加文件，不改变 MFAC 的锁定语义。

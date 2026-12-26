@@ -6,6 +6,9 @@
 #[allow(unsafe_code)]
 mod crypto;
 
+#[cfg(os_ext4_login_slot)]
+pub mod offline_v1;
+
 use core::num::NonZeroU64 as Serial;
 use crypto::Scratch;
 use first_account::{Deployment, View, CATALOGUE};

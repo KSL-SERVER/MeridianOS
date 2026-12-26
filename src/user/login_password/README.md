@@ -35,3 +35,5 @@ MLPV v1 是根卷受保护凭据库内部的定长 **184 字节**记录，多字
 从主仓根目录运行 `make native-login-password`，使用与 [native-logind](../logind/README.md#独立程序) 相同的 Rust 1.85.1 `x86_64-unknown-none` core、Clang、ld.lld 19 和支持确定性归档的 ar。产出 `build/native-login-password/liblogin_password.rlib` 及 `COPYRIGHT`，依赖同次构建的 `libfirst_account.rlib` 和 `liblogind.rlib`；最终链接还需 SDK 的 `memcpy`、`memset`、`memcmp`。不把凭据库链接进 `/sbin/logind`，也不改变默认镜像或部署清单。
 
 当前[随机数服务](../../../include/os/random.h)仅允许受信内核控制台上下文，未向本库提供生产 `fill`；默认也不启用该熵源。尚无受保护的持久凭据库、生产输入和核验工作线程、真实登录或密钥环接入。宿主合成测试和静态链接不能替代来宾登录、持久性与超时验收。
+
+另有[离线 ROOT 记录槽](../../../docs/ext4-vault.md)，可独立编译并在受限普通文件盘上首次暂存和重读 MLPV。它不会启用锁定的账户，也不提供生产授权、持久生效或会话兑换。

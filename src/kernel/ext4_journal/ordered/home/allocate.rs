@@ -284,3 +284,18 @@ pub(super) fn catalogue(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Reque
     seal_dir(page, p.dir.seed);
     Ok(plan)
 }
+
+// Only the checked, empty credential directory. No caller-chosen name,
+// user identity, previous file, or replacement.
+#[cfg(os_ext4_login_slot)]
+pub(super) fn verifier(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Request<'_>,
+                       batch: &mut Batch) -> Check<Plan> {
+    use super::catalogue::vault_v1::{BYTES, NAME};
+    if volume.sequence == u32::MAX { return Err(Unsupported); }
+    if p.found.is_some() || p.home.is_some() ||
+        (p.dir.uid, p.dir.gid, p.dir.mode, p.dir.links) != (0, 0, 0o700, 2) ||
+        !matches!(op.entry, Entry::File { name, bytes } if name == NAME && bytes.len() == BYTES) {
+        return Err(Identity);
+    }
+    create(v, volume, p, op, Owner::Catalogue, batch)
+}

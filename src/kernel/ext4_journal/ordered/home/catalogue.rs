@@ -13,6 +13,9 @@ use crate::{
 };
 use core::num::{NonZeroU32, NonZeroU64};
 
+#[cfg(os_ext4_login_slot)]
+pub mod vault_v1;
+
 pub(super) const PENDING: &[u8; 7] = b"pending";
 pub(super) const PUBLISHED: &[u8; 7] = b"account";
 
@@ -92,20 +95,27 @@ struct Found {
     changed: u32,
 }
 
-fn catalogue(v: &mut Volume<'_>, volume: &Clean, view: &View) -> Check<Found> {
+fn protected(v: &mut Volume<'_>, volume: &Clean, name: &[u8], directory: u32,
+             generation: u32) -> Check<(Route, Inode)> {
     let (sb, gd) = (&volume.sb, &volume.gd);
     let root = inode(v.block(0, 4)?, sb, 2, true, 0, false)?;
     if (root.uid, root.gid, root.mode) != (0, 0, 0o755) { return Err(NotPublic); }
     let mut route = Route::root(root.block);
-    if lookup(v, sb, gd, &route, &root, Some(b"accounts"))? != Some((view.directory, 2)) {
+    if lookup(v, sb, gd, &route, &root, Some(name))? != Some((directory, 2)) {
         return Err(Identity);
     }
-    let table = v.block(0, inode_block(sb, view.directory)?)?;
-    let dir = inode(table, sb, view.directory, true, 0, false)?;
-    let (raw, _) = checked_inode(table, sb, view.directory, true)?;
-    if u32le(&raw, 100)? != view.generation ||
+    let table = v.block(0, inode_block(sb, directory)?)?;
+    let dir = inode(table, sb, directory, true, 0, false)?;
+    let (raw, _) = checked_inode(table, sb, directory, true)?;
+    if u32le(&raw, 100)? != generation ||
         (dir.uid, dir.gid, dir.mode, dir.links) != (0, 0, 0o700, 2) { return Err(NotPublic); }
-    route.descend(view.directory, dir.block)?;
+    route.descend(directory, dir.block)?;
+    Ok((route, dir))
+}
+
+fn catalogue(v: &mut Volume<'_>, volume: &Clean, view: &View) -> Check<Found> {
+    let (sb, gd) = (&volume.sb, &volume.gd);
+    let (route, dir) = protected(v, volume, b"accounts", view.directory, view.generation)?;
     let mut ids = [0; ENTRIES];
     let pending = lookup_dir(v, sb, gd, &route, &dir, &mut ids, Some(PENDING), None, true)?;
     let mut parent = Parent { number: view.directory, dir, found: None, home: None };

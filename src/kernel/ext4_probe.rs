@@ -790,3 +790,5 @@ pub use ext4_journal::ordered;
 compile_error!("offline account slot requires the isolated HOME library without recovery");
 #[cfg(all(os_ext4_home_output, any(not(os_ext4_home_create), os_ext4_recovery)))]
 compile_error!("offline HOME output requires the isolated HOME library without recovery");
+#[cfg(all(os_ext4_login_slot, not(os_ext4_first_slot)))]
+compile_error!("offline login slot requires the isolated first-account library");
