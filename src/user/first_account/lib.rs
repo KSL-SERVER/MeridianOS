@@ -55,7 +55,8 @@ pub struct View {
 }
 
 impl Deployment {
-    fn validate(self, view: View) -> Result<()> {
+    /// Compare identities and layout, not a lease or proof of publication.
+    pub fn validate(self, view: View) -> Result<()> {
         let ids = [
             self.root.partuuid,
             self.root.fs_uuid,
@@ -88,7 +89,8 @@ impl Deployment {
 pub struct Name([u8; 24]);
 
 impl Name {
-    fn parse(input: &[u8]) -> Result<Self> {
+    /// A canonical ordinary name is not evidence of ownership.
+    pub fn parse(input: &[u8]) -> Result<Self> {
         if input.is_empty()
             || input.len() >= 24
             || input == b"root"
