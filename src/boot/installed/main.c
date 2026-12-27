@@ -108,7 +108,14 @@ static void missing_programs(uint32_t present) {
 #include "../../kernel/protected_console.h"
 #endif
 
+#if OS_INSTALLED_COMMAND_POLICY
+#include "../../kernel/installed_command_ipc.h"
+#endif
+
 static bool register_issuer(void) {
+#if OS_INSTALLED_COMMAND_POLICY
+    if (!os_installed_command_register_v1()) return false;
+#endif
 #if OS_PROTECTED_CONSOLE
     const struct os_boot_terminal_v1 tty = {
         1, sizeof tty, os_console_hold_v1, os_console_bind_v1,

@@ -136,6 +136,21 @@ else ifneq ($(INSTALLED_COMMAND_TRACE),0)
 $(error INSTALLED_COMMAND_TRACE must be 0 or 1)
 endif
 
+# A distinct, independently approved mailbox scope. Merely selecting
+# the command, console, trace or output profile never reads this input.
+INSTALLED_COMMAND_POLICY ?= 0
+ifeq ($(INSTALLED_COMMAND_POLICY),1)
+ifneq ($(INSTALLED_COMMAND_IPC)$(INSTALLED_AUTHORITY)$(PROTECTED_CONSOLE),111)
+$(error INSTALLED_COMMAND_POLICY=1 requires INSTALLED_COMMAND_IPC=1 INSTALLED_AUTHORITY=1 PROTECTED_CONSOLE=1)
+endif
+ifneq ($(origin MRD_COMMAND_GENERATION_V1),environment)
+$(error pass the independently current MRD_COMMAND_GENERATION_V1 in the environment)
+endif
+override export MRD_COMMAND_GENERATION_V1 := $(value MRD_COMMAND_GENERATION_V1)
+else ifneq ($(INSTALLED_COMMAND_POLICY),0)
+$(error INSTALLED_COMMAND_POLICY must be 0 or 1)
+endif
+
 ifeq ($(EARLY_ELF)$(EARLY_RUN),10)
 MRD_BOOT := $(MRD_INSTALL)/boot
 MRD_BOOT_CODEC := $(MRD_BOOT)/libmeridian_installed_root.rlib
@@ -238,6 +253,22 @@ MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone
                  $(if $(filter 1,$(NATIVE_HANDLES)),--cfg os_native_handles) \
                  $(if $(filter 1,$(NATIVE_WAIT_IPC)),--cfg os_native_wait_ipc) \
                  $(if $(filter 1,$(NATIVE_STREAMS)),--cfg os_native_streams)
+ifeq ($(INSTALLED_COMMAND_POLICY),1)
+override MRD_COMMAND_POLICY_FILE := $(MRD_INSTALL)/command-ipc.v1
+MRD_BOOT_SYSTEM += $(MRD_BOOT)/command-policy.obj
+$(MRD_BOOT)/main.obj: private CFLAGS += -DOS_INSTALLED_COMMAND_POLICY=1
+$(MRD_BOOT)/process.obj: private MRD_INIT_RUST += --cfg os_installed_command_policy
+$(MRD_BOOT)/process.obj: src/kernel/installed_command_policy.rs
+$(MRD_BOOT)/command-policy.obj: src/resources/installed_command_policy.rs $(RES_RULES) mrd-program-force
+	@test -d '$(MRD_INSTALL)' && test ! -L '$(MRD_INSTALL)' && \
+	    test "$$(stat -c %u:%a '$(MRD_INSTALL)')" = "$$(id -u):700" && \
+	    test -f '$(MRD_COMMAND_POLICY_FILE)' && test ! -L '$(MRD_COMMAND_POLICY_FILE)' && \
+	    test "$$(stat -c %u:%a:%h:%s '$(MRD_COMMAND_POLICY_FILE)')" = "$$(id -u):400:1:320" || \
+	    { echo 'expected private deployment directory and independent read-only command-ipc.v1' >&2; exit 1; }
+	@mkdir -p '$(@D)'
+	MERIDIAN_COMMAND_POLICY_V1='$(abspath $(MRD_COMMAND_POLICY_FILE))' \
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes $< -o $@
+endif
 $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/kernel/process_init_calls.rs \
                        $(if $(filter 1,$(NATIVE_STREAMS)),src/kernel/installed_session.rs) \
                        $(if $(filter 1,$(INSTALLED_COMMAND)),src/kernel/installed_command.rs) \

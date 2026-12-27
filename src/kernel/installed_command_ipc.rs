@@ -7,6 +7,10 @@ use crate::{native_delivery as io, native_sessions::CHILDREN,
     native_values::{wire, Plan}, Principal};
 use core::{ffi::c_void, ptr};
 
+#[cfg(os_installed_command_policy)]
+#[path = "installed_command_policy.rs"]
+mod policy;
+
 #[cfg(os_installed_command_trace)]
 #[path = "installed_command_trace.rs"]
 pub(crate) mod trace;
@@ -125,8 +129,12 @@ pub extern "C" fn os_process_command_ipc_cancel_v1(session: u64, side: u32) -> b
 
 pub(super) fn offer(g: &mut Guard, login: &Claim) -> Result<Option<Locals>, u32> {
     let grant = login.grant;
-    if grant.flags & CHILDREN == 0 ||
-        !state(g).allow.is_some_and(|allow| unsafe { allow(grant.session, grant.view) }) {
+    if grant.flags & CHILDREN == 0 { return Ok(None); }
+    #[cfg(os_installed_command_policy)]
+    if !policy::matches_account(login.claim, login.account, grant.uid, grant.gid) {
+        return Ok(None);
+    }
+    if !state(g).allow.is_some_and(|allow| unsafe { allow(grant.session, grant.view) }) {
         return Ok(None);
     }
     let mut issue = || g.store().handles.issue().map_err(|_| LIMIT);
