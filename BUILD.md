@@ -24,15 +24,15 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 - `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；`build/meridian-bios.img` 是含 MBR、二阶段引导器和同一个 PE 内核的 Legacy BIOS 裸磁盘镜像。两者均不依赖其他系统内核或 Windows 运行库。
 - [`build/early.img`](docs/bringup.md#单文件早期镜像) 是独立生成的最小原生静态 ELF，暂时随 PE 交接。默认只在具备写保护与 NX 时建立、复核并回收独立映射。开发选项 `EARLY_RUN=1` 可用独立地址空间在 Ring 3 顺序运行两个内置样本实例，保留并回收各自退出记录，然后进入内核 TTY；不是通用进程或正式 syscall ABI。
 - 可选 `make PROCESS_TASKS=1 all check iso usb`（要求 `EARLY_ELF=1 IPC_ENDPOINTS=1`，不依赖 `EARLY_RUN`）链接[私有进程任务账本](src/kernel/process.h)和控制台回收入口。默认关闭；开启也不自动创建任务，不运行映射中的 ELF。该选项与其他增量组合时仍受 BIOS Live 容量限制。
-- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 all check iso usb` 链接[非活动原生上下文](docs/native-process-abi.md#非活动上下文)。默认关闭。该配置紧凑编译地址空间管理器、编解码器及 IPC。仅支持可信内核任务显式准备用户栈、[绑定非活动映射](docs/native-process-abi.md#非活动映射的排他绑定)和调用私有值分派，不自动启动任务、激活用户映射或执行 ELF。
-- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 all check iso usb` 链接[受限硬件入口](docs/native-process-abi.md#受限硬件入口)，单开仅支持系统内建的原生时钟程序，仍无开机调用。此档紧凑编译事件集，与 `EARLY_RUN=1` 互斥。另加 `NATIVE_CLOCK_DIAG=1` 才由监督者创建两个独立时钟进程并按 PID 报告[调度与退出记录](docs/native-process-abi.md#双进程时钟诊断)。这两个开关默认均为 0。请分别干净构建，核对 BIOS Live 容量，在单核双固件上独立验收；不能用宿主模拟或仅有开机记录替代。
-- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 NATIVE_WAIT_DIAG=1 all check iso usb` 启用[受控父子进程诊断](docs/native-process-abi.md#受控父子进程诊断)，紧凑编译同步代码和模块注册表。默认关闭。仅有该父进程可通过 SPAWN 启动指定内建子程序并用 WAIT 收取退出码。没有外部映像或文件访问权限。
-- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_SESSIONS=1 all check iso usb` 链接[受信内核会话绑定](docs/native-sessions.md)。默认关闭，开启后紧凑编译账户目录和 PTY。与等待诊断、句柄同开时保留 PTY 原有的体积优化，另紧凑编译匿名对象和配置模块。未登记根发布者和已认证会话来源时不授予身份；不提供登录或文件权限执行。
-- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_HANDLES=1 all check iso usb` 为可信内核主任务启用[私有 IPC 句柄](docs/native-handles.md)。默认关闭，开启后紧凑编译同步代码、模块注册表和管道。若同时启用等待诊断，还紧凑编译伪终端和调度器。只有显式授予通道的可信回调可通过私有分派收发映射中的消息；不自动启动任务，不扩展用户调用入口。
-- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_SESSIONS=1 NATIVE_HANDLES=1 PTY_PAIRS=1 NATIVE_STREAMS=1 all check build/live/BOOTX64.EFI` 启用[普通会话的受限标准流](docs/native-streams.md)。默认关闭。仅此选项紧凑编译 TTY、文本、控制台和模块服务入口；与硬件入口同开时另紧凑编译内存管理 C 单元。保持 PTY、现有模块及 BIOS 上限，不自动开终端、登记登录提供者或运行普通 ELF。
-- 已安装系统可在首进程和普通标准流构建档上另选 [`PROTECTED_CONSOLE=1`](docs/protected-console.md)，只编入独占终端提供方，不自动获得设备或登录权。
-- [专用设备部署档](docs/protected-console.md#专用设备部署档)另需 `INSTALLED_AUTHORITY=1 INSTALLED_PS2=1` 和事先批准的环境变量 `MRD_PS2_TARGET`。只为指定的隔离 TCG 机型接入专用 PS/2 与显示，不替代认证或登录。
-- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 NATIVE_WAIT_DIAG=1 NATIVE_HANDLES=1 NATIVE_WAIT_IPC=1 all check iso usb` 启用[受控父子消息](docs/native-process-abi.md#受控父子消息)。通道默认关闭，只有显式启用它才会在内建父子间传一条消息。普通回调、时钟和服务均不新增权限。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 all check iso usb` 链接[非活动原生上下文](docs/native-process.md#非活动上下文)。默认关闭。该配置紧凑编译地址空间管理器、编解码器及 IPC。仅支持可信内核任务显式准备用户栈、[绑定非活动映射](docs/native-process.md#非活动映射的排他绑定)和调用私有值分派，不自动启动任务、激活用户映射或执行 ELF。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 all check iso usb` 链接[受限硬件入口](docs/native-process.md#受限硬件入口)，单开仅支持系统内建的原生时钟程序，仍无开机调用。此档紧凑编译事件集，与 `EARLY_RUN=1` 互斥。另加 `NATIVE_CLOCK_DIAG=1` 才由监督者创建两个独立时钟进程并按 PID 报告[调度与退出记录](docs/native-process.md#双进程时钟诊断)。这两个开关默认均为 0。请分别干净构建，核对 BIOS Live 容量，在单核双固件上独立验收；不能用宿主模拟或仅有开机记录替代。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 NATIVE_WAIT_DIAG=1 all check iso usb` 启用[受控父子进程诊断](docs/native-process.md#受控父子进程诊断)，紧凑编译同步代码和模块注册表。默认关闭。仅有该父进程可通过 SPAWN 启动指定内建子程序并用 WAIT 收取退出码。没有外部映像或文件访问权限。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_SESSIONS=1 all check iso usb` 链接[受信内核会话绑定](docs/native-process.md#原生进程的内核会话绑定)。默认关闭，开启后紧凑编译账户目录和 PTY。与等待诊断、句柄同开时保留 PTY 原有的体积优化，另紧凑编译匿名对象和配置模块。未登记根发布者和已认证会话来源时不授予身份；不提供登录或文件权限执行。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_HANDLES=1 all check iso usb` 为可信内核主任务启用[私有 IPC 句柄](docs/native-process.md#原生主任务的私有-ipc-句柄)。默认关闭，开启后紧凑编译同步代码、模块注册表和管道。若同时启用等待诊断，还紧凑编译伪终端和调度器。只有显式授予通道的可信回调可通过私有分派收发映射中的消息；不自动启动任务，不扩展用户调用入口。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_SESSIONS=1 NATIVE_HANDLES=1 PTY_PAIRS=1 NATIVE_STREAMS=1 all check build/live/BOOTX64.EFI` 启用[普通会话的受限标准流](docs/native-process.md#普通会话的受限标准流)。默认关闭。仅此选项紧凑编译 TTY、文本、控制台和模块服务入口；与硬件入口同开时另紧凑编译内存管理 C 单元。保持 PTY、现有模块及 BIOS 上限，不自动开终端、登记登录提供者或运行普通 ELF。
+- 已安装系统可在首进程和普通标准流构建档上另选 [`PROTECTED_CONSOLE=1`](docs/native-process.md#已安装系统的受保护终端)，只编入独占终端提供方，不自动获得设备或登录权。
+- [专用设备部署档](docs/native-process.md#专用设备部署档)另需 `INSTALLED_AUTHORITY=1 INSTALLED_PS2=1` 和事先批准的环境变量 `MRD_PS2_TARGET`。只为指定的隔离 TCG 机型接入专用 PS/2 与显示，不替代认证或登录。
+- 可选 `make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 NATIVE_WAIT_DIAG=1 NATIVE_HANDLES=1 NATIVE_WAIT_IPC=1 all check iso usb` 启用[受控父子消息](docs/native-process.md#受控父子消息)。通道默认关闭，只有显式启用它才会在内建父子间传一条消息。普通回调、时钟和服务均不新增权限。
 - 可选 `make PROCESS_TASKS=1 SERVICE_TASKS=1 all check iso usb` 另链接[私有服务任务接口](src/kernel/service_tasks.h)，需要 `SERVICE_PLAN=1`。默认关闭；只供控制台显式监督受信内核工作函数，未接入开机流程，不是用户态服务。
 - UEFI 使用 GOP，BIOS 使用 VBE；两条启动链进入同一个 TTY 子系统。键盘用 `Alt+F1/F2` 切换虚拟控制台；串口用 `Ctrl+]` 后按 `1` 或 `2`，两个控制台各自保留屏幕和当前输入。`help` 按系统、资源、文件、控制分组。128 MiB 磁盘安装后文件命令使用独立 FAT32 数据分区，无合格数据卷时使用易失 RAMFS；`lang` 切换简体中文、繁体中文与英文；`install` 在 Live ISO/USB 中经两次确认，可在合格的 Virtio 或 AHCI/SATA 文件磁盘上重新分区并安装；VMware 与真机需另行实测。参见[命令与安装用法](docs/bringup.md#shell-命令与安装)。
 - 可选 `make SCHED_TTY_BUDGET=1 all check iso` 启用单核控制台轮询预算，默认关闭。只在工作线程正常交出执行权时穿插已就绪的控制台，不改变普通线程的权重或让出接口。组合构建仍须满足 BIOS Live 容量上限。
@@ -66,7 +66,7 @@ sha256sum build/esp/EFI/BOOT/BOOTX64.EFI build/kernel.pdb \
 
 ## 部署交接测试光盘
 
-仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-root-handoff.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。部署入口通过驻留记录校验后，默认[定位预期卷](docs/installed-root-handoff.md#按独立标识定位卷)，再从只读盘[核对系统清单和文件](docs/installed-root-handoff.md#从只读卷核对系统文件)。两步都通过后，仅在隔离环境的单个受控传统 Virtio 只读盘上尝试[发布只读 VFS 根及 HOME](docs/installed-root-handoff.md#只读存储视图)。启用 `EXT4_PROBE=1` 时，部署模板另以五个[原生程序的独立构建摘要](docs/installed-system-manifest.md#固定构建的五程序封装)为对照，需 Rust 的 `x86_64-unknown-none` 目标 core；不在 PE 中嵌入这些程序。用 `make installed-root-programs` 生成本次构建专用的严格离线工具。[从已发布根预检程序](docs/installed-root-handoff.md#从已发布根预检程序)后停止，不执行程序。
+仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-system.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。部署入口通过驻留记录校验后，默认[定位预期卷](docs/installed-system.md#按独立标识定位卷)，再从只读盘[核对系统清单和文件](docs/installed-system.md#从只读卷核对系统文件)。两步都通过后，仅在隔离环境的单个受控传统 Virtio 只读盘上尝试[发布只读 VFS 根及 HOME](docs/installed-system.md#只读存储视图)。启用 `EXT4_PROBE=1` 时，部署模板另以五个[原生程序的独立构建摘要](docs/installed-system.md#固定构建的五程序封装)为对照，需 Rust 的 `x86_64-unknown-none` 目标 core；不在 PE 中嵌入这些程序。用 `make installed-root-programs` 生成本次构建专用的严格离线工具。[从已发布根预检程序](docs/installed-system.md#从已发布根预检程序)后停止，不执行程序。
 
 ## Live 只读资源清单 v1
 

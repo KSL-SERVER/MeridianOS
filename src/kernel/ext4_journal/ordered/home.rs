@@ -1,6 +1,6 @@
 //! Exclusive no-replace allocation on a checked, disposable ext4 image.
 //! No device implementation, mount, login or replay.
-//! See docs/ext4-home.md for the authorization and failure contract.
+//! See docs/ext4.md for the authorization and failure contract.
 #![forbid(unsafe_code)]
 
 mod allocate;

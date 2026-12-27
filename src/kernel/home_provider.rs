@@ -1,6 +1,6 @@
 //! Private, opt-in HOME output broker for the isolated ordered library.
 //! No command, syscall, path translator, storage registry or boot default.
-//! Both trusted sources are mandatory. See docs/home-provider.md.
+//! Both trusted sources are mandatory. See docs/home.md#受限-home-输出提供方.
 #![forbid(unsafe_code)]
 
 use meridian_home::ordered::{

@@ -4,7 +4,7 @@
 
 ## 格式与算法
 
-固定使用 [PBKDF2-HMAC-SHA256](https://www.rfc-editor.org/rfc/rfc8018.html#section-5.2)，600,000 轮、32 字节输出，采用[原版 libcperciva 的纯软件路径](../../vendor/libcperciva/README.md)。本版面向[四页栈且无通用堆的静态程序](../../../docs/native-process-abi.md)，不预设可获得大块独占可写内存。轮数参考 [OWASP 的 PBKDF2 参数](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2)，不声称 FIPS 认证。不得根据来宾性能、文件字段或调用参数动态降低轮数。升级须引入新版本、显式迁移并复验目标机预算。
+固定使用 [PBKDF2-HMAC-SHA256](https://www.rfc-editor.org/rfc/rfc8018.html#section-5.2)，600,000 轮、32 字节输出，采用[原版 libcperciva 的纯软件路径](../../vendor/libcperciva/README.md)。本版面向[四页栈且无通用堆的静态程序](../../../docs/native-process.md#meridian-os-原生进程-abi-v1)，不预设可获得大块独占可写内存。轮数参考 [OWASP 的 PBKDF2 参数](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2)，不声称 FIPS 认证。不得根据来宾性能、文件字段或调用参数动态降低轮数。升级须引入新版本、显式迁移并复验目标机预算。
 
 MLPV v1 是根卷受保护凭据库内部的定长 **184 字节**记录，多字节数均为小端。字段不是调用授权。盐按 [RFC 8018 第 4.1 节](https://www.rfc-editor.org/rfc/rfc8018.html#section-4.1) 带用途信息，取整个 `0..152` 前缀，含最后 16 字节独立随机量，不是只取 16 字节。
 
@@ -36,4 +36,4 @@ MLPV v1 是根卷受保护凭据库内部的定长 **184 字节**记录，多字
 
 当前[随机数服务](../../../include/os/random.h)仅允许受信内核控制台上下文，未向本库提供生产 `fill`；默认也不启用该熵源。尚无受保护的持久凭据库、生产输入和核验工作线程、真实登录或密钥环接入。宿主合成测试和静态链接不能替代来宾登录、持久性与超时验收。
 
-另有[离线 ROOT 记录槽](../../../docs/ext4-vault.md)，可独立编译并在受限普通文件盘上首次暂存和重读 MLPV。它不会启用锁定的账户，也不提供生产授权、持久生效或会话兑换。
+另有[离线 ROOT 记录槽](../../../docs/ext4.md#离线-root-的首次密码记录)，可独立编译并在受限普通文件盘上首次暂存和重读 MLPV。它不会启用锁定的账户，也不提供生产授权、持久生效或会话兑换。

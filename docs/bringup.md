@@ -291,7 +291,7 @@ disk fat32-dir d4c3b2a1-f6e5-4231-98ba-dcfefdfcfbfa 1234abcd
 disk ext4-journal 91da34cd-9a1e-49ac-8bf1-9a0767f61bd1 912bbd12-7fbb-4dd2-837b-186c333ee8a1
 ```
 
-例如 4 MiB 内部日志、序号 1 的新卷可输出 `ext4-journal: read-only JBD2 blocks=1024 sequence=1; no replay`。只检查[特定空闲日志布局](ext4-journal.md)，不挂载、不回放、不写盘。`rejected, status N` 对应 [os_ext4_status_v1](../include/os/ext4_probe.h)，不是修复建议。
+例如 4 MiB 内部日志、序号 1 的新卷可输出 `ext4-journal: read-only JBD2 blocks=1024 sequence=1; no replay`。只检查[特定空闲日志布局](ext4.md#ext4-内部日志只读检查)，不挂载、不回放、不写盘。`rejected, status N` 对应 [os_ext4_status_v1](../include/os/ext4_probe.h)，不是修复建议。
 
 ### Live 只读列出 ext4 资料目录
 

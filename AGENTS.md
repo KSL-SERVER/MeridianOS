@@ -63,6 +63,7 @@
 - 项目目标与技术方案分别见 `docs/decisions.md`、`docs/design.md`、`docs/compatibility.md`。
 - 重大决策（内核形态、语言主路线、ABI、文件系统格式、许可证、虚拟化策略、同步策略）先提出方案并记录，未经维护者确认不得直接定案。
 - 局部实现、测试、日志与不改变架构的重构可自行完成；设计变化要同步更新相关文档。
+- `docs/` 只保留主题级文档（roadmap、design、bringup、decisions、compatibility、ext4、home、installed-system、native-process）；子项设计边界写进对应主题文档的章节，不再一子项一文件新增文档。
 - 里程碑只有符合存档仓 ACCEPTANCE.md 约定的适用验收才能标记为完成。个人环境、隧道和私有端口配置不应写入通用守则。
 
 ## 验证与报告

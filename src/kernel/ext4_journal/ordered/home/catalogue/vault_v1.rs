@@ -1,6 +1,6 @@
 //! Offline fixed ROOT slot for one login verifier. The MFAC file remains
 //! locked. Neither file, nor this interface, can enable an account.
-//! Requires an independent, exclusive service provider. See docs/ext4-vault.md.
+//! Requires an independent, exclusive service provider. See docs/ext4.md#离线-root-的首次密码记录.
 use super::super::super::audit::Source;
 use super::{
     allocate, catalogue, decode, inspect_with, journal, path, protected, reject, Access, Binding,

@@ -1,6 +1,6 @@
 //! Offline first-account slot: one protected file on the root partition.
 //! No login, production path, credentials, claim allocator or replay.
-//! See docs/ext4-catalogue.md for the required external authorization.
+//! See docs/ext4.md for the required external authorization.
 use super::super::Location;
 use super::path::{self, Clean, Parent};
 use super::{

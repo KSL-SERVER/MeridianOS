@@ -1,5 +1,5 @@
 //! Private installed_output.h v1 adapter. No concrete device, login authority,
-//! boot registration or default implementation. See docs/home-callbacks.md.
+//! boot registration or default implementation. See docs/home.md#普通会话与-home-写事务的私有回调.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(not(os_home_pair))]

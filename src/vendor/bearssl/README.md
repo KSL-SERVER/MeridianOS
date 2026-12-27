@@ -1,6 +1,6 @@
 # BearSSL 0.6 · HMAC_DRBG / SHA-256
 
-[Thomas Pornin, BearSSL](https://www.bearssl.org/) · [MIT 原文](LICENSE.txt)。本目录包含可选内核服务所需的第三方源码，不改为项目许可证。`TRUST_RDSEED=1` 的随机数服务使用 HMAC_DRBG 和 SHA-256。单独请求的[部署内核模板](../../../docs/installed-root-handoff.md)也链接 SHA-256 核对早期镜像，不自动启用任何熵源。两种情况都随二进制通过 `notice.S` 嵌入原许可。无联网构建步骤。
+[Thomas Pornin, BearSSL](https://www.bearssl.org/) · [MIT 原文](LICENSE.txt)。本目录包含可选内核服务所需的第三方源码，不改为项目许可证。`TRUST_RDSEED=1` 的随机数服务使用 HMAC_DRBG 和 SHA-256。单独请求的[部署内核模板](../../../docs/installed-system.md#已安装系统根卷交接-v1)也链接 SHA-256 核对早期镜像，不自动启用任何熵源。两种情况都随二进制通过 `notice.S` 嵌入原许可。无联网构建步骤。
 
 来源：[官方发布包](https://www.bearssl.org/bearssl-0.6.tar.gz)，SHA-256 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`。以下文件从 `bearssl-0.6/` 按原字节取出，仅扁平化路径：
 

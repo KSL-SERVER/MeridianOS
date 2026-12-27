@@ -1,6 +1,6 @@
 //! Explicit offline composition only. No installed provider or new ABI.
 //! MFAC is locked seed material, never the authority for an enabled login.
-//! See docs/ext4-vault.md for the external trust and lifetime requirements.
+//! See docs/ext4.md for the external trust and lifetime requirements.
 use super::{
     prepare, reference, valid, verify, Account, Binding, Challenge, Deployment, EnrollmentV1,
     Lookup, Metadata, PasswordRef, RandomV1, Request, Reservation, Result, Unavailable, VaultV1,

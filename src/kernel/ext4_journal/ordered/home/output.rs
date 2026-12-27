@@ -1,6 +1,6 @@
 //! Private output transactions on the isolated HOME profile. Only a
 //! trusted provider can authorize them. No user pointers, handle table,
-//! device binding or executable entry point. See docs/ext4-home-output.md.
+//! device binding or executable entry point. See docs/ext4.md#离线-home-的单文件输出事务.
 mod disk;
 
 use super::{inspect_with, plan, reject, valid_binding, Binding, Error, Exclusive, Home, Receipt, Workspace};
