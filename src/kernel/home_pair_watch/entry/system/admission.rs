@@ -4,6 +4,8 @@ use super::{matches, Site};
 use super::super::Drive;
 use core::{ffi::c_void, marker::PhantomData, mem::MaybeUninit, ptr};
 
+pub mod controller;
+
 #[repr(C)]
 struct Route { route: u64, sectors: u32, epoch: u32 }
 #[repr(C)]

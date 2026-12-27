@@ -3,6 +3,9 @@
 #[cfg(all(os_pair_admission, not(os_pair_sources)))]
 compile_error!("queue admission requires both independent sources");
 
+#[cfg(all(os_pair_controller, not(os_pair_admission)))]
+compile_error!("resident custody requires two-source queue admission");
+
 // Deployment-only. Link two reviewed, independent Rust sources or
 // decline without opening a disk. No enrollment or stand-in ships here.
 #[cfg(any(not(os_installed_pair_review), os_installed_selection, os_installed_system,
@@ -30,16 +33,34 @@ unsafe fn review(info: *const c_void) -> *const c_char {
     // values or candidate bytes. The explicit admission profile requires
     // both complete pre-commitments BEFORE any controller activation.
     #[cfg(os_pair_admission)]
-    let transport = {
+    let transport; // Outlive even an unbound pending device approval.
+    #[cfg(os_pair_controller)]
+    let pending;
+    #[cfg(os_pair_admission)]
+    {
         use meridian_provider::home_pair_watch::entry::system::admission::Admission;
+        #[cfg(not(os_pair_controller))]
         let (Some(first), Some(second)) =
             (meridian_pair_enrollment::plan_v1(), meridian_pair_custody::plan_v1())
             else { return c"pair plans unavailable".as_ptr(); };
+        #[cfg(os_pair_controller)]
+        let (first, second) = {
+            use meridian_provider::home_pair_watch::entry::system::admission::controller::Controller;
+            let Some(first) = meridian_pair_enrollment::plan_v1() else {
+                return c"pair plans unavailable".as_ptr();
+            };
+            // SAFETY: the unique resident station stays on this BSP thread.
+            let Some(attempt) = meridian_pair_custody::controller_v1()
+                .and_then(|station| unsafe { Controller::prepare(station) })
+                else { return c"pair custody unavailable".as_ptr(); };
+            pending = attempt;
+            (first, pending.plan())
+        };
         let Some(guard) = (unsafe { Admission::begin(first, second) }) else {
             return c"pair controllers unavailable".as_ptr();
         };
-        guard
-    };
+        transport = guard;
+    }
     #[cfg(not(os_pair_admission))]
     {
         extern "C" { fn os_disk_pair_prepare_v1() -> bool; }
@@ -48,7 +69,13 @@ unsafe fn review(info: *const c_void) -> *const c_char {
     let Some(site): Option<&'static Site> = meridian_pair_enrollment::site_v1() else {
         return c"pair enrollment unavailable".as_ptr();
     };
-    let Some(owner) = meridian_pair_custody::take_v1() else {
+    // SAFETY: enrollment claimed first; use only the original device
+    // plan and forward its sealed owner to the same bootstrap below.
+    #[cfg(os_pair_controller)]
+    let claim = unsafe { pending.bind() };
+    #[cfg(not(os_pair_controller))]
+    let claim = meridian_pair_custody::take_v1();
+    let Some(owner) = claim else {
         return c"pair custody unavailable".as_ptr();
     };
     small(&owner);
