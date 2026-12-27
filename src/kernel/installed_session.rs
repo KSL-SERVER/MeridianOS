@@ -64,6 +64,8 @@ extern "C" {
 pub(in crate::native_sessions) struct State {
     #[cfg(os_installed_command)]
     image: command::Image,
+    #[cfg(os_installed_command)]
+    waiting: Option<usize>, // direct child's process slot, only while the shell parks
     #[cfg(os_installed_command_ipc)]
     pub(in crate::native_sessions) ipc: ipc::State,
     #[cfg(os_installed_output)]
@@ -75,6 +77,8 @@ impl State {
     pub(in crate::native_sessions) const EMPTY: Self = Self {
         #[cfg(os_installed_command)]
         image: command::Image::EMPTY,
+        #[cfg(os_installed_command)]
+        waiting: None,
         #[cfg(os_installed_command_ipc)]
         ipc: ipc::State::EMPTY,
         #[cfg(os_installed_output)]
@@ -97,7 +101,15 @@ impl State {
         if self.live.is_some_and(|b| b.login.grant.session == id) {
             let (Some(binding), Some(source)) = (self.live.take(), self.source) else { invariant(); };
             #[cfg(os_installed_command)]
-            self.image.clear();
+            {
+                self.image.clear();
+                // Stream and mailbox wakes cannot release a process WAIT.
+                // Ask the original leader to recheck, without claiming a
+                // child exit or overriding an earlier timeout/cancellation.
+                if let Some(i) = self.waiting.take() {
+                    unsafe { crate::os_thread_wake_v1(binding.leader.task, crate::key(i), false); }
+                }
+            }
             #[cfg(os_installed_output)]
             self.output.revoke();
             #[cfg(os_installed_command_ipc)]

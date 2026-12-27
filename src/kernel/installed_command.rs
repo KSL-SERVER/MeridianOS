@@ -338,7 +338,12 @@ fn wait(g: &mut Guard, plan: &Plan) -> Result<u64, u32> {
             return Ok(result);
         }
         if plan.deadline == 0 { return Err(wire::AGAIN); }
-        match unsafe { crate::os_thread_park_v1(crate::key(i), plan.deadline) } {
+        // One installed leader, one foreground child. Under the same guard
+        // register only its wait key, never a record borrow across park.
+        if g.store().sessions.installed.waiting.replace(i).is_some() { invariant(); }
+        let result = unsafe { crate::os_thread_park_v1(crate::key(i), plan.deadline) };
+        g.store().sessions.installed.waiting = None;
+        match result {
             crate::PARK_WAKE => {
                 #[cfg(os_installed_command_trace)]
                 { woke = true; }

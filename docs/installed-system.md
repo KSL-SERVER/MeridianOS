@@ -465,6 +465,7 @@ make PROCESS_TASKS=1 SERVICE_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 \
 2. 无委派仍按原 24 字节启动块运行 `/bin/mrdsh -i`。有委派增加一个长度 20 的十进制定位值，总计 46 字节。该号仅在实际领袖的会话内生效，不能从参数造出权限。Shell 只将 `mrdargs` 与 `/bin/mrdargs` 对应到此号，不搜索 PATH。重复启动复用同一已核验副本；CLOSE 或会话撤销后旧号不能再用。关闭映像不影响已启动的独立进程与 WAIT。
 3. [内核](../src/kernel/installed_command.rs)在 D-028 SPAWN 时检查实际领袖、任务、映射、授权和 PTY 代次。只接受 40 字节继承表中的当前标准输出，其余必须为零；启动块经受限复制和既有校验，至多 4096 字节。内核重新核对映像摘要，预留独立映射、进程、IPC 主体、工作栈、任务及新的只写本地号。再次核权、封存并发布，失败则回滚。子项继承相同普通身份、附加组及 umask，不获得输入、错误流、IPC 端点、映像、服务身份或再委派权。
 4. 同一领袖一次最多有一个尚未收取的前台子项。每次进入用户态及调用时重查绑定，WRITE 可短写；CLOSE 不恢复已关闭方向。只有该领袖能按直接子 PID 等待，脱栈后取走唯一结果。轮询、超时、取消不消费结果，重等不重复启动。领袖退出立即使子项失去会话，已收回任务的剩余等待责任转交控制台。子项未回收时不能报告部署已排空。
+5. [前台 WAIT](../src/kernel/installed_command.rs) 挂起时只登记直属子项的进程槽。[会话撤销](../src/kernel/installed_session.rs)按原领袖任务与该槽的等待键唤醒，不必等子项先退出。醒后重新核权，失权时内核拒绝收取（`DENIED`），不消费退出记录，也不允许重新进入用户态；[调度器](../src/kernel/scheduler.c)已判定的超时或取消不改判。PTY、收件箱和其他进程的等待键不混用。
 
 宿主用真实内核映射与调度代码并模拟 CPU 和上游提供者，可以检查授权、流量、回滚与回收，不能据此声称客户机执行了 ELF、普通用户已能登录或文件已持久保存。
 
@@ -482,7 +483,7 @@ make PROCESS_TASKS=1 SERVICE_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 \
 
 默认 `INSTALLED_COMMAND_IPC=0`。开启时以 `build/native-mrdsh-ipc/mrdsh` 和 `build/native-mrdargs-ipc/mrdargs` 替代普通前台档的两个输入，以同次构建的严格工具重新封签。可以另开 `INSTALLED_AUTHORITY=1 INSTALLED_OUTPUT=1`。不改 Live、普通维护介质或 MRDROOT/MRDSYS 格式。
 
-开关只选代码。**必须另有内核授权**：首个进程发布前，永久控制台经[私有策略接口](../src/kernel/installed_command_ipc.h)登记一次常驻回调。仅在原登录预留明确允许前台子项后，询问此会话号与根视图代次是否另获收件箱；缺省无签发者。策略不接收密钥、账户记录或用户输入，不得从进程参数推导允许。授权只在同一有效会话内持续，失效时由原会话撤销路径一并回收。
+开关只选代码。**必须另有内核授权**：首个进程发布前，永久控制台经[私有策略接口](../src/kernel/installed_command_ipc.h) `os_process_command_ipc_policy_v1` 登记一次常驻回调。仅在原登录预留明确授予 [`OS_SESSION_CHILDREN_V1`](../src/kernel/native_sessions.h) 后，[收件箱提供方](../src/kernel/installed_command_ipc.rs)才询问此会话号与根视图代次是否另获收件箱；缺省无签发者。策略不接收密钥、账户记录或用户输入，不得从进程参数推导允许。授权只在同一有效会话内持续，失效时由原会话撤销路径一并回收。
 
 - 未授权仍使用 24 或 46 字节启动块。获准时保留前两项和映像定位值，另追加两个各 20 位十进制参数，共 90 字节：父方的发送委派号和收件号。二者都不是底层端点或传输令牌。它们不占用 Shell 启动头中可能属于 [HOME](installed-system.md#已安装系统的可选-home-输出桥) 的两个方向。
 - 只有领袖可在 SPAWN 表中同时提供自身的标准输出和上述委派号（第 4 个字段）。委派号本身不能发送。其余字段必须全零。不得与 HOME 重定向混用。普通 `mrdargs` 仍只继承输出。受权的独立子项另获全新本地 SEND 号，永远没有 RECV、委派权、映像或控制方向。
