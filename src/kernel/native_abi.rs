@@ -24,6 +24,10 @@ fn decode(call: Call) -> Result<Plan, u32> {
         INFO | PID | TICKS => {
             if a | b | c | d != 0 { return Err(INVALID); }
         }
+        #[cfg(os_installed_hostname)]
+        HOSTNAME => {
+            if a >= (HOSTNAME_BYTES / 8) as u64 || b | c | d != 0 { return Err(INVALID); }
+        }
         EXIT => {
             if a > u32::MAX as u64 || b | c | d != 0 { return Err(INVALID); }
         }
@@ -81,6 +85,9 @@ pub extern "C" fn os_native_reply_valid_v1(call: Call, reply: Reply) -> bool {
         INFO => value & 15 == 15 && (value & (1 << SPAWN) == 0 || value & (1 << WAIT) != 0),
         PID | SPAWN => value != 0,
         TICKS => true,
+        #[cfg(os_installed_hostname)]
+        HOSTNAME => native_values::hostname_bytes(&value.to_le_bytes(), call.a == 0,
+                                                  call.a == (HOSTNAME_BYTES / 8 - 1) as u64),
         WAIT => reply.unpack_wait().is_some(),
         CLOSE => value == 0,
         READ => value <= call.c, // zero denotes EOF

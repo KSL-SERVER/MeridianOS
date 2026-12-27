@@ -173,6 +173,8 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     let command = r.command;
     let plan = unsafe { os_native_decode_v1(call) };
     if plan.status != wire::OK { return error(plan.status); }
+    #[cfg(os_installed_hostname)]
+    if plan.operation == wire::HOSTNAME && !shell { return error(wire::UNAVAILABLE); }
     #[cfg(os_installed_init)]
     if r.initial {
         if !crate::process_init::active(&mut g) { return error(wire::DENIED); }
@@ -189,6 +191,13 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     #[cfg(all(os_installed_init, os_native_streams))]
     if shell && !crate::native_sessions::pty::installed::active(&mut g) {
         return error(wire::DENIED);
+    }
+    #[cfg(os_installed_hostname)]
+    if shell && plan.operation == wire::HOSTNAME {
+        return match crate::native_sessions::pty::installed::hostname_word(&mut g, plan.subject) {
+            Some(value) => wire::Reply { status: 0, value },
+            None => error(wire::UNAVAILABLE),
+        };
     }
     #[cfg(os_installed_command)]
     {

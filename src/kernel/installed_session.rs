@@ -7,6 +7,9 @@ use crate::{reaper, retire, Record, Space, IMAGE, LIMIT, THREAD};
 use crate::process_init::{children::{ready_login, Login}, values::{Epoch, Identity, Owner as Subject}};
 use core::{ffi::c_void, mem::size_of, ptr};
 
+#[cfg(os_installed_hostname)]
+#[path = "installed_hostname.rs"]
+mod hostname;
 #[cfg(os_installed_command)]
 #[path = "installed_command.rs"]
 pub(crate) mod command;
@@ -70,6 +73,8 @@ pub(in crate::native_sessions) struct State {
     pub(in crate::native_sessions) ipc: ipc::State,
     #[cfg(os_installed_output)]
     pub(in crate::native_sessions) output: output::State,
+    #[cfg(os_installed_hostname)]
+    name: hostname::Name,
     source: Option<Source>, service: u64, sequence: u64,
     pending: Option<Claim>, staged: Option<Space>, live: Option<Binding>,
 }
@@ -83,6 +88,8 @@ impl State {
         ipc: ipc::State::EMPTY,
         #[cfg(os_installed_output)]
         output: output::State::EMPTY,
+        #[cfg(os_installed_hostname)]
+        name: hostname::Name::EMPTY,
         source: None, service: 0, sequence: 0, pending: None, staged: None, live: None,
     };
     pub(in crate::native_sessions) fn registered(&self) -> bool { self.source.is_some() }
@@ -114,6 +121,8 @@ impl State {
             self.output.revoke();
             #[cfg(os_installed_command_ipc)]
             self.ipc.revoke();
+            #[cfg(os_installed_hostname)]
+            { self.name = hostname::Name::EMPTY; }
             source.cancel(&binding.login);
         }
     }
@@ -189,6 +198,20 @@ pub(in crate::native_sessions) fn authorized(g: &mut Guard, m: Member) -> bool {
 // Before each user turn and each call, including turns without I/O.
 pub(crate) fn active(g: &mut Guard) -> bool {
     super::current(g).is_some_and(|v| v.member.own == v.member.leader)
+}
+
+// Same installed-only leader and live PTY as normal output. No access
+// via the generic session source, command child, or an arbitrary label.
+#[cfg(os_installed_hostname)]
+pub(crate) fn hostname_word(g: &mut Guard, index: u64) -> Option<u64> {
+    let m = super::current(g)?.member;
+    if m.own != m.leader || m.streams.local[1] == 0 { return None; }
+    let s = &mut g.store().sessions;
+    let t = s.terminal(m.original.session)?;
+    if t.generation != m.streams.generation || t.master.is_null() || t.slave.is_null() {
+        return None;
+    }
+    s.installed.name.word(m.original.session, m.original.view, index)
 }
 
 /// # Safety
@@ -290,6 +313,9 @@ fn open() -> Start {
     let ok = unsafe { os_installed_borrow_shell_v1(login.logind.epoch, login.init.owner.pid, stage) };
     #[cfg(os_installed_command)]
     let ok = ok && command::prepare(&login);
+    #[cfg(os_installed_hostname)]
+    let name = if ok { hostname::Name::capture(login.grant.session, login.grant.view) }
+        else { hostname::Name::EMPTY };
     let Some(mut g) = Guard::enter() else { invariant(); };
     if !g.supervisor { invariant(); }
     let state = &mut g.store().sessions.installed;
@@ -299,7 +325,7 @@ fn open() -> Start {
     let mut status = IDENTITY;
     if let Some(space) = staged {
         if ok && login.held(&mut g, source) {
-            match unsafe { publish(&mut g, source, login, space) } {
+            match unsafe { publish(&mut g, source, login, space, #[cfg(os_installed_hostname)] name) } {
                 Ok(started) => return started,
                 Err(e) => status = e,
             }
@@ -316,7 +342,8 @@ fn open() -> Start {
 // All fallible operations precede sealing. Dropping a temporary terminal
 // closes both ends and returns the registry reference, even on error.
 #[inline(never)]
-unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
+unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space,
+                  #[cfg(os_installed_hostname)] name: hostname::Name)
     -> Result<Start, u32> {
     let store = g.store();
     let pid = store.issued.checked_add(1).ok_or(LIMIT)?;
@@ -379,6 +406,8 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
     store.sessions.installed.output.bind(handles);
     #[cfg(os_installed_command_ipc)]
     store.sessions.installed.ipc.bind(own, id, binding.pty, mail);
+    #[cfg(os_installed_hostname)]
+    { store.sessions.installed.name = name; }
     store.sessions.installed.live = Some(binding);
     let Some(slot) = store.slots.get_mut(i) else { invariant(); };
     *slot = record;

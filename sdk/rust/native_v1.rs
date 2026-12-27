@@ -4,6 +4,7 @@ pub const TAG: u64 = 0x4d52_0001_0000_0000;
 pub const FOREVER: u64 = u64::MAX;
 pub const IO_BYTES: u32 = 256;
 pub const IPC_BYTES: u32 = 64;
+pub const HOSTNAME_BYTES: usize = 64;
 pub const START_MIN: u32 = 11;
 pub const START_MAX: u32 = 4096;
 
@@ -18,6 +19,9 @@ pub const READ: u32 = 7;
 pub const WRITE: u32 = 8;
 pub const SEND: u32 = 9;
 pub const RECV: u32 = 10;
+/// Optional INFO bit 11. Index 0..7; each reply supplies eight bytes
+/// of this session's read-only boot label (little-endian, zero padded).
+pub const HOSTNAME: u32 = 11;
 
 pub const OK: u32 = 0;
 pub const VERSION: u32 = 1;

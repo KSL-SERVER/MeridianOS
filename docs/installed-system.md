@@ -160,7 +160,21 @@ UUID 依次取规范文本去掉连字符后的每对十六进制数字，不复
 - [部署入口](../src/boot/installed/main.c)只解释本次已在 ROOT 上按固定路径读全并成功关闭的 `/etc/meridian/defaults.conf`。不重开文件、不接收调用方提供的值或路径。继续要求 MRDSYS 角色 2、0:0、0644；不从 `/etc/motd`、HOME、DATA、RAMFS 或环境变量取值。
 - 沿用[配置 v1 文本和主机名检查](../include/os/config_text.h)：最多 128 字节，`version=1`、`hostname`、`locale` 各一行，顺序不限，每行以 LF 结束，无额外字段。主机名为 1 至 63 字节的小写 ASCII 字母、数字或连字符，首尾不得为连字符；区域限 `en-US`、`zh-CN`、`zh-TW`。文件读取、元数据、关闭、VFS 引用归还或视图复核失败仍按原流程停止。已经成功读全但超出文本上限或格式无效时，只报告配置不可用，不发布部分字段、不回退到维护临时值，也不放宽或新增程序启动条件。
 - 原有两次文件查找及卷复核结束、归还 VFS 引用后，按原视图代次一次发布并复查。日志只加可用性，不打印主机名和区域。[只读查询](../include/os/installed_selection.h) `os_boot_defaults_v1()` 限串行 BSP 服务上下文，返回该次挂载的主机名、区域和视图号；未发布、忙、视图失效或解绑后返回全零。按值副本不是授权；查询不重读设备，不能据此推断未观察到的介质变更。
-- 该结果与维护版 `OS_MOD_CONFIG` 的代次和读写接口分开，不改变既有持有者、终端语言或变更通知。没有管理员覆盖、个人偏好、保存、自动重载或用户态查询，不能视为原生 Shell 的 `hostname`。
+- 该结果与维护版 `OS_MOD_CONFIG` 的代次和读写接口分开，不改变既有持有者、终端语言或变更通知。没有管理员覆盖、个人偏好、保存或自动重载。单独开启 `INSTALLED_DEFAULTS` 不向用户态交付；启动日志中的 `no user delivery` 指此时的存储预检。
+
+#### 固定 Shell 只读主机名
+
+在[固定 Shell 交接](installed-system.md#已认证会话交给固定-shell)的构建上另选 `INSTALLED_DEFAULTS=1 INSTALLED_HOSTNAME=1`。例如只构建部署模板和配套程序工具：
+
+```sh
+make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 SERVICE_TASKS=1 \
+  NATIVE_SESSIONS=1 NATIVE_HANDLES=1 NATIVE_STREAMS=1 PTY_PAIRS=1 \
+  INSTALLED_DEFAULTS=1 INSTALLED_HOSTNAME=1 installed-root-programs
+```
+
+- [构建规则](../src/resources/resources.mk)按所选标准流、前台程序、HOME 输出或 IPC 档，单独封签 `build/native-mrdsh*-hostname/mrdsh`。原四种目标、24/46/46/90 B 启动块和 64 B 入口头不增加字段。开关不启用诊断、签发会话或授予新句柄；单独输入 `-i`、设置 `HOSTNAME` 或传入参数都不能提供系统名称。
+- [固定会话](../src/kernel/installed_session.rs)在程序借用结束后，由监督者从上述接口取[本次只读根启动时核对的名称](../src/kernel/installed_hostname.rs)，与原会话一起发布，撤销时清空。不在用户调用中重开文件，不是动态配置。仅同一仍有效的固定 Shell 领袖可按 [D-028 HOSTNAME](native-process.md#可选的只读主机名) 查询，每片核对原会话、根视图和输出端。没有可用名称时不阻止原有启动，也不拼接维护临时名或默认名。
+- [用户态内建](../src/user/shell/loop.c)只接受字面量 `hostname`，无参数、无重定向。取全并验证后才向标准输出写名称和 LF。操作不可用或取值失败时报告不可用（状态 1），完整结果格式错误为 125，语法错误为 2。沿用原有 PTY 写入和排空检查：视图失效后未交付的排队字节不再排空；此前有效且已交付的字符不会被追溯撤回。不保证终端整行原子显示。
 
 ### 从已发布根预检程序
 

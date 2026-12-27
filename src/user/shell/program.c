@@ -59,7 +59,7 @@ static unsigned language(void)
     return 0;
 }
 
-enum { USAGE = MSH_PROTOCOL_V1 + 1, INPUT_FAILED, STOPPED };
+enum { USAGE = MSH_PROBLEM_COUNT_V1, INPUT_FAILED, STOPPED };
 static void diagnostic(uint64_t error, uint32_t id)
 {
     static const char messages[][3][64] = {
@@ -74,6 +74,10 @@ static void diagnostic(uint64_t error, uint32_t id)
         [MSH_ECHO_V1] = {"mrdsh: terminal echo control unavailable\n",
                          "mrdsh: 无法切换终端回显\n", "mrdsh: 無法切換終端回顯\n"},
         [MSH_WRITE_V1] = {"mrdsh: output failed\n", "mrdsh: 输出失败\n", "mrdsh: 輸出失敗\n"},
+#ifdef MRD_INSTALLED_HOSTNAME
+        [MSH_HOSTNAME_V1] = {"mrdsh: hostname unavailable\n",
+                            "mrdsh: 主机名不可用\n", "mrdsh: 主機名稱無法使用\n"},
+#endif
         [MSH_PROTOCOL_V1] = {"mrdsh: invalid operation result\n",
                              "mrdsh: 操作结果无效\n", "mrdsh: 操作結果無效\n"},
         [USAGE] = {"usage: mrdsh [-i]\n", "用法: mrdsh [-i]\n", "用法: mrdsh [-i]\n"},

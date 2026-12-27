@@ -5,6 +5,25 @@ pub mod wire;
 use core::mem::size_of;
 use wire::Handles;
 
+// Check either a complete fixed-size label or one little-endian word.
+// A word cannot validate a neighboring word or attest to its source.
+#[cfg(os_installed_hostname)]
+pub(crate) fn hostname_bytes(bytes: &[u8], first: bool, last: bool) -> bool {
+    if first && bytes.first().is_none_or(|&c| c == 0 || c == b'-') { return false; }
+    let mut padding = false;
+    let mut previous = 0;
+    for &c in bytes {
+        if c == 0 {
+            if previous == b'-' { return false; }
+            padding = true;
+        } else if padding || !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
+            return false;
+        }
+        previous = c;
+    }
+    !last || padding
+}
+
 #[repr(C)]
 #[derive(Default)]
 pub struct Plan {

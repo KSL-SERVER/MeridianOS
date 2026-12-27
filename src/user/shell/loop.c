@@ -241,7 +241,7 @@ static int redirect(Session *s, struct target t)
     return s->writer != 0;
 }
 
-/* Only for the already matched "echo on", "echo off" and "history".
+/* Only after matching a literal-only builtin or an echo control.
  * Before a parsed redirect their source must contain nothing but literal
  * lowercase words and separators: no quoting, escapes or expansion. */
 static int literal_builtin(const Session *s)
@@ -290,6 +290,45 @@ static void remember(Session *s)
     h->next = (h->next + 1) % MSH_HISTORY_ROWS_V1;
     if (h->count < MSH_HISTORY_ROWS_V1) ++h->count;
 }
+
+#ifdef MRD_INSTALLED_HOSTNAME
+/* Only the immutable boot label of this deployed session. Do not
+ * interpret argv or any shell variable as a configuration source. */
+static void hostname(Session *s)
+{
+    _Static_assert(MERIDIAN_NATIVE_HOSTNAME_BYTES_V1 == 64 &&
+                   sizeof s->parse.words >= MERIDIAN_NATIVE_HOSTNAME_BYTES_V1, "hostname v1");
+    Reply r = call(s, MERIDIAN_NATIVE_INFO_V1, 0, 0, 0, 0);
+    if (r.status || !(r.value & (UINT64_C(1) << MERIDIAN_NATIVE_HOSTNAME_V1)))
+        goto unavailable;
+    uint8_t *label = s->parse.words;
+    for (unsigned i = 0; i < MERIDIAN_NATIVE_HOSTNAME_BYTES_V1 / 8; ++i) {
+        r = call(s, MERIDIAN_NATIVE_HOSTNAME_V1, i, 0, 0, 0);
+        if (r.status) goto unavailable;
+        for (unsigned j = 0; j < 8; ++j) label[i * 8 + j] = (uint8_t)(r.value >> (8 * j));
+    }
+    /* Validate across word boundaries and reject truncation, empty
+     * names and a nonzero tail. No output until all eight requests pass. */
+    size_t n = 0;
+    for (size_t i = 0; i < MERIDIAN_NATIVE_HOSTNAME_BYTES_V1; ++i) {
+        uint8_t c = label[i];
+        if (!c) continue;
+        if (i != n || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            goto malformed;
+        ++n;
+    }
+    if (!n || n == MERIDIAN_NATIVE_HOSTNAME_BYTES_V1 || label[0] == '-' || label[n - 1] == '-')
+        goto malformed;
+    label[n++] = '\n';
+    write_output(s, n);
+    return;
+malformed:
+    fail(s, 125, MSH_PROTOCOL_V1, 0);
+    return;
+unavailable:
+    fail(s, 1, MSH_HOSTNAME_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
+}
+#endif
 
 static void history(Session *s, struct target t)
 {
@@ -475,6 +514,11 @@ static int execute(Session *s)
         fail(s, 2, MSH_SYNTAX_V1, 0);
     } else if (IS(args[0], "echo")) {
         echo(s, args, first.argc, p.target);
+#ifdef MRD_INSTALLED_HOSTNAME
+    } else if (IS(args[0], "hostname")) {
+        if (first.argc != 1 || p.target.mode || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
+        else hostname(s);
+#endif
     } else if (IS(args[0], "history")) {
         if (first.argc != 1 || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
         else history(s, p.target);

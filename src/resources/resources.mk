@@ -71,6 +71,38 @@ override MRD_DEPLOYED_ARGS := $(BUILD)/native-mrdargs-ipc/mrdargs
 else ifneq ($(INSTALLED_COMMAND_IPC),0)
 $(error INSTALLED_COMMAND_IPC must be 0 or 1)
 endif
+# Only the selected deployment may pin the querying client. Never
+# change the four independent shell targets or reuse their front ends.
+INSTALLED_HOSTNAME ?= 0
+ifeq ($(INSTALLED_HOSTNAME),1)
+ifneq ($(INSTALLED_DEFAULTS)$(NATIVE_GATE)$(SERVICE_TASKS)$(NATIVE_STREAMS)$(NATIVE_CLOCK_DIAG)$(NATIVE_WAIT_DIAG),111100)
+$(error INSTALLED_HOSTNAME=1 requires INSTALLED_DEFAULTS=1 and installed sessions without diagnostics)
+endif
+override MRD_HOST_DIR := $(patsubst %/mrdsh,%-hostname,$(MRD_DEPLOYED_SHELL))
+override MRD_DEPLOYED_SHELL := $(MRD_HOST_DIR)/mrdsh
+override MRD_HOST_FLAGS := -DMRD_INSTALLED_HOSTNAME=1 \
+    $(if $(filter 1,$(INSTALLED_COMMAND)),-DMRD_INSTALLED_COMMAND=1) \
+    $(if $(filter 1,$(INSTALLED_OUTPUT) $(INSTALLED_COMMAND_IPC)),-DMRD_INSTALLED_OUTPUT=1) \
+    $(if $(filter 1,$(INSTALLED_COMMAND_IPC)),-DMRD_INSTALLED_COMMAND_IPC=1)
+override MRD_HOST_FRONT := $(addprefix $(MRD_HOST_DIR)/,program.o loop.o \
+    $(if $(filter 1,$(INSTALLED_OUTPUT) $(INSTALLED_COMMAND_IPC)),output.o))
+override MRD_HOST_OBJS := $(MRDSH)/entry.o $(MRD_HOST_FRONT) \
+    $(filter-out $(MRDSH)/program.o $(MRDSH)/loop.o,$(MRDSH_C)) $(MRDSH)/parse.o
+$(MRD_HOST_DIR)/program.o: src/user/shell/program.c src/user/shell/program.h
+$(MRD_HOST_DIR)/loop.o: src/user/shell/loop.c src/user/args/receipt.h
+$(MRD_HOST_DIR)/output.o: src/user/shell/output.c
+$(MRD_HOST_FRONT): src/user/shell/shell.h $(SDK_BYTES_HEADERS) $(MSH_TARGET)/clang.rsp $(MRDSH_RULES) $(RES_RULES)
+	@mkdir -p "$(@D)"
+	$(CLANG) @"$(MSH_TARGET)/clang.rsp" -std=c17 -Oz -mno-red-zone -fpie -I"$(SDK)/include" \
+	    $(MRD_HOST_FLAGS) -c "$(filter %.c,$^)" -o "$@"
+$(MRD_DEPLOYED_SHELL): $(MRD_HOST_OBJS) $(MRDSH_LINK) $(MRDSH_RULES) $(RES_RULES)
+	$(LD_LLD) -m elf_x86_64 -static --orphan-handling=error --fatal-warnings \
+	    -T "$(MRDSH_LINK)" $(MRD_HOST_OBJS) -o "$@.tmp"
+	chmod 0444 "$@.tmp"
+	mv -f "$@.tmp" "$@"
+else ifneq ($(INSTALLED_HOSTNAME),0)
+$(error INSTALLED_HOSTNAME must be 0 or 1)
+endif
 MRD_INSTALL := $(BUILD)/installed-root
 INSTALLED_AUTHORITY ?= 0
 ifeq ($(INSTALLED_AUTHORITY),1)
@@ -280,6 +312,17 @@ MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone
                  $(if $(filter 1,$(NATIVE_HANDLES)),--cfg os_native_handles) \
                  $(if $(filter 1,$(NATIVE_WAIT_IPC)),--cfg os_native_wait_ipc) \
                  $(if $(filter 1,$(NATIVE_STREAMS)),--cfg os_native_streams)
+ifeq ($(INSTALLED_HOSTNAME),1)
+# The old decoder and operation bitmap stay unchanged in all other builds.
+MRD_BOOT_REPLACED += $(BUILD)/obj/src/kernel/native_abi.rs.obj
+MRD_BOOT_SYSTEM += $(MRD_BOOT)/hostname-abi.obj
+$(MRD_BOOT)/process.obj: private MRD_INIT_RUST += --cfg os_installed_hostname
+$(MRD_BOOT)/process.obj: src/kernel/installed_hostname.rs
+$(MRD_BOOT)/hostname-abi.obj: src/kernel/native_abi.rs src/kernel/native_values.rs sdk/rust/native_v1.rs $(SHELL_CONFIG) $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes -C opt-level=s \
+	    --cfg os_installed_hostname $< -o $@
+endif
 ifeq ($(INSTALLED_COMMAND_POLICY),1)
 override MRD_COMMAND_POLICY_FILE := $(MRD_INSTALL)/command-ipc.v1
 MRD_BOOT_SYSTEM += $(MRD_BOOT)/command-policy.obj

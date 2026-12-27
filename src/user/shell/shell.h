@@ -10,6 +10,10 @@ enum { MSH_REPLACE_V1 = 1, MSH_APPEND_V1 = 2 };
 enum {
     MSH_OK_V1, MSH_SYNTAX_V1, MSH_LIMIT_V1, MSH_IMAGE_V1, MSH_OPEN_V1,
     MSH_SPAWN_V1, MSH_WAIT_V1, MSH_WRITE_V1, MSH_ECHO_V1, MSH_PROTOCOL_V1,
+#ifdef MRD_INSTALLED_HOSTNAME
+    MSH_HOSTNAME_V1,
+#endif
+    MSH_PROBLEM_COUNT_V1,
 };
 struct msh_command_v1 {
     uint32_t code, problem;

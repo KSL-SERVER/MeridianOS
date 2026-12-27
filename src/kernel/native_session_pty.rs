@@ -235,6 +235,12 @@ pub(crate) fn operations(g: &mut Guard) -> u64 {
     if i != 0 { mask |= 1 << wire::READ; }
     if o | e != 0 { mask |= 1 << wire::WRITE; }
     if mask != 0 { mask |= 1 << wire::CLOSE; }
+    // Both ordinary and command-enabled installed leaders use this
+    // INFO path. Support does not imply that a label was published.
+    #[cfg(os_installed_hostname)]
+    if o != 0 && v.member.own == v.member.leader && v.guard.store().sessions.installed.registered() {
+        mask |= 1 << wire::HOSTNAME;
+    }
     mask
 }
 

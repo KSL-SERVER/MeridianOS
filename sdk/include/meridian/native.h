@@ -11,6 +11,7 @@
 #define MERIDIAN_NATIVE_FOREVER_V1 UINT64_MAX
 #define MERIDIAN_NATIVE_IO_BYTES_V1 256u
 #define MERIDIAN_NATIVE_IPC_BYTES_V1 64u
+#define MERIDIAN_NATIVE_HOSTNAME_BYTES_V1 64u
 #define MERIDIAN_NATIVE_START_MIN_V1 11u
 #define MERIDIAN_NATIVE_START_MAX_V1 4096u
 
@@ -26,6 +27,10 @@ enum {
     MERIDIAN_NATIVE_WRITE_V1 = 8,   /* same */
     MERIDIAN_NATIVE_SEND_V1 = 9,    /* same, atomic 1..64 bytes */
     MERIDIAN_NATIVE_RECV_V1 = 10,   /* same, capacity exactly 64 */
+    /* Optional: index 0..7, others zero -> eight little-endian bytes of
+     * the mounted root's boot label. Require INFO bit 11. Read all eight
+     * words in this session or discard; not a live configuration API. */
+    MERIDIAN_NATIVE_HOSTNAME_V1 = 11,
 };
 
 enum {
