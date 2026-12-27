@@ -6,6 +6,9 @@ use core::{ffi::c_void, mem::MaybeUninit, ptr};
 use meridian_pair_reader::Inspection;
 pub use meridian_pair_reader::{File, FILE_LIMIT};
 
+#[cfg(os_home_pair_owner)]
+pub mod owner;
+
 // Allow one pass over all eight files and one explicit recheck after
 // opening. Never turn this boot-time guard into a long-lived mount.
 pub const STEPS: usize = meridian_installed_root::system_manifest::FILE_COUNT + 1;
@@ -128,7 +131,20 @@ struct Active<'a, A: Authority> {
 }
 
 impl<A: Authority> Active<'_, A> {
+    // Outside the nested driver callbacks, with BOTH locks still held.
+    // Never derive a new approval or adopt a new order from a fresh poll.
+    #[cfg(os_home_pair_owner)]
+    fn pinned(&self) -> bool {
+        let w = &self.candidates.watch;
+        let live = || matches(w.site, self.held.owner.approved());
+        // SAFETY: the same exclusive BSP access as Candidates::select.
+        // The transport observer only samples controller bindings.
+        live() && unsafe { super::Links::read() }.as_ref() == Some(&w.original) && live()
+    }
+
     fn review(&mut self, file: Option<File>, out: Option<&mut [u8; FILE_LIMIT]>) -> Option<usize> {
+        #[cfg(os_home_pair_owner)]
+        if !self.pinned() { return None; }
         let Self { info, candidates, inspection, held, .. } = self;
         let ok = held.step(|| {
             let w = &mut candidates.watch;
@@ -151,7 +167,9 @@ impl<A: Authority> Active<'_, A> {
         });
         if !ok { return None; }
         // Only after the driver's final approval and outside the callback.
-        unsafe { inspection.finish(out) }
+        #[cfg(os_home_pair_owner)]
+        if !self.pinned() { return None; }
+        unsafe { self.inspection.finish(out) }
     }
 }
 
@@ -163,7 +181,13 @@ impl<'a, A: Authority> SystemView<'a, A> {
     /// The protected boot_info must stay live and immutable. Supply an
     /// independently fixed Site and owner. Remain on one interruptible
     /// BSP thread, serialized and non-reentrant, as for Candidates::select.
+    #[cfg(not(os_home_pair_owner))]
     pub unsafe fn open(info: *const c_void, site: &'a Site, owner: A) -> Option<Self> {
+        unsafe { Self::start(info, site, owner) }
+    }
+
+    // In the single-publication profile only the bootstrap slot can open.
+    unsafe fn start(info: *const c_void, site: &'a Site, owner: A) -> Option<Self> {
         let held = Held::take(site, owner)?;
         let inspection = unsafe { Inspection::reserve()? };
         let mut found = None;

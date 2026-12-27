@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(all(os_home_pair_owner, not(os_home_pair_system)))]
+compile_error!("bootstrap ownership requires isolated paired system inspection");
+
 #[cfg(all(os_home_pair_system, any(not(os_home_pair_entry), os_home_provider,
           os_installed_selection, os_installed_command, os_installed_broker,
           os_home_callbacks, os_installed_output, os_installed_authority)))]
