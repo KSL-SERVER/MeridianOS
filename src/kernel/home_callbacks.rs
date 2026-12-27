@@ -177,6 +177,18 @@ impl<A: Authority> Ledger for Events<A> {
             return None;
         }
         let Some(g) = self.issuer.reserve(job) else { self.frame = None; return None; };
+        #[cfg(os_home_pair)]
+        {
+            // A returned grant cannot keep a withdrawn issuer, station
+            // or foreground job alive until the device pin is acquired.
+            let station = A::station();
+            let current = !station.disabled.load(Ordering::Acquire) && job.current();
+            if !self.issuer.enrolled() { station.disabled.store(true, Ordering::Release); }
+            if !current || station.disabled.load(Ordering::Acquire) {
+                self.release(g.fence.lease, Outcome::Aborted);
+                return None;
+            }
+        }
         if !job.matches(&g) {
             self.release(g.fence.lease, Outcome::Aborted);
             return None;
@@ -289,9 +301,31 @@ impl<A: Authority> Station<A> {
             if stream.is_some() { return false; }
             // SAFETY: idle under BUSY, no outstanding provider borrow.
             let Some(provider) = (unsafe { &mut *self.provider.get() }).as_mut() else { return false; };
-            let Some(events) = channel::<A>(provider.events()) else { return false; };
-            events.issuer.enrolled() && claim.is_none_or(|c| c.ordinary() && events.issuer.offer(c))
+            let ledger = provider.events();
+            #[cfg(os_home_pair)]
+            {
+                let Some(c) = claim else { return false; };
+                if !self.admitted(ledger) || !c.ordinary() ||
+                    !ledger.mounts(c.view, c.init.inventory, c.root, c.home) { return false; }
+                let offered = ledger.events().is_some_and(|e| e.issuer.offer(c));
+                self.admitted(ledger) && offered
+            }
+            #[cfg(not(os_home_pair))]
+            { ledger.issuer.enrolled() && claim.is_none_or(|c| c.ordinary() && ledger.issuer.offer(c)) }
         })
+    }
+
+    // Called under BUSY, without an active stream. Check both independent
+    // sources around handoff, not just before announcing a source table.
+    #[cfg(os_home_pair)]
+    fn admitted(&self, ledger: &mut Channel<A>) -> bool {
+        if !self.disabled.load(Ordering::Acquire) &&
+            ledger.events().is_some_and(|e| e.issuer.enrolled()) &&
+            ledger.events().is_some() && !self.disabled.load(Ordering::Acquire) {
+            return true;
+        }
+        self.disabled.store(true, Ordering::Release);
+        false
     }
 
     fn update(&'static self, consume: bool, op: impl FnOnce(&mut Pending<A>) -> bool) -> bool {
@@ -312,7 +346,14 @@ impl<A: Authority> Station<A> {
             // SAFETY: idle under BUSY. Only the private slot retains the
             // exclusive provider/storage borrows. Workspace is never retained.
             let Some(provider) = (unsafe { &mut *self.provider.get() }).as_mut() else { return false; };
-            let Some(events) = channel::<A>(provider.events()) else { return false; };
+            let ledger = provider.events();
+            #[cfg(os_home_pair)]
+            {
+                let c = &job.binding.login;
+                if !self.admitted(ledger) ||
+                    !ledger.mounts(c.view, c.init.inventory, c.root, c.home) { return false; }
+            }
+            let Some(events) = channel::<A>(ledger) else { return false; };
             if !events.next(job, Action::Open(job.leader()), &[]) { return false; }
             let (storage, work) = unsafe { (&mut *self.storage.get(), &mut *self.work.get()) };
             provider.stage_into(storage, work, slot).is_ok()
@@ -412,7 +453,9 @@ unsafe extern "C" fn abort<A: Authority>(job: *const Job) {
 /// publication. The process ledger must obey installed_output.h and use
 /// the same resident, non-reentrant station until shutdown.
 #[cfg(not(os_home_pair))]
-pub unsafe fn register<A: Authority>() -> bool { unsafe { publish::<A>() } }
+pub unsafe fn register<A: Authority>() -> bool {
+    A::station().idle(None) && unsafe { publish::<A>() }
+}
 
 /// # Safety
 /// Same BSP and v1 publication rules as the single-device profile.
@@ -422,27 +465,30 @@ pub unsafe fn register<A: Authority>() -> bool { unsafe { publish::<A>() } }
 #[cfg(os_home_pair)]
 pub unsafe fn register_pair<A: Authority>(site: &'static Site, issuer: A, disk: A::Disk) -> bool {
     let station = A::station();
-    let installed = station.enter(|active| {
+    station.enter(|active| {
         if active.is_some() { return false; }
         // SAFETY: BUSY, no active stream. Never replace a registered pair.
         let slot = unsafe { &mut *station.provider.get() };
         if slot.is_some() { return false; }
-        if issuer.enrolled() {
+        if issuer.enrolled() && !station.disabled.load(Ordering::Acquire) {
             let events = Events { issuer, serial: 0, frame: None, data: [0; 256], bytes: 0 };
             *slot = registration::register(site, events, disk);
         }
-        if slot.is_none() { station.disabled.store(true, Ordering::Release); }
-        slot.is_some()
-    });
-    if !installed { return false; }
-    if unsafe { publish::<A>() } { return true; }
-    station.retire();
-    false
+        // Keep BUSY until the process ledger replies and both sources
+        // revalidate. An early callback disables this station. The ledger
+        // may already hold the permanent table even after a lost receipt;
+        // never offer, rebind or touch media through such a table.
+        if slot.as_mut().is_some_and(|p| station.admitted(p.events())) &&
+            unsafe { publish::<A>() } &&
+            slot.as_mut().is_some_and(|p| station.admitted(p.events())) { return true; }
+        station.disabled.store(true, Ordering::Release);
+        false
+    })
 }
 
 unsafe fn publish<A: Authority>() -> bool {
     let source = Source { version: 1, size: size_of::<Source>() as u32,
         offer: offer::<A>, stage: stage::<A>, advance: advance::<A>,
         finish: finish::<A>, abort: abort::<A> };
-    A::station().idle(None) && unsafe { os_process_home_source_v1(source) }
+    unsafe { os_process_home_source_v1(source) }
 }

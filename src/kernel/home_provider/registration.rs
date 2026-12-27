@@ -28,6 +28,8 @@ pub trait Resident: Device {
 /// release consumes precisely that pin, including on a mismatch. retire
 /// consumes the registration. Both are infallible and preserve isolation.
 /// The driver must separately check each live action inside its lock.
+/// enrolled reports the owner's own protected snapshot, never an alias
+/// of the deployment's Site. Distinct addresses alone prove no authority.
 pub trait Control {
     fn enrolled(&self) -> Option<&Site>;
     fn retain(&mut self) -> bool;
@@ -46,7 +48,11 @@ pub struct Registered<'a, L: Ledger, C: Control> {
 /// registration exactly once, even if enrolment verification failed.
 pub fn register<'a, L: Ledger, D: Resident>(site: &'a Site, ledger: L, mut disk: D)
     -> Option<Provider<Registered<'a, L, D::Control>, D>> {
-    if !site.valid() { return None; }
+    // The read-side transport rejects reused queue generations too.
+    // Do not enrol a writer on a binding the original pair cannot have.
+    if !site.valid() || site.fence.system.io_generation == site.fence.data.io_generation {
+        return None;
+    }
     let mut gate = Registered { site, ledger, control: disk.enroll()?,
         high: site.fence.lease, active: None, lost: false, retired: false };
     if !gate.live() { return None; }
@@ -54,12 +60,28 @@ pub fn register<'a, L: Ledger, D: Resident>(site: &'a Site, ledger: L, mut disk:
 }
 
 impl<L: Ledger, C: Control> Registered<'_, L, C> {
+    fn linked(&self) -> bool {
+        self.control.enrolled().is_some_and(|other|
+            !core::ptr::eq(other, self.site) && other == self.site)
+    }
+
     fn live(&mut self) -> bool {
         if self.retired || self.lost { return false; }
-        self.lost = self.control.enrolled() != Some(self.site) ||
-            self.active.is_some_and(|p| !self.control.held().is_some_and(|(f, permit)|
-                permit == p && f.lease == self.high && self.site.includes(f)));
+        self.lost = !self.linked() || self.active.is_some_and(|open| {
+            let held = self.control.held().is_some_and(|(f, permit)|
+                permit == open && f.lease == self.high && self.site.includes(f));
+            !held || !self.linked()
+        });
         !self.lost
+    }
+
+    // The issuer must still check the full session and the user's rights.
+    // Do not offer even a control channel for another mount or layout.
+    #[cfg(os_home_callbacks)]
+    pub(in super::super) fn mounts(&self, view: u64, inventory: u64, root: u64, home: u64) -> bool {
+        let f = &self.site.fence;
+        f.view == view && f.inventory == inventory && f.root.mount == root &&
+            f.home.is_some_and(|h| h.mount == home)
     }
 
     // Only expose the event adapter while the station holds its gate.
@@ -96,9 +118,12 @@ impl<L: Ledger, C: Control> Ledger for Registered<'_, L, C> {
     fn reserve(&mut self) -> Option<Grant> {
         if self.active.is_some() { return None; }
         if !self.live() { self.close(); return None; }
-        let g = self.ledger.reserve()?;
+        let Some(g) = self.ledger.reserve() else {
+            if !self.live() { self.close(); }
+            return None;
+        };
         let lease = g.fence.lease;
-        if lease <= self.high || g.record != self.site.record ||
+        if !self.live() || lease <= self.high || g.record != self.site.record ||
             !self.site.includes(&g.fence) || !g.valid() {
             self.ledger.release(lease, Outcome::Aborted);
             self.close();
