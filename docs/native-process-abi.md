@@ -107,6 +107,12 @@ x86-64 采用独立的 `SYSCALL` 约定，不复用早期样本中断。RAX 高 
 2. **数据和顺序。** 父方 SPAWN 后以同一个 300 tick 绝对期限先 RECV 再 WAIT。子方核对 PID，至少计时 8 tick，一次 SEND 16 B（本进程 PID 的小端 u64 及 8 B ASCII `Meridian`），随后 CLOSE。上述字节只是数据，不作为凭证。父方在自己的栈上提供 64 B 输出，核对实际长度、所创建子项的 PID、文本及未改动的相邻 8 B，再 CLOSE。收发都走实际硬件调用和[映射消息事务](native-handles.md#映射消息事务)，没有用启动记录或监督者代传消息。子方继续计时至少 8 tick 才退出，父方按无通道档检查完整退出码和第二次等待。
 3. **组合验收。** Legacy、UEFI 各查 `NATIVE: wait parent=`。须满足不同非零父子 PID、`calls=9`、`child-calls>=9`、`sent=16`、`received=16`、`closes=2`、`recv-wakes>=1`、`wakes>=1`、`repeated=1`、`result=1`、`reason=257` 和 `exit=code=(child & 0xffffffff) | 0x80000000`；无错误、超时、迟到及孤儿。sent 和 received 是成功传输的字节总数，closes 只统计显式成功关闭，自动清理不计。recv-wakes 只计通道等待真实唤醒，wakes 仍只计进程等待；若任一为零，不能以退出码正确代替相应阻塞证据。若同时开时钟诊断，另按原时钟条件检查。此组合只覆盖该授权父子，不能代表一般应用、根卷服务、标准流或 Shell 已接入。
 
+### 同一子进程的抢占证据
+
+`NATIVE_WAIT_DIAG=1` 的 `NATIVE: wait parent=` 行另列本次 WAIT 收取的子进程计数，适用于有、无通道两档。子项脱栈、成功释放映射并由直接父项首次收取时，内核才把正常退出子项的既有统计留在父记录内。监督者只可在父项也脱栈、正常退出且退出值与子项一致后、回收父项前，用父 PID 查看；其他情况返回全零。没有新增公共调用、子 PID 查询、句柄或调度动作。
+
+若要证明**同一子进程**在消息、等待链中被抢占并恢复，双固件各须在该行满足上面的父子消息组合条件，且 `child-timer > 0`、`child-resumed == child-timer`、`0 < child-preempted <= child-timer`。三项与时钟诊断同义，分别对应已确认的用户态定时中断、之后的有效用户陷入、实际切换到另一任务。不以独立时钟进程、系统调用次数或经过时间代替。任意一项缺证不算通过；不据此断言抢占发生在 SEND 前或之后的特定区间，也不代表普通登录会话或独立用户程序已验收。
+
 ## 验收界线
 
 可在仓库根目录用 `rustc --edition=2021 --crate-type=lib --emit=obj -D warnings -C panic=abort -C opt-level=2 -C no-redzone=yes --target x86_64-unknown-uefi src/kernel/native_abi.rs -o /tmp/native_abi.obj` 单独编译编解码器。C 端使用 `-Iinclude -Isdk/include`。这不改变默认镜像。仍须按[路线图](roadmap.md#s3-user原生用户态与进程待完成)验证两个真实用户进程的抢占与恢复、按权限访问、IPC、等待退出和失败隔离；宿主往返、私有回调或顺序样本不能替代。

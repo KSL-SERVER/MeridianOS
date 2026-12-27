@@ -32,13 +32,15 @@ const IMAGE_HANDLE: u64 = 7;
 pub(crate) struct Family {
     pub(crate) role: Role,
     trace: Trace,
+    turns: Turns,
     #[cfg(os_native_wait_ipc)]
     ipc: ipc::Counts,
 }
 impl Family {
     pub(crate) const EMPTY: Self = Self::new(Role::None);
     pub(crate) const fn new(role: Role) -> Self {
-        Self { role, trace: Trace::EMPTY, #[cfg(os_native_wait_ipc)] ipc: ipc::Counts::EMPTY }
+        Self { role, trace: Trace::EMPTY, turns: Turns::EMPTY,
+               #[cfg(os_native_wait_ipc)] ipc: ipc::Counts::EMPTY }
     }
     fn may_start(&self) -> bool { self.role == Role::Parent && self.trace.child == 0 }
 }
@@ -75,6 +77,27 @@ pub extern "C" fn os_process_native_wait_trace_v1(pid: u64) -> Trace {
         r.family.role == Role::Parent).map_or(Trace::EMPTY, |r| Trace {
             calls: r.usage.calls, ..r.family.trace
         })
+}
+
+// Capture the child's counters before its slot is recycled. The parent
+// neither supplies the counts nor gains a way to query them. Keep the v1
+// wait and IPC trace layouts unchanged.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Turns { timer: u64, resumed: u64, preempted: u64 }
+impl Turns {
+    const EMPTY: Self = Self { timer: 0, resumed: 0, preempted: 0 };
+}
+const _: () = assert!(size_of::<Turns>() == 24);
+
+#[no_mangle]
+pub extern "C" fn os_process_native_wait_turns_v1(parent: u64) -> Turns {
+    let Some(mut g) = Guard::enter() else { return Turns::EMPTY; };
+    if !g.supervisor || parent == 0 { return Turns::EMPTY; }
+    g.store().slots.iter().find(|r| r.pid == parent && r.parent == crate::SUPERVISOR &&
+        r.family.role == Role::Parent && r.task == 0 && r.reason == NATIVE_EXITED &&
+        r.family.trace.child != 0 && r.family.trace.result >> 32 == u64::from(wire::EXITED) &&
+        r.family.trace.result as u32 == r.value).map_or(Turns::EMPTY, |r| r.family.turns)
 }
 
 fn ok(value: u64) -> wire::Reply { wire::Reply { status: 0, value } }
@@ -185,14 +208,18 @@ pub(super) fn wait(g: &mut Guard, plan: Plan) -> wire::Reply {
         if r.task == 0 {
             let Some(result) = outcome(r) else { return error(wire::UNAVAILABLE); };
             if !release(i, r) { return error(wire::RETRY); }
-            let calls = r.usage.calls;
+            let usage = r.usage;
             #[cfg(os_native_wait_ipc)]
             let counts = r.family.ipc;
             *r = EMPTY;
             let Some(p) = g.bound() else { invariant(); };
             #[cfg(os_native_wait_ipc)]
             p.family.ipc.child(counts);
-            p.family.trace.child_calls = calls;
+            p.family.trace.child_calls = usage.calls;
+            if result >> 32 == u64::from(wire::EXITED) {
+                p.family.turns = Turns { timer: usage.timer, resumed: usage.resumed,
+                                         preempted: usage.preempted };
+            }
             p.family.trace.result = result;
             return ok(result);
         }

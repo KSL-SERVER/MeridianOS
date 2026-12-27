@@ -36,6 +36,11 @@ struct os_process_wait_trace_v1 {
     uint64_t child, result, wakes, calls, child_calls, repeated;
 };
 struct os_process_wait_trace_v1 os_process_native_wait_trace_v1(uint64_t parent);
+/* Supervisor only. Child turns from the fixed parent's successful WAIT,
+ * after both normal exits with matching values and before parent reap.
+ * No live lookup by child ID, no counters inferred from elapsed ticks. */
+struct os_process_wait_turns_v1 { uint64_t timer, resumed, preempted; };
+struct os_process_wait_turns_v1 os_process_native_wait_turns_v1(uint64_t parent);
 #if OS_NATIVE_WAIT_IPC
 /* Supervisor readout, success counts only. No message bytes or handles. */
 struct os_process_wait_ipc_v1 { uint64_t sent, received, closes, wakes; };

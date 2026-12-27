@@ -148,6 +148,7 @@ static bool family_late, family_orphan;
 static void family_result(void) {
     if (!family_job) return;
     const struct os_process_wait_trace_v1 t = os_process_native_wait_trace_v1(family_job);
+    const struct os_process_wait_turns_v1 u = os_process_native_wait_turns_v1(family_job);
 #if OS_NATIVE_WAIT_IPC
     const struct os_process_wait_ipc_v1 ipc = os_process_native_wait_ipc_v1(family_job);
 #endif
@@ -175,6 +176,9 @@ static void family_result(void) {
             os_log(" closes="); os_log_uint(ipc.closes);
             os_log(" recv-wakes="); os_log_uint(ipc.wakes);
 #endif
+            os_log(" child-timer="); os_log_uint(u.timer);
+            os_log(" child-resumed="); os_log_uint(u.resumed);
+            os_log(" child-preempted="); os_log_uint(u.preempted);
             if (t.child && !t.result) {
                 /* Parent exited without receiving an outcome. Only now
                  * may the console poll its separately reported orphan. */
