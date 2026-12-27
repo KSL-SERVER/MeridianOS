@@ -22,6 +22,11 @@ pub const RECV: u32 = 10;
 /// Optional INFO bit 11. Index 0..7; each reply supplies eight bytes
 /// of this session's read-only boot label (little-endian, zero padded).
 pub const HOSTNAME: u32 = 11;
+/// Optional INFO bit 12. Selector in a; remaining arguments zero.
+/// Never use the result as a tick deadline or as wall time.
+pub const MONOTONIC_NS: u32 = 12;
+pub const MONOTONIC_NOW: u64 = 0;         // ns since counter start
+pub const MONOTONIC_PERIOD_CEIL: u64 = 1; // ceil(ns/tick), not accuracy
 
 pub const OK: u32 = 0;
 pub const VERSION: u32 = 1;
@@ -77,6 +82,29 @@ pub struct Exit {
 }
 
 impl Reply {
+    /// Build from INFO only. No invocation, or guarantee of a clock sample.
+    #[inline]
+    pub const fn monotonic_ns_request(self, selector: u64) -> Option<Call> {
+        let required = 15 | (1 << MONOTONIC_NS);
+        if self.status != OK as u64 || self.value & required != required ||
+            (self.value & (1 << SPAWN) != 0 && self.value & (1 << WAIT) == 0) ||
+            !matches!(selector, MONOTONIC_NOW | MONOTONIC_PERIOD_CEIL) {
+            return None;
+        }
+        Some(Call::new(MONOTONIC_NS, selector, 0, 0, 0))
+    }
+
+    /// Use only for MONOTONIC_NS and its original selector.
+    #[inline]
+    pub const fn unpack_monotonic_ns(self, selector: u64) -> Option<u64> {
+        if self.status != OK as u64 || self.value == u64::MAX { return None; }
+        match selector {
+            MONOTONIC_NOW => Some(self.value),
+            MONOTONIC_PERIOD_CEIL if self.value != 0 => Some(self.value),
+            _ => None,
+        }
+    }
+
     /// Use only for the result of WAIT. Inspect status separately on failure.
     pub const fn unpack_wait(self) -> Option<Exit> {
         let reason = (self.value >> 32) as u32;

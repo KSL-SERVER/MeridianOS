@@ -9,7 +9,7 @@
 enum { OS_NATIVE_NONE_V1 = 0, OS_NATIVE_FROM_USER_V1 = 1, OS_NATIVE_TO_USER_V1 = 2 };
 struct os_native_plan_v1 {
     uint32_t status, operation;
-    uint64_t subject, deadline; /* exit code, child PID, local handle or HOSTNAME index */
+    uint64_t subject, deadline; /* exit code, child PID, local handle or optional query selector */
     uint64_t address;
     uint32_t bytes, direction;
     uint64_t inherit; /* SPAWN only: separate 40-byte input VA */

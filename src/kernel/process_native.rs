@@ -11,6 +11,19 @@ use super::user_copy::{Buffer, Placement, COPY_BYTES};
 #[path = "native_family.rs"]
 pub(super) mod family;
 
+#[cfg(os_installed_monotonic)]
+#[path = "installed_monotonic.rs"]
+mod monotonic;
+
+// The same subset for INFO and actual samples. Existing active-session
+// checks still precede both; this is not an identity or a new grant.
+#[cfg(os_installed_monotonic)]
+pub(super) fn monotonic_app(r: &Record) -> bool {
+    #[cfg(os_installed_command)]
+    if r.command { return true; }
+    r.shell
+}
+
 const NATIVE_EXITED: u32 = 0x101; // outside the wire WAIT reason namespace
 const HEADER: usize = size_of::<wire::Entry>();
 const CAPACITY: usize = HEADER + wire::START_MAX as usize;
@@ -173,6 +186,8 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     let command = r.command;
     let plan = unsafe { os_native_decode_v1(call) };
     if plan.status != wire::OK { return error(plan.status); }
+    #[cfg(os_installed_monotonic)]
+    if plan.operation == wire::MONOTONIC_NS && !monotonic_app(r) { return error(wire::UNAVAILABLE); }
     #[cfg(os_installed_hostname)]
     if plan.operation == wire::HOSTNAME && !shell { return error(wire::UNAVAILABLE); }
     #[cfg(os_installed_init)]
@@ -261,6 +276,8 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
             return super::native_handles::mapped(&mut g, plan);
         }
         wire::PID => r.pid,
+        #[cfg(os_installed_monotonic)]
+        wire::MONOTONIC_NS => return monotonic::read(plan.subject),
         wire::TICKS => {
             let now = unsafe { os_ticks() };
             #[cfg(os_installed_mount_trace)]

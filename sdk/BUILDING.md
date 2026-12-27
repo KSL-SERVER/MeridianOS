@@ -14,6 +14,8 @@
 
 原生进程 HOSTNAME（操作号 11、INFO 位 11）是独立部署构建的可选查询，不属于字节库。旧 SDK 忽略未知位；未声明、旧内核返回 UNKNOWN、没有值或任一分片失败都按不可用处理。参数仅首项为 0–7 的序号；同一有效会话内按序收齐八个小端字，每字 8 B，才检查整个 64 B 结果。只接受 1–63 B 小写 ASCII 字母、数字或连字符，不能以连字符开头或结尾，余下字节必须全零。不截断、不跨查询拼接。只表示本次只读根启动时核对的主机名。
 
+原生进程 `MONOTONIC_NS`（操作号 12、INFO 位 12）是独立部署的可选只读查询。用 INFO 回包和选择器调用 C/C++ 的 `meridian_native_monotonic_ns_request_v1` 或 Rust 的 `Reply::monotonic_ns_request` 只构造调用字，不发起调用；缺位、INFO 无效或选择器错误时不生成请求。声明支持不保证已有样本；旧内核或关闭档直接调用为 UNKNOWN，未初始化为 UNAVAILABLE。用 `a=0` 取本次启动计数对应的单调纳秒（可为零，饱和于 `UINT64_MAX-1`），`a=1` 取单拍周期向上取整的纳秒数（非零），其余参数为零。按原选择器用 C/C++ 的 `meridian_native_unpack_monotonic_ns_v1` 或 Rust 的 `Reply::unpack_monotonic_ns` 解码；失败不产生样本。纳秒不代表硬件精度；不得用取整周期或名义 `tick_hz` 拼凑读数，也不把纳秒用作 TICKS 截止值。
+
 ## x86-64 静态组件
 
 把下文三个示例分别保存为 `buffer.c`、`buffer.cpp`、`buffer.rs`。将 `SDK` 设为复制后目录的绝对路径。下列命令合并三个调用者；只用一种语言时，略去另两条编译命令和对应的链接输入。

@@ -24,6 +24,12 @@ fn decode(call: Call) -> Result<Plan, u32> {
         INFO | PID | TICKS => {
             if a | b | c | d != 0 { return Err(INVALID); }
         }
+        #[cfg(os_installed_monotonic)]
+        MONOTONIC_NS => {
+            if !matches!(a, MONOTONIC_NOW | MONOTONIC_PERIOD_CEIL) || b | c | d != 0 {
+                return Err(INVALID);
+            }
+        }
         #[cfg(os_installed_hostname)]
         HOSTNAME => {
             if a >= (HOSTNAME_BYTES / 8) as u64 || b | c | d != 0 { return Err(INVALID); }
@@ -85,6 +91,8 @@ pub extern "C" fn os_native_reply_valid_v1(call: Call, reply: Reply) -> bool {
         INFO => value & 15 == 15 && (value & (1 << SPAWN) == 0 || value & (1 << WAIT) != 0),
         PID | SPAWN => value != 0,
         TICKS => true,
+        #[cfg(os_installed_monotonic)]
+        MONOTONIC_NS => reply.unpack_monotonic_ns(call.a).is_some(),
         #[cfg(os_installed_hostname)]
         HOSTNAME => native_values::hostname_bytes(&value.to_le_bytes(), call.a == 0,
                                                   call.a == (HOSTNAME_BYTES / 8 - 1) as u64),

@@ -31,6 +31,14 @@ enum {
      * the mounted root's boot label. Require INFO bit 11. Read all eight
      * words in this session or discard; not a live configuration API. */
     MERIDIAN_NATIVE_HOSTNAME_V1 = 11,
+    /* Optional INFO bit 12. Selector in a, all other words zero.
+     * Never use the result as a tick deadline or as wall time. */
+    MERIDIAN_NATIVE_MONOTONIC_NS_V1 = 12,
+};
+
+enum {
+    MERIDIAN_NATIVE_MONOTONIC_NOW_V1 = 0,         /* ns since counter start */
+    MERIDIAN_NATIVE_MONOTONIC_PERIOD_CEIL_V1 = 1, /* ceil(ns/tick), not accuracy */
 };
 
 enum {
@@ -92,6 +100,34 @@ static inline struct meridian_native_call_v1 meridian_native_request_v1(
 {
     const struct meridian_native_call_v1 call = { MERIDIAN_NATIVE_TAG_V1 | operation, a, b, c, d };
     return call;
+}
+
+/* Build from INFO only. No invocation, or guarantee of a clock sample.
+ * Ignore unknown bits. On failure leave the destination unchanged. */
+static inline int meridian_native_monotonic_ns_request_v1(struct meridian_native_reply_v1 info,
+    uint64_t selector, struct meridian_native_call_v1 *out)
+{
+    const uint64_t required = UINT64_C(15) | (UINT64_C(1) << MERIDIAN_NATIVE_MONOTONIC_NS_V1);
+    if (!out || info.status != MERIDIAN_NATIVE_OK_V1 || (info.value & required) != required ||
+        ((info.value & (UINT64_C(1) << MERIDIAN_NATIVE_SPAWN_V1)) &&
+         !(info.value & (UINT64_C(1) << MERIDIAN_NATIVE_WAIT_V1))) ||
+        (selector != MERIDIAN_NATIVE_MONOTONIC_NOW_V1 &&
+         selector != MERIDIAN_NATIVE_MONOTONIC_PERIOD_CEIL_V1)) return 0;
+    *out = meridian_native_request_v1(MERIDIAN_NATIVE_MONOTONIC_NS_V1, selector, 0, 0, 0);
+    return 1;
+}
+
+/* Decode a successful MONOTONIC_NS only, with its original selector.
+ * A zero sample is valid. A period is positive. UINT64_MAX is reserved.
+ * On failure leave the destination unchanged. */
+static inline int meridian_native_unpack_monotonic_ns_v1(uint64_t selector,
+    struct meridian_native_reply_v1 reply, uint64_t *out)
+{
+    if (!out || reply.status != MERIDIAN_NATIVE_OK_V1 || reply.value == UINT64_MAX ||
+        (selector != MERIDIAN_NATIVE_MONOTONIC_NOW_V1 &&
+         (selector != MERIDIAN_NATIVE_MONOTONIC_PERIOD_CEIL_V1 || !reply.value))) return 0;
+    *out = reply.value;
+    return 1;
 }
 
 /* Decode a successful WAIT only. The output is unchanged on any error. */

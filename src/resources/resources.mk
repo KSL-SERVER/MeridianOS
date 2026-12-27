@@ -71,6 +71,16 @@ override MRD_DEPLOYED_ARGS := $(BUILD)/native-mrdargs-ipc/mrdargs
 else ifneq ($(INSTALLED_COMMAND_IPC),0)
 $(error INSTALLED_COMMAND_IPC must be 0 or 1)
 endif
+# Read-only D-028 time for installed applications, not the built-in
+# diagnostic clock, ordinary/Live objects, init or storage workers.
+INSTALLED_MONOTONIC ?= 0
+ifeq ($(INSTALLED_MONOTONIC),1)
+ifneq ($(EARLY_ELF)$(EARLY_RUN)$(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS)$(NATIVE_STREAMS)$(NATIVE_CLOCK_DIAG)$(NATIVE_WAIT_DIAG),10111100)
+$(error INSTALLED_MONOTONIC=1 requires installed sessions without diagnostics)
+endif
+else ifneq ($(INSTALLED_MONOTONIC),0)
+$(error INSTALLED_MONOTONIC must be 0 or 1)
+endif
 # Only the selected deployment may pin the querying client. Never
 # change the four independent shell targets or reuse their front ends.
 INSTALLED_HOSTNAME ?= 0
@@ -312,16 +322,21 @@ MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone
                  $(if $(filter 1,$(NATIVE_HANDLES)),--cfg os_native_handles) \
                  $(if $(filter 1,$(NATIVE_WAIT_IPC)),--cfg os_native_wait_ipc) \
                  $(if $(filter 1,$(NATIVE_STREAMS)),--cfg os_native_streams)
-ifeq ($(INSTALLED_HOSTNAME),1)
-# The old decoder and operation bitmap stay unchanged in all other builds.
+ifneq ($(filter 1,$(INSTALLED_HOSTNAME) $(INSTALLED_MONOTONIC)),)
+# Only the deployment codec and dispatcher share these options. Give
+# each combination its own object so in-place profile changes are safe.
+override MRD_QUERY_FLAGS := $(if $(filter 1,$(INSTALLED_HOSTNAME)),--cfg os_installed_hostname) \
+    $(if $(filter 1,$(INSTALLED_MONOTONIC)),--cfg os_installed_monotonic)
+override MRD_QUERY_ABI := $(MRD_BOOT)/$(if $(filter 1,$(INSTALLED_HOSTNAME)),hostname-)$(if $(filter 1,$(INSTALLED_MONOTONIC)),monotonic-)abi.obj
 MRD_BOOT_REPLACED += $(BUILD)/obj/src/kernel/native_abi.rs.obj
-MRD_BOOT_SYSTEM += $(MRD_BOOT)/hostname-abi.obj
-$(MRD_BOOT)/process.obj: private MRD_INIT_RUST += --cfg os_installed_hostname
-$(MRD_BOOT)/process.obj: src/kernel/installed_hostname.rs
-$(MRD_BOOT)/hostname-abi.obj: src/kernel/native_abi.rs src/kernel/native_values.rs sdk/rust/native_v1.rs $(SHELL_CONFIG) $(RES_RULES)
+MRD_BOOT_SYSTEM += $(MRD_QUERY_ABI)
+$(MRD_BOOT)/process.obj: private MRD_INIT_RUST += $(MRD_QUERY_FLAGS)
+$(MRD_BOOT)/process.obj: $(if $(filter 1,$(INSTALLED_HOSTNAME)),src/kernel/installed_hostname.rs) \
+                         $(if $(filter 1,$(INSTALLED_MONOTONIC)),src/kernel/installed_monotonic.rs)
+$(MRD_QUERY_ABI): src/kernel/native_abi.rs src/kernel/native_values.rs sdk/rust/native_v1.rs $(SHELL_CONFIG) $(RES_RULES)
 	@mkdir -p '$(@D)'
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes -C opt-level=s \
-	    --cfg os_installed_hostname $< -o $@
+	    $(MRD_QUERY_FLAGS) $< -o $@
 endif
 ifeq ($(INSTALLED_COMMAND_POLICY),1)
 override MRD_COMMAND_POLICY_FILE := $(MRD_INSTALL)/command-ipc.v1
