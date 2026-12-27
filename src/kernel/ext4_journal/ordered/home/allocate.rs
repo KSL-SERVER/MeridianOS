@@ -5,8 +5,8 @@ use super::{
     GROUP, INODES, MAX, PARENT, SUPER,
 };
 use crate::{
-    allocated, crc, inode_block, u16le, u32le, Block, Check, Corrupt, DirFull, Duplicate,
-    Identity, Unsupported, Volume, ENTRIES,
+    allocated, bitmap, check_block_bitmap, crc, group, inode_block, u16le, u32le, Block,
+    Check, Corrupt, DirFull, Duplicate, Identity, Unsupported, Volume, ENTRIES,
 };
 
 fn put16(dst: &mut [u8], at: usize, value: u16) {
@@ -28,14 +28,45 @@ fn occupy(map: &mut Block, bit: u32) -> Check<()> {
     Ok(())
 }
 
-fn reserve(volume: &Clean, batch: &mut Batch, op: &Request<'_>) -> Check<(u32, u32)> {
+// The final before-image is a new read. Comparing only its stored
+// checksum would let an I/O error survive the next checksum update.
+pub(super) fn file_super(page: &Block, volume: &Clean) -> Check<()> {
+    let s = &page[1024..2048];
+    if u32le(s, 0x3fc)? != volume.sb.checksum { return Err(Identity); }
+    if crc(!0, &s[..0x3fc]) != volume.sb.checksum { return Err(Corrupt); }
+    Ok(())
+}
+
+fn file_maps(pages: &[Block; MAX], volume: &Clean) -> Check<()> {
+    let (sb, gd) = (&volume.sb, &volume.gd);
+    let fresh = group(&pages[GROUP], sb)?;
+    if (fresh.bb_crc, fresh.ib_crc, fresh.dirs, fresh.unused) !=
+        (gd.bb_crc, gd.ib_crc, gd.dirs, gd.unused) { return Err(Identity); }
+    check_block_bitmap(&pages[BLOCKS], sb, gd, core::iter::empty())?;
+    bitmap(&pages[INODES], sb.seed, gd.ib_crc, sb.inodes, sb.free_inodes, 10)?;
+    if (sb.inodes - gd.unused..sb.inodes).any(|i| allocated(&pages[INODES], i)) {
+        return Err(Corrupt);
+    }
+    Ok(())
+}
+
+fn reserve(volume: &Clean, batch: &mut Batch, op: &Request<'_>, owner: &Owner)
+           -> Check<(u32, u32)> {
     let (sb, gd) = (&volume.sb, &volume.gd);
     let pages = &mut batch.after;
-    let s = &mut pages[SUPER][1024..2048];
-    // Keep the reserved block pool intact, even for service requests.
-    // Allocate only a never-initialized tail inode, not a deleted slot.
-    if gd.unused == 0 || sb.inodes - sb.free_inodes >= 128 || sb.free_blocks <= u32le(s, 8)? ||
+    let s = &pages[SUPER][1024..2048];
+    let file = matches!((owner, op.entry), (Owner::Ordinary, Entry::File { .. }));
+    if file {
+        file_super(&pages[SUPER], volume)?;
+        file_maps(pages, volume)?;
+    } else if u32le(s, 0x3fc)? != sb.checksum { return Err(Identity); }
+    // A profile limit or the lack of a pristine tail is not a full volume.
+    if (gd.unused == 0 && sb.free_inodes != 0) || sb.inodes - sb.free_inodes >= 128 ||
         u32le(s, 0x30)? >= op.unix_seconds || s[0x274] != 0 { return Err(Unsupported); }
+    // Never consume a reserved block, even for service requests.
+    if sb.free_inodes == 0 || sb.free_blocks <= u32le(s, 8)? {
+        return Err(if file { crate::Status::NoSpace } else { Unsupported });
+    }
     let number = sb.inodes - gd.unused + 1;
     let block = (sb.table_end..sb.blocks).find(|&n| !allocated(&pages[BLOCKS], n))
         .ok_or(Corrupt)?;
@@ -196,8 +227,7 @@ fn create(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Request<'_>,
     batch.journal.copy_from_slice(v.block(0, volume.journal)?);
     for i in SUPER..=INODES { batch.after[i].copy_from_slice(v.block(0, i as u32)?); }
     batch.before.copy_from_slice(&batch.after[SUPER]);
-    if u32le(&batch.before, 1024 + 0x3fc)? != volume.sb.checksum { return Err(Identity); }
-    let (number, block) = reserve(&volume, batch, op)?;
+    let (number, block) = reserve(&volume, batch, op, &owner)?;
     let table = inode_block(&volume.sb, number)?;
     let parent = if p.number == 2 { 4 } else { inode_block(&volume.sb, p.number)? };
     // When parent and child share a table there is one combined image

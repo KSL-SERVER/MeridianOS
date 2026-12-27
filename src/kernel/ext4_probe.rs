@@ -108,7 +108,9 @@ const _: () = assert!(size_of::<View>() == 24 && size_of::<Report>() == 32 &&
 pub enum Status { Ok, Invalid, Unsupported, Dirty, Corrupt, Duplicate, Io, NotFound, NotPublic,
                   Identity, TooSmall, NotDir, DirFull,
                   #[cfg(os_ext4_rsc_check)] RscMismatch,
-                  #[cfg(os_ext4_rsc_check)] RscUnavailable }
+                  #[cfg(os_ext4_rsc_check)] RscUnavailable,
+                  // Private offline allocation result; 13 and 14 belong to RSC.
+                  #[cfg(os_ext4_home_create)] NoSpace = 15 }
 use Status::{Corrupt, Dirty, Duplicate, Identity, Invalid, Io, NotFound, NotPublic,
              TooSmall, Unsupported, NotDir, DirFull};
 

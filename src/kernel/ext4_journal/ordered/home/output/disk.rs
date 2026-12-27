@@ -107,7 +107,7 @@ impl Writer<'_> {
         // No allocation. Commit the volume write time, existing inode
         // table and one zero-padded data block in a single transaction.
         batch.before.copy_from_slice(v.block(0, 0)?);
-        if u32le(&batch.before, 1024 + 0x3fc)? != seen.super_crc { return Err(Identity); }
+        allocate::file_super(&batch.before, &volume)?;
         if u32le(&batch.before, 1024 + 0x30)? >= op.unix_seconds ||
             batch.before[1024 + 0x274] != 0 { return Err(Unsupported); }
         batch.journal.copy_from_slice(v.block(0, volume.journal)?);
