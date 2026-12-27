@@ -9,6 +9,9 @@ use core::marker::PhantomData;
 #[cfg(os_home_pair_account)]
 #[path = "ext4_pair_account.rs"]
 pub(crate) mod account;
+#[cfg(os_home_pair_reopen)]
+#[path = "ext4_pair_saved.rs"]
+pub(crate) mod saved;
 
 pub const FILE_LIMIT: usize = LIMIT;
 
@@ -54,13 +57,28 @@ impl<const N: usize> Trace<N> {
 // One HOME superblock, peer page, descriptor, two bitmaps, one inode
 // table page, one root directory block, one internal journal header.
 // Locked account: one further inode table and the home directory.
-const HOME_CAP: usize = if cfg!(os_home_pair_account) { 10 } else { 8 };
-pub(super) struct Reads { home: Trace<HOME_CAP>, system: Trace<CAP> }
+// Reopen: at most 8 inode table pages in total, one data page and
+// the first 11 cleared journal slots. All are re-read and compared.
+const HOME_CAP: usize = if cfg!(os_home_pair_reopen) { 28 }
+    else if cfg!(os_home_pair_account) { 10 } else { 8 };
+pub(super) struct Reads {
+    home: Trace<HOME_CAP>, system: Trace<CAP>,
+    #[cfg(os_home_pair_reopen)]
+    maps: [Block; 2],
+}
 impl Reads {
-    pub(super) const EMPTY: Self = Self { home: Trace::EMPTY, system: Trace::EMPTY };
+    pub(super) const EMPTY: Self = Self { home: Trace::EMPTY, system: Trace::EMPTY,
+        #[cfg(os_home_pair_reopen)] maps: [[0; 4096]; 2] };
 }
 
-enum Phase { Home, System, Complete(usize), Lost }
+enum Phase {
+    #[cfg(not(os_home_pair_reopen))]
+    Home,
+    System,
+    #[cfg(os_home_pair_reopen)]
+    Saved(usize),
+    Complete(usize), Lost,
+}
 
 /// Single outstanding read set in this separate library. A failed or
 /// out-of-order visit poisons it. No controller, media or write rights.
@@ -72,6 +90,10 @@ pub struct Inspection {
 }
 
 impl Inspection {
+    // Both private libraries must agree on the visit order. Never read
+    // a saved file before ROOT and its locked account have passed.
+    pub const SYSTEM_FIRST: bool = cfg!(os_home_pair_reopen);
+
     /// # Safety
     /// Only the trusted pair owner, under continuous exclusion on BOTH
     /// devices, after independent approval. One instance per boot view.
@@ -80,7 +102,11 @@ impl Inspection {
         #[cfg(os_home_pair_account)]
         if !pin.valid() { return None; }
         if BUSY.swap(true, Ordering::Acquire) { return None; }
-        Some(Self { phase: Phase::Home, bsp: PhantomData,
+        #[cfg(not(os_home_pair_reopen))]
+        let phase = Phase::Home;
+        #[cfg(os_home_pair_reopen)]
+        let phase = Phase::System;
+        Some(Self { phase, bsp: PhantomData,
                     #[cfg(os_home_pair_account)] pin })
     }
 
@@ -91,6 +117,13 @@ impl Inspection {
     pub unsafe fn visit(&mut self, view: *const View, record: &[u8; RECORD_SIZE],
                         pair: &[PairSample; 2], home: bool, file: Option<File>) -> bool {
         let phase = core::mem::replace(&mut self.phase, Phase::Lost);
+        #[cfg(os_home_pair_reopen)]
+        let saved = match (phase, home, file) {
+            (Phase::System, false, _) => 0,
+            (Phase::Saved(n), true, None) => n,
+            _ => return false,
+        };
+        #[cfg(not(os_home_pair_reopen))]
         if !matches!((phase, home, file), (Phase::Home, true, None) |
                                           (Phase::System, false, _)) { return false; }
         let Ok(mut source) = (unsafe { volume(view) }) else { return false; };
@@ -101,7 +134,10 @@ impl Inspection {
         // digests can survive an operation. No caller buffer is in scope.
         let scratch = unsafe { &mut *PRIVATE.0.get() };
         let result = review(&mut source, scratch, &item, other.fs_uuid, pair, home, file,
-                            #[cfg(os_home_pair_account)] &self.pin);
+                            #[cfg(os_home_pair_account)] &self.pin,
+                            #[cfg(os_home_pair_reopen)] saved);
+        #[cfg(os_home_pair_reopen)]
+        for map in &mut scratch.reads.maps { map.fill(0); }
         unsafe { core::ptr::from_mut(&mut scratch.pages).write_bytes(0, 1); }
         let Some(next) = result else { scratch.data.fill(0); return false; };
         self.phase = next;
@@ -124,7 +160,10 @@ impl Inspection {
         };
         data.fill(0);
         if !ok { return None; }
-        self.phase = Phase::Home;
+        #[cfg(not(os_home_pair_reopen))]
+        { self.phase = Phase::Home; }
+        #[cfg(os_home_pair_reopen)]
+        { self.phase = Phase::System; }
         Some(n)
     }
 }
@@ -140,15 +179,20 @@ impl Drop for Inspection {
 #[inline(never)]
 fn review(source: &mut Volume<'_>, scratch: &mut Scratch, item: &Deployment,
           other: Guid, pair: &[PairSample; 2], home: bool, file: Option<File>,
-          #[cfg(os_home_pair_account)] pin: &account::AccountPin) -> Option<Phase> {
+          #[cfg(os_home_pair_account)] pin: &account::AccountPin,
+          #[cfg(os_home_pair_reopen)] saved: usize) -> Option<Phase> {
     let mut loan = Volume(source.0, source.1, Some(&mut scratch.pages));
     if home {
         let _projection = crate::ext4_journal::project(&mut loan, &pair[1], &pair[0], other,
                                                        item.root.fs_uuid).ok()?;
         #[cfg(os_home_pair_account)]
-        account::home(&mut loan, _projection, pin).ok()?;
+        account::home(&mut loan, _projection, pin,
+                      #[cfg(os_home_pair_reopen)] &mut scratch.reads.maps).ok()?;
         scratch.pages.confirm(source).ok()?;
         scratch.reads.home.compare(&scratch.pages)?;
+        #[cfg(os_home_pair_reopen)]
+        return Some(Phase::Complete(saved));
+        #[cfg(not(os_home_pair_reopen))]
         return Some(Phase::System);
     }
 
@@ -165,5 +209,8 @@ fn review(source: &mut Volume<'_>, scratch: &mut Scratch, item: &Deployment,
         None => 0,
         Some(File(i)) => scratch.pages.file(tree.get(i)?.as_ref()?, &mut scratch.data)?.len(),
     };
+    #[cfg(os_home_pair_reopen)]
+    return Some(Phase::Saved(n));
+    #[cfg(not(os_home_pair_reopen))]
     Some(Phase::Complete(n))
 }

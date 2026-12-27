@@ -7,6 +7,9 @@ use meridian_pair_reader::Inspection;
 pub use meridian_pair_reader::{File, FILE_LIMIT};
 #[cfg(os_home_pair_account)]
 pub use meridian_pair_reader::{AccountPin, Anchor};
+#[cfg(os_home_pair_reopen)]
+pub use meridian_pair_reader::SavedPin;
+const _: () = assert!(Inspection::SYSTEM_FIRST == cfg!(os_home_pair_reopen));
 
 #[cfg(os_home_pair_owner)]
 pub mod owner;
@@ -57,6 +60,10 @@ fn matches(expected: &Site, actual: Option<&Site>) -> bool {
         part(partition, b.partition) && fs_uuid == b.fs_uuid && mount == b.mount
     }
 
+    // Never accept the very same object as both inputs. Distinct
+    // addresses alone are not evidence of independent approval.
+    #[cfg(os_home_pair_reopen)]
+    if actual.is_some_and(|s| ptr::eq(expected, s)) { return false; }
     let Some(Site { record, fence: f, #[cfg(os_home_pair_account)] account }) = actual
         else { return false; };
     #[cfg(os_home_pair_account)]
@@ -160,7 +167,11 @@ impl<A: Authority> Active<'_, A> {
             let mut inventory = MaybeUninit::uninit();
             if !unsafe { w.sample(&mut inventory) } { return false; }
             let Some((system, data)) = w.original.order(site) else { return false; };
-            for (i, home, request) in [(data, true, None), (system, false, file)] {
+            #[cfg(not(os_home_pair_reopen))]
+            let visits = [(data, true, None), (system, false, file)];
+            #[cfg(os_home_pair_reopen)]
+            let visits = [(system, false, file), (data, true, None)];
+            for (i, home, request) in visits {
                 let mut loan = Loan { record: &site.record, pair: &candidates.original,
                                       inspection, home, file: request, ok: false };
                 // SAFETY: the original order and inventory have been checked.
@@ -194,6 +205,9 @@ impl<'a, A: Authority> SystemView<'a, A> {
     }
 
     // In the single-publication profile only the bootstrap slot can open.
+    // Keep the pinned read set and activation temporaries out of the
+    // entry frame on targets without a hosted stack-probe runtime.
+    #[cfg_attr(os_home_pair_reopen, inline(never))]
     unsafe fn start(info: *const c_void, site: &'a Site, owner: A) -> Option<Self> {
         let held = Held::take(site, owner)?;
         let inspection = unsafe { Inspection::reserve(#[cfg(os_home_pair_account)] site.account)? };
@@ -228,6 +242,17 @@ impl<'a, A: Authority> SystemView<'a, A> {
             return false;
         }
         self.current()
+    }
+
+    /// Only the pinned latest transaction, not a filename or digest
+    /// supplied by a caller. No file contents or access rights escape.
+    #[cfg(os_home_pair_reopen)]
+    pub fn check_saved(&mut self, revision: u64, sequence: u32) -> bool {
+        if self.active.as_ref().is_none_or(|a| a.held.site.account.saved.sequence != sequence) {
+            self.retire();
+            return false;
+        }
+        self.check_locked(revision)
     }
 
     /// Private copy only, never execution authority. Zero tail on success,

@@ -1,9 +1,9 @@
 // Positive, bounded subset: no inode/block allocation, directory edits,
 // links, mounted views, executable files, sparse extents or recovery.
 use super::{Binding, Images, Location, Update};
+pub(super) use crate::ext4_allocation::{allocation, filename};
 use crate::{
-    allocated, bitmap, check_block_bitmap, check_superblock, checked_inode, child_inode,
-    crc, extent, group, inode, inode_block, lookup, same_name, u16le, u32le,
+    check_superblock, child_inode, crc, group, inode, inode_block, lookup, same_name, u32le,
     Block, Check, Corrupt, Group, Identity, Inode, Invalid, NotDir, NotFound, NotPublic,
     Route, Super, Unsupported, Volume,
 };
@@ -22,71 +22,11 @@ pub(super) fn account(name: &[u8]) -> bool {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
-pub(super) fn filename(name: &[u8]) -> bool {
-    (1..=31).contains(&name.len()) && name[0].is_ascii_alphanumeric() &&
-        name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
 pub(super) fn valid(op: &Update<'_>) -> bool {
     account(op.account) && filename(op.filename) &&
         (1000..u32::MAX).contains(&op.uid) && (1000..u32::MAX).contains(&op.gid) &&
         (1..=4096).contains(&op.previous.len()) && (1..=4096).contains(&op.replacement.len()) &&
         op.inode >= 11 && op.version != u64::MAX && (1..=0x7fff_ffff).contains(&op.unix_seconds)
-}
-
-// Non-file reserved inodes must own no blocks. lost+found may occupy
-// four blocks even on an otherwise tiny, freshly formatted volume.
-fn owner(table: &Block, sb: &Super, n: u32) -> Check<Option<(u32, u32, bool)>> {
-    let pos = ((n - 1) % 16 * 256) as usize;
-    let item = table.get(pos..pos + 256).ok_or(Corrupt)?;
-    if n < 11 && n != 2 && n != 8 {
-        if u16le(item, 0)? != 0 || u32le(item, 4)? != 0 || u16le(item, 26)? != 0 ||
-            item[28..100].iter().chain(&item[104..120]).any(|&b| b != 0) {
-            return Err(Unsupported);
-        }
-        return Ok(None);
-    }
-    let is_dir = u16le(item, 0)? & 0xf000 == 0x4000;
-    if n == 11 && is_dir && u32le(item, 4)? == 16384 {
-        let (raw, _) = checked_inode(table, sb, n, true)?;
-        if u16le(&raw, 0)? != 0o40700 || u32le(&raw, 28)? != 32 ||
-            u32le(&raw, 32)? != 0x80000 || u16le(&raw, 40)? != 0xf30a ||
-            u16le(&raw, 42)? != 1 || u16le(&raw, 44)? != 4 || u16le(&raw, 46)? != 0 ||
-            raw[104..120].iter().any(|&b| b != 0) || u16le(&raw, 128)? != 32 ||
-            raw[160..].iter().any(|&b| b != 0) {
-            return Err(Unsupported);
-        }
-        return Ok(Some((extent(&raw, sb, 52, 0, 4)?, 4, true)));
-    }
-    let node = inode(table, sb, n, is_dir, sb.blocks * 4096, false)?;
-    Ok(Some((node.block, node.blocks, is_dir)))
-}
-
-// Every allocated data block must be claimed by exactly one direct
-// extent. This is not an fsck or a graph-consistency proof. The caller
-// still owes an offline, checked, stable source and a unique identity.
-pub(super) fn allocation(v: &mut Volume<'_>, sb: &Super, gd: &Group,
-              map: &mut Block, ids: &mut Block) -> Check<()> {
-    if sb.inodes > 4096 || sb.inodes - sb.free_inodes > 128 { return Err(Unsupported); }
-    map.copy_from_slice(v.block(0, 2)?);
-    check_block_bitmap(map, sb, gd, core::iter::empty())?;
-    ids.copy_from_slice(v.block(0, 3)?);
-    bitmap(ids, sb.seed, gd.ib_crc, sb.inodes, sb.free_inodes, 10)?;
-    let mut dirs = 0;
-    for n in 1..=sb.inodes {
-        if !allocated(ids, n - 1) { continue; }
-        let page = v.block(0, 4 + (n - 1) / 16)?;
-        let Some((start, len, is_dir)) = owner(page, sb, n)? else { continue; };
-        dirs += u32::from(is_dir);
-        for block in start..start + len {
-            if !allocated(map, block) { return Err(Corrupt); }
-            *map.get_mut((block / 8) as usize).ok_or(Corrupt)? &= !(1 << (block & 7));
-        }
-    }
-    if dirs != gd.dirs || (sb.table_end..sb.blocks).any(|n| allocated(map, n)) {
-        return Err(Corrupt);
-    }
-    Ok(())
 }
 
 fn enter(v: &mut Volume<'_>, sb: &Super, gd: &Group, path: &mut Route,

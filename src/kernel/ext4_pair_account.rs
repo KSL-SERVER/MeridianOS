@@ -8,7 +8,7 @@ use crate::{check_block_bitmap, checked_inode, inode, inode_block, lookup, looku
             Volume, ENTRIES};
 use core::ops::Range;
 
-type Projection = (Super, Group, Inode, Range<u32>);
+pub(super) type Projection = (Super, Group, Inode, Range<u32>);
 
 /// Exact one-block object in a pre-approved partition. The directory
 /// made by the formatter may have generation zero; the other two cannot.
@@ -29,6 +29,8 @@ pub struct AccountPin {
     pub directory: Anchor,
     pub record: Anchor,
     pub home: Anchor,
+    #[cfg(os_home_pair_reopen)]
+    pub saved: super::saved::SavedPin,
 }
 
 impl AccountPin {
@@ -42,6 +44,8 @@ impl AccountPin {
     }
 
     pub fn valid(&self) -> bool {
+        #[cfg(os_home_pair_reopen)]
+        if !self.saved.valid(self.home) { return false; }
         self.revision != 0 && self.claim != 0 && self.component().is_some() &&
             self.directory.inode != self.record.inode && self.directory.block != self.record.block &&
             self.record.generation != 0 && self.home.generation != 0 &&
@@ -50,7 +54,10 @@ impl AccountPin {
     }
 
     pub fn matches(&self, other: &Self) -> bool {
-        let Self { revision, claim, name, directory, record, home } = *self;
+        let Self { revision, claim, name, directory, record, home,
+                   #[cfg(os_home_pair_reopen)] saved } = *self;
+        #[cfg(os_home_pair_reopen)]
+        if !saved.matches(&other.saved) { return false; }
         revision == other.revision && claim == other.claim && same_name(&name, &other.name) &&
             directory == other.directory && record == other.record && home == other.home
     }
@@ -121,9 +128,10 @@ pub(in crate::ext4_system) fn published(
 }
 
 // Separate HOME: verify this exact directory's identity and protected
-// claim. Validate its directory block but never follow any child.
+// claim. Only the separately pinned reopen profile may visit a file.
 pub(super) fn home(v: &mut Volume<'_>, (sb, gd, root, log): Projection,
-                   pin: &AccountPin) -> Check<()> {
+                   pin: &AccountPin, #[cfg(os_home_pair_reopen)] maps: &mut [crate::Block; 2])
+                   -> Check<()> {
     let a = pin.home;
     let mut route = Route::root(root.block);
     let mut ids = [0; ENTRIES];
@@ -143,6 +151,9 @@ pub(super) fn home(v: &mut Volume<'_>, (sb, gd, root, log): Projection,
         return Err(Identity);
     }
     route.descend(a.inode, d.block)?;
+    #[cfg(not(os_home_pair_reopen))]
     lookup_dir(v, &sb, &gd, &route, &d, &mut [0; ENTRIES], None, None, true)?;
+    #[cfg(os_home_pair_reopen)]
+    super::saved::verify(v, (sb, gd, d, log), &route, pin, maps)?;
     Ok(())
 }

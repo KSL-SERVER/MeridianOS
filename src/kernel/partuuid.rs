@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(all(os_home_pair_reopen, any(not(os_home_pair_account), not(os_home_pair_admission))))]
+compile_error!("saved HOME verification requires a pinned account and two-source admission");
+
 #[cfg(all(os_home_pair_admission, not(os_home_pair_owner)))]
 compile_error!("transport admission requires the single-use paired bootstrap");
 

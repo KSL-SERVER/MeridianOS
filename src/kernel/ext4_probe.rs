@@ -1,5 +1,12 @@
 #![no_std]
 
+#[cfg(all(os_home_pair_reopen, not(os_home_pair_account)))]
+compile_error!("saved HOME verification requires a locked paired account");
+#[cfg(any(os_ext4_ordered, os_home_pair_reopen))]
+mod ext4_allocation;
+#[cfg(os_home_pair_reopen)]
+pub use ext4_system::pair::saved::SavedPin;
+
 #[cfg(all(os_home_pair_account, any(not(os_home_pair_system), os_installed_login_files,
                                    os_ext4_first_slot, os_ext4_login_slot)))]
 compile_error!("locked account review requires the isolated read-only pair reader");

@@ -77,23 +77,6 @@ fn owners(v: &mut Volume<'_>, sb: &Super, home: Option<Home>, files: &[u32; ENTR
     Ok(())
 }
 
-// lookup_dir has already validated record bounds, uniqueness, dot
-// entries, ancestry, checksums, links and allocation. Keep even siblings
-// in this one-level profile: regular files with canonical leaf names.
-fn ordinary_names(page: &Block) -> Check<()> {
-    let mut at = 12 + usize::from(crate::u16le(page, 16)?);
-    while at < 4084 {
-        let size = crate::u16le(page, at + 4)? as usize;
-        let len = *page.get(at + 6).ok_or(Corrupt)? as usize;
-        if size < 12 || at + size > 4084 || len + 8 > size ||
-            page[at + 7] != 1 || !plan::filename(&page[at + 8..at + 8 + len]) {
-            return Err(Unsupported);
-        }
-        at += size;
-    }
-    Ok(())
-}
-
 pub(super) fn locate(v: &mut Volume<'_>, volume: &Clean, id: &Binding,
                      name: &[u8], filename: Option<&[u8]>) -> Check<Parent> {
     let (sb, gd) = (&volume.sb, &volume.gd);
@@ -138,7 +121,7 @@ pub(super) fn locate(v: &mut Volume<'_>, volume: &Clean, id: &Binding,
     };
     route.descend(number, dir.block)?;
     let file = lookup_dir(v, sb, gd, &route, &dir, &mut files, filename, None, true)?;
-    ordinary_names(v.block(0, dir.block)?)?;
+    crate::ext4_allocation::ordinary_names(v.block(0, dir.block)?)?;
     owners(v, sb, Some(home), &files)?;
     if filename.is_none() {
         return Ok(Parent { number: base, dir: homes, found: Some(number), home: Some(home) });

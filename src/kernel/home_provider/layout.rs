@@ -149,6 +149,10 @@ mod pair {
                 self.fence.home.is_none_or(|h| self.account.home.block >= h.partition.blocks) {
                 return false;
             }
+            #[cfg(os_home_pair_reopen)]
+            if self.fence.home.is_none_or(|h| self.account.saved.file.block >= h.partition.blocks) {
+                return false;
+            }
             self.fence.lease < u64::MAX && Deployment::decode(&self.record).is_some_and(|r|
                 r.manifest.bytes == system_manifest::SIZE as u64 && topology(&self.fence, &r))
         }
