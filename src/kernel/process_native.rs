@@ -252,7 +252,14 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
             return super::native_handles::mapped(&mut g, plan);
         }
         wire::PID => r.pid,
-        wire::TICKS => unsafe { os_ticks() },
+        wire::TICKS => {
+            let now = unsafe { os_ticks() };
+            #[cfg(os_installed_mount_trace)]
+            if r.worker == crate::process_init::PINS[4].0 { // pinned mountd
+                crate::installed_mount_trace::clock(now);
+            }
+            now
+        }
         wire::EXIT => {
             // Only the departure FIFO can make the result waitable.
             r.reason = NATIVE_EXITED;

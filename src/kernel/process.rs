@@ -31,6 +31,8 @@ mod native_arch;
 pub mod native_frame;
 #[cfg(os_installed_init)]
 mod process_init;
+#[cfg(os_installed_mount_trace)]
+mod installed_mount_trace;
 
 #[cfg(os_installed_init)]
 const CAPACITY: usize = process_init::PROCESS_SLOTS;

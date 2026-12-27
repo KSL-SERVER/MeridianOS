@@ -98,6 +98,10 @@ static void missing_programs(uint32_t present) {
 
 #if OS_INSTALLED_FIRST
 #include "../../kernel/process_init.h"
+#if OS_INSTALLED_MOUNT_TRACE
+#include "../../kernel/process_native.h"
+extern void os_installed_mount_failure_v1(void);
+#endif
 
 #if OS_INSTALLED_AUTHORITY
 #include "../../kernel/installed_authority.h"
@@ -170,6 +174,9 @@ static bool start_init(void) {
             os_process_init_poll_v1();
             os_thread_yield();
         }
+#if OS_INSTALLED_MOUNT_TRACE
+        if (result.reason != OS_PROCESS_NATIVE_EXITED || result.value) os_installed_mount_failure_v1();
+#endif
         os_log("INSTALLED: init departed; reason="); os_log_uint(result.reason);
         os_log(" code="); os_log_uint(result.value); os_log("; stopped\n");
         return true;

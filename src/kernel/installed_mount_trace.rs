@@ -1,0 +1,157 @@
+// Private installed BSP only. The worker owns admission through park, the
+// console owns the selected observation, then the same worker gets its reply.
+// No authorization, process references, payloads, request IDs or new clocks.
+// Relaxed scalar observations have no synchronization role in the kernel.
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
+
+const ADMISSION: u8 = 1;
+const SLOT: u8 = 2;
+const PARK: u8 = 3;
+const FIRST: u8 = 4;
+const APPROVE: u8 = 5;
+const SAMPLE: u8 = 6;
+const SECOND: u8 = 7;
+const APPLY: u8 = 8;
+const REPLY: u8 = 9;
+
+static OP: AtomicU8 = AtomicU8::new(1); // BIND, first READ, then off
+static STEP: AtomicU8 = AtomicU8::new(0);
+static FAILURE: AtomicU8 = AtomicU8::new(0);
+static ROUTE: AtomicU8 = AtomicU8::new(0);
+static IO: AtomicU8 = AtomicU8::new(0);
+static SPENT: AtomicU8 = AtomicU8::new(0);
+static PRE: AtomicU8 = AtomicU8::new(0);
+static POST: AtomicU8 = AtomicU8::new(0);
+static CLOCKED: AtomicBool = AtomicBool::new(false);
+static LAST: AtomicU64 = AtomicU64::new(0);
+static END: AtomicU64 = AtomicU64::new(0);
+static WHEN: AtomicU64 = AtomicU64::new(0);
+
+fn bucket(a: u64, b: u64) -> u8 {
+    match b.checked_sub(a) {
+        Some(0) => 1, Some(1..=9) => 2, Some(10..=24) => 3, Some(25..=49) => 4,
+        Some(50..=74) => 5, Some(75..=99) => 6, Some(_) => 7, None => 8,
+    }
+}
+
+fn clear_times() {
+    CLOCKED.store(false,Relaxed);
+    LAST.store(0,Relaxed);
+    WHEN.store(0,Relaxed);
+    END.store(0,Relaxed);
+}
+
+fn seal(reason: u8) {
+    if ROUTE.load(Relaxed) != 0 {
+        PRE.store(bucket(LAST.load(Relaxed),WHEN.load(Relaxed)),Relaxed);
+    }
+    clear_times();
+    FAILURE.store(reason,Relaxed);
+}
+
+fn open() -> bool { OP.load(Relaxed) != 0 && FAILURE.load(Relaxed) == 0 }
+
+// Only the authorized mount worker's existing TICKS. A successful BIND
+// and its return clock cannot be evidence about observation number one.
+pub(crate) fn clock(now: u64) {
+    if !open() { return; }
+    if STEP.load(Relaxed) == REPLY {
+        if now < LAST.load(Relaxed) || now >= END.load(Relaxed) { seal(3); return; }
+        let bind = OP.load(Relaxed) == 1;
+        clear_times();
+        STEP.store(0,Relaxed);
+        ROUTE.store(0,Relaxed);
+        IO.store(0,Relaxed);
+        POST.store(0,Relaxed);
+        OP.store(if bind { 2 } else { 0 },Relaxed);
+        return;
+    }
+    if STEP.load(Relaxed) == 0 {
+        LAST.store(now,Relaxed);
+        CLOCKED.store(true,Relaxed);
+    }
+}
+
+pub(crate) fn admit(bind: bool, now: u64, end: u64) {
+    if !open() || STEP.load(Relaxed) != 0 || bind != (OP.load(Relaxed) == 1) { return; }
+    let spent = if CLOCKED.load(Relaxed) { bucket(LAST.load(Relaxed),now) } else { 0 };
+    SPENT.store(spent,Relaxed);
+    LAST.store(now,Relaxed);
+    END.store(end,Relaxed);
+    STEP.store(ADMISSION,Relaxed);
+}
+pub(crate) fn queued() {
+    if open() && STEP.load(Relaxed) == ADMISSION { STEP.store(SLOT,Relaxed); }
+}
+
+// Single guard: no other PARKED dispatch between slot.replace and park.
+// IRQs masked here: only latch existing values, no work on a tick or yield.
+#[no_mangle]
+pub extern "C" fn os_installed_mount_park_v1(now: u64, console: bool) {
+    if STEP.load(Relaxed) == SLOT && FAILURE.load(Relaxed) == 0 {
+        WHEN.store(now,Relaxed);
+        ROUTE.store(if console { 1 } else { 2 },Relaxed);
+        STEP.store(PARK,Relaxed);
+    }
+}
+pub(crate) fn another() {
+    if STEP.load(Relaxed) == PARK && open() { ROUTE.store(ROUTE.load(Relaxed) | 4,Relaxed); }
+}
+pub(crate) fn checking() {
+    if !open() { return; }
+    match STEP.load(Relaxed) {
+        PARK => STEP.store(FIRST,Relaxed),
+        SAMPLE => STEP.store(SECOND,Relaxed),
+        _ => (),
+    }
+}
+pub(crate) fn checked(now: u64) {
+    if !open() { return; }
+    let passed = now < END.load(Relaxed);
+    match STEP.load(Relaxed) {
+        FIRST => {
+            POST.store(bucket(WHEN.load(Relaxed),now),Relaxed);
+            if passed { STEP.store(APPROVE,Relaxed); }
+        }
+        SECOND if passed => STEP.store(APPLY,Relaxed),
+        _ => (),
+    }
+}
+#[no_mangle]
+pub extern "C" fn os_installed_mount_sample_v1(notice: u8, valid: bool) {
+    if open() && STEP.load(Relaxed) == APPROVE {
+        let io = match notice {
+            1 | 2 => notice + 2 * valid as u8,
+            _ => 5 + valid as u8, // unknown, not negative
+        };
+        IO.store(io,Relaxed);
+        STEP.store(SAMPLE,Relaxed);
+    }
+}
+pub(crate) fn returned(status: u64) {
+    if !open() || STEP.load(Relaxed) == 0 { return; }
+    if status == 0 { STEP.store(REPLY,Relaxed); }
+    else { seal(if status == u64::from(crate::native_values::wire::TIMEOUT) { 1 } else { 2 }); }
+}
+
+// The boot entry is the only caller, after a failed init and complete drain.
+#[no_mangle]
+pub extern "C" fn os_installed_mount_failure_v1() {
+    use core::ffi::c_char;
+    extern "C" {
+        fn os_log(message: *const c_char);
+        fn os_log_uint(n: u64);
+        fn os_log_char(c: c_char);
+    }
+    if OP.load(Relaxed) == 0 || STEP.load(Relaxed) == 0 { clear_times(); return; }
+    if open() { seal(4); }
+    unsafe {
+        os_log(c"INSTALLED QA: first mount".as_ptr());
+        for field in [&OP,&FAILURE,&STEP,&ROUTE,&IO,&SPENT,&PRE,&POST] {
+            os_log_char(b' ' as c_char);
+            os_log_uint(u64::from(field.load(Relaxed)));
+        }
+        os_log_char(b'\n' as c_char);
+    }
+    OP.store(0,Relaxed);
+}

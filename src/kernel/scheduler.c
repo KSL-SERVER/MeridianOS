@@ -332,6 +332,10 @@ static void dispatch_locked(enum state leaving, bool preempt) {
     const unsigned slot = pick_ready(ready, old->slot);
 #endif
     struct thread *next = slot < SLOTS ? thread_at(slot) : &systems[IDLE];
+#if OS_INSTALLED_MOUNT_TRACE
+    extern void os_installed_mount_park_v1(uint64_t now, bool console);
+    if (leaving == PARKED) os_installed_mount_park_v1(now, next == &systems[CONSOLE]);
+#endif
     next->state = RUNNING;
     os_slice_turn_v1(&next->slice, SLICE_RESTART, &next->charged);
     if (next == old) {

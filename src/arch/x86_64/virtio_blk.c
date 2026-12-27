@@ -38,7 +38,7 @@
 #endif
 
 #include "block_geometry.h"
-#if OS_MBR_CHAIN_DIAG || OS_GPT_COPY_DIAG
+#if OS_MBR_CHAIN_DIAG || OS_GPT_COPY_DIAG || OS_INSTALLED_MOUNT_TRACE
 #include <os/scheduler.h>
 #endif
 #if OS_MBR_CHAIN_DIAG
@@ -149,6 +149,22 @@ static struct drive drives[OS_INSTALL_DISK_LIMIT];
 static struct drive *unit, *fixture, *local_disk;
 static struct drive *mounted;
 static unsigned found;
+#if OS_INSTALLED_MOUNT_TRACE
+/* Exclusive VFS loan on a single-drive console. 0 = indeterminate,
+ * 1 = no NOTIFY, 2 = observed. Never credit a worker, IRQ or other disk. */
+enum { OBS_IDLE, OBS_ARMED, OBS_SENT, OBS_UNKNOWN };
+static uint8_t observation;
+static bool trace_context(void) {
+    return found == 1 && os_scheduler_service_context_v1();
+}
+uint8_t os_installed_mount_window_v1(bool enter) {
+    const uint8_t before = __atomic_load_n(&observation, __ATOMIC_RELAXED);
+    const bool eligible = trace_context();
+    const uint8_t next = !enter ? OBS_IDLE : eligible ? OBS_ARMED : OBS_UNKNOWN;
+    __atomic_store_n(&observation, next, __ATOMIC_RELAXED);
+    return !enter && eligible && (before == OBS_ARMED || before == OBS_SENT) ? before : 0;
+}
+#endif
 
 #if OS_INSTALLED_PAIR_ADMISSION
 /* Only the controller owner can guarantee actual media exclusion.
@@ -418,6 +434,12 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
     os_out16(unit->io + QUEUE_NOTIFY, 0);
 
     const uint64_t start = os_ticks();
+#if OS_INSTALLED_MOUNT_TRACE
+    if (__atomic_load_n(&observation, __ATOMIC_RELAXED) == OBS_ARMED) {
+        const bool ours = unit == &drives[0] && trace_context();
+        __atomic_store_n(&observation, ours ? OBS_SENT : OBS_UNKNOWN, __ATOMIC_RELAXED);
+    }
+#endif
     uint16_t used;
     while ((used = __atomic_load_n(&unit->completed->index, __ATOMIC_ACQUIRE)) == old) {
         if (os_ticks() - start >= 2 * OS_TICKS_PER_SECOND)

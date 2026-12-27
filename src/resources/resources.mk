@@ -74,6 +74,15 @@ endif
 else ifneq ($(INSTALLED_AUTHORITY),0)
 $(error INSTALLED_AUTHORITY must be 0 or 1)
 endif
+# Initial mount only. No issuer, credential input or device selected here.
+INSTALLED_MOUNT_TRACE ?= 0
+ifeq ($(INSTALLED_MOUNT_TRACE),1)
+ifneq ($(INSTALLED_AUTHORITY),1)
+$(error INSTALLED_MOUNT_TRACE=1 requires INSTALLED_AUTHORITY=1)
+endif
+else ifneq ($(INSTALLED_MOUNT_TRACE),0)
+$(error INSTALLED_MOUNT_TRACE must be 0 or 1)
+endif
 INSTALLED_LOGIN_FILES ?= 0
 ifeq ($(INSTALLED_LOGIN_FILES),1)
 ifneq ($(INSTALLED_AUTHORITY),1)
@@ -210,6 +219,13 @@ MRD_BOOT_REPLACED += $(addprefix $(BUILD)/obj/src/kernel/,scheduler.c.obj proces
 MRD_BOOT_C += $(MRD_BOOT)/scheduler.obj
 MRD_BOOT_SYSTEM += $(MRD_BOOT)/process.obj $(MRD_BOOT)/space.obj $(MRD_BOOT)/ipc.obj
 $(MRD_BOOT)/scheduler.obj: src/kernel/scheduler.c
+# Rebuild on both edges of the trace option; the other four objects
+# already depend on mrd-program-force in this profile.
+$(MRD_BOOT)/storage.obj: mrd-program-force
+ifeq ($(INSTALLED_MOUNT_TRACE),1)
+$(MRD_BOOT)/main.obj $(MRD_BOOT)/scheduler.obj $(MRD_BOOT)/storage.obj: private CFLAGS += -DOS_INSTALLED_MOUNT_TRACE=1
+$(MRD_BOOT)/main.obj: private CFLAGS += -Isdk/include
+endif
 # Recheck when returning to the ordinary deployment catalog.
 $(MRD_BOOT)/modules.obj: mrd-program-force
 ifeq ($(INSTALLED_PS2),1)
@@ -275,6 +291,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
                        $(if $(filter 1,$(INSTALLED_COMMAND_IPC)),src/kernel/installed_command_ipc.rs src/kernel/installed_command_ipc.h) \
                        $(if $(filter 1,$(INSTALLED_COMMAND_TRACE)),src/kernel/installed_command_trace.rs) \
                        $(if $(filter 1,$(INSTALLED_OUTPUT)),src/kernel/installed_output.rs src/kernel/installed_output.h) \
+                       $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),src/kernel/installed_mount_trace.rs) \
                        src/kernel/installed_children.rs src/kernel/installed_child_io.rs \
                        src/kernel/installed_storage_ipc.rs src/kernel/installed_authority.rs \
                        src/kernel/installed_providers.rs src/kernel/installed_supervisor.rs \
@@ -287,6 +304,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
 	MERIDIAN_NATIVE_CHILD='$(abspath $(BUILD)/native-child.elf)' \
 	$(RUSTC) $(MRD_INIT_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 1,$(INSTALLED_COMMAND_TRACE)),--cfg os_installed_command_trace) \
+	    $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),--cfg os_installed_mount_trace) \
 	    $(if $(filter 1,$(NATIVE_WAIT_DIAG)),--cfg os_native_wait_diag) \
 	    $(if $(filter 1,$(NATIVE_SESSIONS)),--cfg os_native_sessions) $< -o $@
 $(MRD_BOOT)/space.obj: src/kernel/user_space.rs src/kernel/init_values.rs \
@@ -321,6 +339,7 @@ $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selec
 	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) $(MRD_COMMAND_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
 	    $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 111,$(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS)),--cfg os_installed_broker) \
+	    $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),--cfg os_installed_mount_trace) \
 	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 
 ifeq ($(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS),111)

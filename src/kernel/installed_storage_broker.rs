@@ -79,6 +79,10 @@ extern "C" {
     fn os_preempt_disable_v1() -> bool;
     fn os_preempt_enable_v1() -> bool;
     fn os_panic(message: *const c_char) -> !;
+    #[cfg(os_installed_mount_trace)]
+    fn os_installed_mount_window_v1(enter: bool) -> u8;
+    #[cfg(os_installed_mount_trace)]
+    fn os_installed_mount_sample_v1(notice: u8, valid: bool);
 }
 
 fn failed() -> ! { unsafe { os_panic(c"installed storage ledger".as_ptr()) } }
@@ -365,7 +369,16 @@ impl Registry {
             }
         };
 
+        // Only BIND and the first mount observation, not READY or later reads.
+        #[cfg(os_installed_mount_trace)]
+        let watch = request.role == MOUNT && matches!(request.op,BIND | READ) && fetch == Some(1);
+        #[cfg(os_installed_mount_trace)]
+        if watch { unsafe { os_installed_mount_window_v1(true); } }
         let sample = fetch.and_then(|n| view.sample(seals, n));
+        #[cfg(os_installed_mount_trace)]
+        if watch {
+            unsafe { os_installed_mount_sample_v1(os_installed_mount_window_v1(false),sample.is_some()); }
+        }
         let lost = sample.is_none() && fetch.is_some();
         let _hold = Hold::take();
         self.refresh(&pins, live);

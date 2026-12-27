@@ -3,6 +3,8 @@
 // pointer or user address to a scheduler callback or storage provider.
 use super::*;
 use wire::{CLOSED, DENIED, IO, LIMIT};
+#[cfg(os_installed_mount_trace)]
+use crate::installed_mount_trace as trace;
 
 #[path = "installed_storage_ipc.rs"]
 mod ipc;
@@ -97,7 +99,12 @@ impl Exchange {
            !unsafe { os_scheduler_installed_parked_v1(task,space,wait_key(self.caller)) } {
             return Err(DENIED);
         }
-        if self.deadline != 0 && unsafe { os_ticks() } >= self.deadline { return Err(wire::TIMEOUT); }
+        if self.deadline != 0 {
+            let now = unsafe { os_ticks() };
+            #[cfg(os_installed_mount_trace)]
+            if self.caller == 1 && matches!(self.offer.op,BIND | wire::READ) { trace::checked(now); }
+            if now >= self.deadline { return Err(wire::TIMEOUT); }
+        }
         if self.offer.op != wire::SEND && !self.output(space,0,ptr::null()) { return Err(wire::RANGE); }
         Ok(space)
     }
@@ -211,6 +218,8 @@ unsafe extern "C" fn pending() -> Offer {
     // This runs once before I/O and again after. A timeout or withdrawal
     // on the second call must prevent the registry's apply(), in particular
     // for a one-shot BIND whose internal transport has no deadline.
+    #[cfg(os_installed_mount_trace)]
+    if x.caller == 1 && matches!(x.offer.op,BIND | wire::READ) { trace::checking(); }
     if let Err(code) = x.check(s) {
         s.first.workers.io.reply(x,err(code));
         return core::mem::zeroed();
@@ -295,6 +304,8 @@ pub(super) fn poll() {
             .min_by_key(|x| x.offer.serial).copied();
         if let Some(x) = choice {
             io.selected = Some(x.caller);
+            #[cfg(os_installed_mount_trace)]
+            if x.caller != 1 { trace::another(); }
             // Init may be the first to poll. That does not confer BIND.
             if x.n == 2 {
                 let r = control(s,x);
@@ -370,7 +381,12 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
         let Some(grant) = live(g.store(),n) else { return err(DENIED); };
         let actor = if caller == 0 { grant.init } else { grant.worker };
         if actor.owner.task != g.task { return err(DENIED); }
-        if plan.deadline != 0 && unsafe { os_ticks() } >= plan.deadline { return err(wire::TIMEOUT); }
+        if plan.deadline != 0 {
+            let now = unsafe { os_ticks() };
+            #[cfg(os_installed_mount_trace)]
+            if caller == 1 && plan.operation == wire::READ { trace::admit(binding,now,plan.deadline); }
+            if now >= plan.deadline { return err(wire::TIMEOUT); }
+        }
         let w = &mut g.store().first.workers.io;
         if binding {
             let Some(used) = w.attempted.get_mut(n) else { return err(DENIED); };
@@ -392,6 +408,8 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
                            deadline:plan.deadline,offer,reply:None,sleeping:false };
         let Some(slot) = w.slots.get_mut(caller) else { invariant(); };
         if slot.replace(x).is_some() { invariant(); }
+        #[cfg(os_installed_mount_trace)]
+        if caller == 1 && plan.operation == wire::READ { trace::queued(); }
         let rc = unsafe { crate::os_thread_park_v1(wait_key(caller), u64::MAX) };
         let Some(done) = g.store().first.workers.io.slots.get_mut(caller).and_then(Option::take)
             else { invariant(); };
@@ -469,5 +487,8 @@ pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Rep
         wire::RECV if plan.subject == grant.local.recv && plan.bytes == 64 => (),
         _ => return err(DENIED),
     }
-    exchange(g,n,n+1,&plan,data)
+    let reply = exchange(g,n,n+1,&plan,data);
+    #[cfg(os_installed_mount_trace)]
+    if n == 0 && plan.operation == wire::READ { trace::returned(reply.status); }
+    reply
 }
