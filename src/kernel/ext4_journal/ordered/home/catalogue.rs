@@ -13,6 +13,8 @@ use crate::{
 };
 use core::num::{NonZeroU32, NonZeroU64};
 
+#[cfg(os_ext4_first_install)]
+pub mod initial;
 #[cfg(os_ext4_login_slot)]
 pub mod vault_v1;
 
@@ -42,6 +44,9 @@ impl View {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Record {
+    /// Pin the original pending timestamp across clean setup continuations.
+    #[cfg(os_ext4_first_install)]
+    pub created: u32,
     pub inode: u32,
     pub generation: NonZeroU32,
     pub bytes: [u8; 120],
@@ -146,7 +151,11 @@ fn catalogue(v: &mut Volume<'_>, volume: &Clean, view: &View) -> Check<Found> {
         u32le(&raw, 148)? != 0 { return Err(Identity); }
     let page = v.block(0, file.block)?;
     if page[120..].iter().any(|b| *b != 0) { return Err(Identity); }
-    let record = Record { bytes: field(page, 0)?, generation, inode: number };
+    let record = Record {
+        #[cfg(os_ext4_first_install)]
+        created,
+        bytes: field(page, 0)?, generation, inode: number,
+    };
     let slot = if published { Slot::Published(record) } else { Slot::Pending(record) };
     parent.found = Some(number);
     Ok(Found { parent, file: Some(file), slot, changed })
@@ -214,7 +223,14 @@ fn stage(v: &mut Volume<'_>, view: &View, cmd: &Command<'_>, batch: &mut Batch,
     let op = Request { account, claim, generation, unix_seconds,
         entry: Entry::File { name: PENDING, bytes } };
     let plan = allocate::catalogue(v, volume, found.parent, &op, found.file, batch)?;
-    let record = Record { inode: plan.number, generation, bytes: *bytes };
+    let record = Record {
+        #[cfg(os_ext4_first_install)]
+        created: match cmd {
+            Command::Publish { pending, .. } => pending.created,
+            _ => unix_seconds,
+        },
+        inode: plan.number, generation, bytes: *bytes,
+    };
     let (expected, block) = match found.file {
         None => (Slot::Pending(record), plan.addresses[CONTENT]),
         Some(file) => (Slot::Published(record), file.block),

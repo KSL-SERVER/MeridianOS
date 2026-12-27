@@ -855,3 +855,6 @@ compile_error!("offline account slot requires the isolated HOME library without 
 compile_error!("offline HOME output requires the isolated HOME library without recovery");
 #[cfg(all(os_ext4_login_slot, not(os_ext4_first_slot)))]
 compile_error!("offline login slot requires the isolated first-account library");
+#[cfg(all(os_ext4_first_install, any(not(os_ext4_first_slot), os_ext4_home_output,
+                                     os_ext4_login_slot, os_home_provider, os_installed_selection)))]
+compile_error!("initial directory inspection requires the isolated first-account slot");

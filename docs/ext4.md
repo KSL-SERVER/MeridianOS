@@ -224,6 +224,29 @@ rustc --edition=2021 --crate-type=rlib --crate-name=meridian_slot \
 
 [离线密码记录槽](ext4.md#离线-root-的首次密码记录)在独立的受保护目录制备和重读凭据，不向本目录添加文件，不改变 MFAC 的锁定语义。
 
+### 锁定首账户的离线配置与复读
+
+[首次配置适配器](../src/user/first_account/offline_v1.rs)把[原服务](../src/user/first_account/README.md)的 `Filesystem` 顺序接到本节的记录槽和[首次 HOME 创建](#离线-ext4-的首次-home-目录与普通文件创建)。仅限独占、自建、可丢弃的未挂载普通文件盘；宿主只能用合成的安装上下文验证协议。不接入默认构建、部署 PE、Live、安装器、普通 HOME 输出或登录服务。此处的 ROOT 是允许这次配置的离线日志卷，不是已封存的只读系统盘。
+
+- **外部前提。** `run` 借用独占的 13 页工作区和已持锁的 `Owner`，另收独立指定的部署身份。所有者必须独立确认本次操作、有效安装视图、整份卷绑定、权限、祖先、可用名称与 ID、可信时间及持久屏障。每次传输和刷盘都要在同一排他范围内复核；B 从开始到返回同时锁住两卷，使用同一视图和租约、不同挂载代次，不能改用 ROOT 下的目录。除 `/accounts` 外，还须预先固定有效 HOME 父目录的 inode 和代次；B 的父目录为独立卷 inode 2。没有有效所有者时不得运行。本库不提供所有者、签发器或真实设备。
+- **新建。** `Action::Create` 只接受空槽和未占用的 HOME。由外部持久分配一次性创建标识、两个 inode 代次和严格递增的三次操作时间，分配后即使失败也不复用。依次在 ROOT 准备 `pending`、在有效 HOME 建目录、在 ROOT 发布 `account`。每步仍须通过原有独立授权、日志提交和完整读回。复查时还比对记录的 inode、代次、创建时间和全部字节；[配置期目录检查](../src/kernel/ext4_journal/ordered/home/catalogue/initial.rs)要求初始版本、时间、受保护的创建标识、1000:1000、0700，且只有规范空目录的两个点项，不能接管已含资料的目录。最后再按路径复读记录和目录。
+- **查询和续办。** `Inspect` 不写入；`Pending` 不证明目录已建或可续办。只有上层独立核对、已恢复一致的清洁副本才可另取新锁显式 `Recover`。待提交时须由外部重新给出原名称、分配值、记录 inode 及目录应否已建、已建时的 inode，逐项相符才补缺失步骤。不从盘上自签、不再领号。空槽或已发布时只读。此档只检查首次配置期；已使用的个人目录不走这里。
+- **结果。** `Rejected` 表示本次没有请求写账户槽或 HOME，外部分配的号码可能已消耗。自首笔写尝试起，任一步未确认或后续检查失败，都在解锁前调用 `quarantine` 隔离整个视图，返回 `Quarantined` 及最近写阶段；不能推断回滚或直接重试。成功的 `Locked` 仍是锁定 MFAC v1，不涉及密码、启用、管理员授权或会话。没有脏卷回放、跨卷原子性、掉电或来宾持久化保证。
+
+在独立空目录输出三份库。以下命令从仓库根目录执行；同时去掉目标参数可编译宿主库。此档的记录元数据额外保留创建时间，不改变磁盘格式。不可与普通 HOME 输出、凭据、部署或日志恢复档混编。
+
+```sh
+d=build/first-setup
+mkdir -p "$d"
+flags="--edition=2021 --target=x86_64-unknown-uefi --crate-type=rlib -Dwarnings -Cpanic=abort -Copt-level=2 -Cno-redzone=yes -Cno-vectorize-loops -Cno-vectorize-slp -Ccodegen-units=1"
+rustc $flags --crate-name=first_account src/user/first_account/lib.rs -o "$d/libfirst_account.rlib"
+rustc $flags --crate-name=meridian_slot --cfg os_ext4_ordered --cfg os_ext4_home_create \
+  --cfg os_ext4_first_slot --cfg os_ext4_first_install src/kernel/ext4_probe.rs -o "$d/libmeridian_slot.rlib"
+rustc $flags --crate-name=first_setup --cfg os_ext4_first_install \
+  --extern first_account="$d/libfirst_account.rlib" --extern meridian_slot="$d/libmeridian_slot.rlib" \
+  src/user/first_account/offline_v1.rs -o "$d/libfirst_setup.rlib"
+```
+
 ## 离线 ROOT 的首次密码记录
 
 此档把[凭据侧的制备与核验](../src/user/login_password/README.md)接到[固定的 ext4 记录槽](../src/kernel/ext4_journal/ordered/home/catalogue/vault_v1.rs)。只在受控、可丢弃的普通文件盘上独立编译。没有设备、安装器、启动、控制台或系统调用入口。路径是本档约定，不规定已安装系统的公开布局。
