@@ -293,7 +293,7 @@ tool="$PWD/build/installed-root/mrd-installed-programs"
 | `build/native-logind/logind` | 5 login | [`/sbin/logind`](../src/user/logind/README.md) |
 | `build/native-mountd/mountd` | 6 mount | [`/sbin/mountd`](../src/user/storage_services/README.md) |
 
-沿用[生成与复核](#生成与复核)的计划、目录、动作和顺序，但全程使用这里的 `tool`，接收方也须持有独立可信的配套工具。不要改回通用的 `mrd-installed-root`。严格版在 `manifest`、`pack`、`check`、`check-system`、`seal`、`verify`、`verify-system` 均要求相应的完整文件树，除原检查外：
+沿用[生成与复核](#生成与复核)的计划、目录、动作和顺序，但跳过其中的 `tool=` 赋值，制作者和接收方均须使用独立可信的配套 `mrd-installed-programs`。用法和错误前缀按编译档标明工具名，改名不改变档位。不要改回通用的 `mrd-installed-root`；[测试光盘](#部署交接测试光盘)内部的通用 `verify` 不能替代接收方的严格 `verify-system`。严格版在 `manifest`、`pack`、`check`、`check-system`、`seal`、`verify`、`verify-system` 均要求相应的完整文件树，除原检查外：
 
 - 核对编译时绑定的版本、未封装内核、早期镜像及八项正文摘要。五个程序的[构建摘要按角色独立绑定](../src/resources/installed_pins.rs)，不接受重复、缺失或互相代替。构建和封装期间不得改换输入。摘要不证明源码来源或提供签名。
 - 采用部署端的实际大小上限：八项各最多 64 KiB，默认配置最多 1024 字节。对五个程序，用已核对摘要的**同一份**正文调用[内核同源静态 ELF 规划器](../src/arch/x86_64/early_elf.rs)，只接受 1–64 页。不会生成可执行映射。
@@ -373,7 +373,19 @@ init 等待挂载或设备服务就绪、这两个服务等待停止时，有限
 
 #### 首次挂载读取的失败观测
 
-部署构建可在 `INSTALLED_AUTHORITY=1` 档另选 `INSTALLED_MOUNT_TRACE=1`（默认 0）。[观测器](../src/kernel/installed_mount_trace.rs)仅跟踪挂载服务的 160 B 绑定和随后第一条 184 B 观察，各有独立期限。不跟踪 READY、周期读、设备服务或登录；不授予权限，也不注册凭据来源。只有 init 失败且已排空时，才可能追加一行 `INSTALLED QA: first mount`，后接八个十进制字段：
+仅构建带观测的[五程序、未封装模板和严格工具](#固定构建的五程序封装)，无需提供部署计划。保留上述默认选项：
+
+```sh
+make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 \
+    PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 SERVICE_TASKS=1 \
+    INSTALLED_AUTHORITY=1 INSTALLED_MOUNT_TRACE=1 installed-root-programs
+```
+
+`INSTALLED_MOUNT_TRACE` 默认 0。切换开关会改变 `kernel.base`，即使五程序不变，也要重新核准对应构建、生成清单和封装，不能复用另一档的严格工具或凭据。此构建不按 A/B 分档：[同盘只读视图](#只读存储视图)的 A 用根卷目录，B 用同盘独立 HOME 分区；卷标识和布局由各自独立的 MRDROOT 计划指定。
+
+**仅靠这组开关不能取得来宾样本。** 构建和静态格式检查通过不等于取得独立部署核准。当前 `main` 的[部署入口](../src/boot/installed/main.c)未接入 `os_process_boot_credentials_v1`；即使另行核准交付，缺少[独占终端或受信认证后端](#部署授权与监督)时仍无法发布 init，不能据此测试挂载服务首读。
+
+[观测器](../src/kernel/installed_mount_trace.rs)仅跟踪挂载服务的 160 B 绑定和随后第一条 184 B 观察，各有独立期限。不跟踪 READY、周期读、设备服务或登录；不授予权限，也不注册凭据来源。只有 init 失败且已排空时，才可能追加一行 `INSTALLED QA: first mount`，后接八个十进制字段：
 
 | 字段 | 含义 |
 |---|---|

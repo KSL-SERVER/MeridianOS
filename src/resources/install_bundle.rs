@@ -13,6 +13,13 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
+// Name the compiled profile, not argv[0]. A strict packaging failure
+// must never direct the operator to the generic envelope tool.
+const TOOL: &str = if cfg!(mrd_pinned_programs) {
+    "mrd-installed-programs"
+} else {
+    "mrd-installed-root"
+};
 const RECORD: &str = "installed-root.v1";
 const SEALED: &str = "kernel.sealed";
 const PLAN_MAX: u64 = 512;
@@ -179,9 +186,9 @@ fn report(role: &str, receipt: Artifact) -> io::Result<()> {
 enum Action { Pack, Check, Seal, Verify(Artifact) }
 
 fn run() -> io::Result<()> {
-    let usage = || io::Error::other(
-        "usage: mrd-installed-root manifest < system.plan\n\
-         or: mrd-installed-root (pack|check|check-system|seal|verify BYTES SHA256|verify-system BYTES SHA256) < approved.plan");
+    let usage = || io::Error::other(format!(
+        "usage: {TOOL} manifest < system.plan\n\
+         or: {TOOL} (pack|check|check-system|seal|verify BYTES SHA256|verify-system BYTES SHA256) < approved.plan"));
     let args: Vec<_> = env::args_os().skip(1).take(4).collect();
     let (action, system) = match args.as_slice() {
         [cmd] if cmd == "manifest" => return system_package::create(),
@@ -225,7 +232,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("mrd-installed-root: {error}");
+            eprintln!("{TOOL}: {error}");
             ExitCode::FAILURE
         }
     }
