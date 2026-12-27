@@ -76,11 +76,17 @@ mod pair {
         // The enrolment snapshot contains the previous lease watermark,
         // possibly zero. A real reservation must still pass matches().
         pub(crate) fn topology(&self, record: &Deployment) -> bool {
+            let (s, d) = (&self.system, &self.data);
+            s.identity != 0 && d.identity != 0 && s.identity != d.identity &&
+                s.io_generation != 0 && d.io_generation != 0 && self.layout(record)
+        }
+
+        fn layout(&self, record: &Deployment) -> bool {
             let Some(h) = self.home else { return false; };
             let (s, d) = (&self.system, &self.data);
             if self.approval == 0 || self.scope != Scope::SeparateHome ||
                 !s.read_only || s.durable_flush || d.read_only || !d.durable_flush ||
-                s.route == d.route || s.identity == d.identity ||
+                s.route == d.route ||
                 self.root.volume() != record.root || Some(h.volume()) != record.home {
                 return false;
             }
@@ -97,8 +103,7 @@ mod pair {
             }
             for side in [Side::System, Side::Home] {
                 let m = self.drive(side);
-                if m.route == 0 || m.identity == 0 || m.io_generation == 0 ||
-                    m.sector_bytes != 512 || m.sectors < 68 { return false; }
+                if m.route == 0 || m.sector_bytes != 512 || m.sectors < 68 { return false; }
                 for (i, (p, kind)) in self.rows(side).enumerate() {
                     let Some(end) = p.end() else { return false; };
                     if !(1..=128).contains(&p.slot) || p.first < 34 || p.first % 8 != 0 ||
@@ -127,7 +132,17 @@ mod pair {
     }
 
     impl Site {
-        pub(crate) fn valid(&self) -> bool {
+        pub(crate) fn valid(&self) -> bool { self.check(Fence::topology) }
+
+        // The zero fields mean "not bound". This is NOT a valid Site.
+        #[cfg(os_home_pair_admission)]
+        pub(crate) fn unbound(&self) -> bool {
+            [&self.fence.system, &self.fence.data].iter().all(|d|
+                d.identity == 0 && d.io_generation == 0 && (0x10000..=0x1ffff).contains(&d.route))
+                && self.check(Fence::layout)
+        }
+
+        fn check(&self, topology: impl FnOnce(&Fence, &Deployment) -> bool) -> bool {
             #[cfg(os_home_pair_account)]
             if !self.account.valid() || self.account.directory.block >= self.fence.root.partition.blocks ||
                 self.account.record.block >= self.fence.root.partition.blocks ||
@@ -135,7 +150,7 @@ mod pair {
                 return false;
             }
             self.fence.lease < u64::MAX && Deployment::decode(&self.record).is_some_and(|r|
-                r.manifest.bytes == system_manifest::SIZE as u64 && self.fence.topology(&r))
+                r.manifest.bytes == system_manifest::SIZE as u64 && topology(&self.fence, &r))
         }
     }
 }

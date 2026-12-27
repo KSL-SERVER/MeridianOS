@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(all(os_pair_admission, not(os_pair_sources)))]
+compile_error!("queue admission requires both independent sources");
+
 // Deployment-only. Link two reviewed, independent Rust sources or
 // decline without opening a disk. No enrollment or stand-in ships here.
 #[cfg(any(not(os_installed_pair_review), os_installed_selection, os_installed_system,
@@ -23,14 +26,25 @@ unsafe fn review(info: *const c_void) -> *const c_char {
                         align_of::<A>() <= 16 && align_of::<A::Lock>() <= 16); }
     }
 
-    extern "C" {
-        fn os_disk_pair_prepare_v1() -> bool;
+    // Negotiation is NOT enrollment. Neither source receives comparison
+    // values or candidate bytes. The explicit admission profile requires
+    // both complete pre-commitments BEFORE any controller activation.
+    #[cfg(os_pair_admission)]
+    let transport = {
+        use meridian_provider::home_pair_watch::entry::system::admission::Admission;
+        let (Some(first), Some(second)) =
+            (meridian_pair_enrollment::plan_v1(), meridian_pair_custody::plan_v1())
+            else { return c"pair plans unavailable".as_ptr(); };
+        let Some(guard) = (unsafe { Admission::begin(first, second) }) else {
+            return c"pair controllers unavailable".as_ptr();
+        };
+        guard
+    };
+    #[cfg(not(os_pair_admission))]
+    {
+        extern "C" { fn os_disk_pair_prepare_v1() -> bool; }
+        if !unsafe { os_disk_pair_prepare_v1() } { return c"pair controllers unavailable".as_ptr(); }
     }
-
-    // Negotiation is NOT enrollment. The two trusted sources independently
-    // bind pre-approved physical devices to this boot's protected queue
-    // lifetimes. Neither receives any candidate bytes or comparison values.
-    if !unsafe { os_disk_pair_prepare_v1() } { return c"pair controllers unavailable".as_ptr(); }
     let Some(site): Option<&'static Site> = meridian_pair_enrollment::site_v1() else {
         return c"pair enrollment unavailable".as_ptr();
     };
@@ -38,6 +52,8 @@ unsafe fn review(info: *const c_void) -> *const c_char {
         return c"pair custody unavailable".as_ptr();
     };
     small(&owner);
+    #[cfg(os_pair_admission)]
+    if !transport.confirm(site) { return c"pair admission rejected".as_ptr(); }
     // SAFETY: original resident info, immutable Site, no callback outside
     // this BSP invocation. The external Authority must uphold physical
     // separation, expiry and actual exclusion through final guard drop.
@@ -50,6 +66,8 @@ unsafe fn review(info: *const c_void) -> *const c_char {
         current
     });
     slot.revoke();
+    #[cfg(os_pair_admission)]
+    let ok = transport.finish() && ok;
     if ok { core::ptr::null() } else { c"pair verification rejected".as_ptr() }
 }
 

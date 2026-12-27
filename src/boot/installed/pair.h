@@ -19,7 +19,26 @@
 /* Private synchronous BSP ABI. No lock, pointer or capability survives
  * review. Prepare negotiates only: the driver submits no sector requests
  * outside an independently authorized window. */
+#if OS_INSTALLED_PAIR_ADMISSION
+#if OS_INSTALLED_PAIR_ADMISSION != 1
+#error "invalid private transport admission profile"
+#endif
+/* Only static, opaque source identities are retained until retirement.
+ * The route and stamp arrays are in role order: system RO, HOME FLUSH.
+ * They never transport disk identifiers, ordinals or DMA/PIO handles. */
+struct os_pair_route_v1 { uint64_t route; uint32_t sectors, epoch; };
+struct os_pair_stamp_v1 { uint64_t identity, generation; };
+struct os_pair_routes_v1 { struct os_pair_route_v1 system, home; };
+struct os_pair_stamps_v1 { struct os_pair_stamp_v1 system, home; };
+bool os_disk_pair_admit_v1(const struct os_pair_routes_v1 *routes,
+                            const void *enrollment, const void *custody);
+bool os_disk_pair_issue_v1(const void *source, struct os_pair_stamps_v1 *out);
+bool os_disk_pair_confirm_v1(const struct os_pair_stamps_v1 *bound);
+/* True only when retiring an uninterrupted, confirmed admission. */
+bool os_disk_pair_retire_v1(void);
+#else
 bool os_disk_pair_prepare_v1(void);
+#endif
 const char *os_boot_pair_review_v1(const struct os_boot_info *info);
 
 #endif

@@ -10,6 +10,8 @@ pub use meridian_pair_reader::{AccountPin, Anchor};
 
 #[cfg(os_home_pair_owner)]
 pub mod owner;
+#[cfg(os_home_pair_admission)]
+pub mod admission;
 
 // Allow one pass over all eight files and one explicit recheck after
 // opening. Never turn this boot-time guard into a long-lived mount.

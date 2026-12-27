@@ -9,6 +9,9 @@
 #include <os/log.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#if OS_INSTALLED_PAIR_ADMISSION && OS_INSTALLED_PAIR_REVIEW != 1
+#error "queue admission requires the isolated dual-source review"
+#endif
 #if OS_INSTALLED_PAIR_REVIEW
 #include "../../boot/installed/pair.h"
 #include <os/scheduler.h>
@@ -146,6 +149,61 @@ static struct drive drives[OS_INSTALL_DISK_LIMIT];
 static struct drive *unit, *fixture, *local_disk;
 static struct drive *mounted;
 static unsigned found;
+
+#if OS_INSTALLED_PAIR_ADMISSION
+/* Only the controller owner can guarantee actual media exclusion.
+ * This bracket pins the activated queues, NOT the physical disks. */
+_Static_assert(sizeof(struct os_pair_routes_v1) == 32 &&
+               sizeof(struct os_pair_stamps_v1) == 32, "pair admission ABI");
+enum admission_phase { UNUSED, STARTING, ENROLLING, CLAIMING, CONFIRMING, ADMITTED, RETIRED };
+static struct {
+    enum admission_phase phase;
+    struct os_pair_routes_v1 routes;
+    struct os_pair_stamps_v1 stamps;
+    const void *enrollment, *custody;
+} admission;
+
+bool os_disk_pair_retire_v1(void) {
+    const bool complete = admission.phase == ADMITTED;
+    // Never reuse a published queue or unmap potentially active DMA.
+    // Only withdraw the admission and its borrowed source identities.
+    admission.phase = RETIRED;
+    admission.routes = (struct os_pair_routes_v1){0};
+    admission.stamps = (struct os_pair_stamps_v1){0};
+    admission.enrollment = admission.custody = NULL;
+    return complete;
+}
+
+static bool refuse_admission(void) {
+    os_disk_pair_retire_v1();
+    return false;
+}
+
+static uint64_t pair_route(const struct drive *d) {
+    const struct os_pci_function *f = &d->pci;
+    return 0x10000u | (uint32_t)f->bus << 8 | (uint32_t)f->device << 3 | f->function;
+}
+
+static bool expected_routes(void) {
+    const uint64_t a = pair_route(&drives[0]), b = pair_route(&drives[1]);
+    const uint64_t s = admission.routes.system.route, h = admission.routes.home.route;
+    return a != b && ((a == s && b == h) || (a == h && b == s));
+}
+
+static bool capture_queue(unsigned i, bool ro) {
+    const struct os_pair_route_v1 *r = ro ? &admission.routes.system : &admission.routes.home;
+    struct os_pair_stamp_v1 *s = ro ? &admission.stamps.system : &admission.stamps.home;
+    if (admission.phase != STARTING || s->identity || r->route != pair_route(unit) ||
+        r->sectors != unit->capacity || r->epoch != unit->epoch ||
+        !unit->identity || !pair_pins[i].generation) return false;
+    // Issued by probe_drive itself, never filled from an inventory,
+    // observer result or caller-supplied generation.
+    *s = (struct os_pair_stamp_v1){unit->identity, pair_pins[i].generation};
+    return true;
+}
+
+static bool admitted(void);
+#endif
 #if OS_VIRTIO_STATE_DIAG
 static bool probed;
 #endif
@@ -541,7 +599,13 @@ static bool probe_drive(unsigned index) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     unit->identity = ((uint64_t)hi << 32 | lo) ^ ((uint64_t)(index + 1) << 48);
+#if OS_INSTALLED_PAIR_ADMISSION
+    // Correlation within this boot only. RDTSC may repeat; no trust,
+    // freshness or secrecy follows from it. Never substitute an ordinal.
+    if (!capture_queue(index, media_read_only(unit))) return false;
+#else
     if (!unit->identity) unit->identity = index + 1;
+#endif
     if (media_read_only(unit)) {
         // Explicit reads only, never a fixture, blank target, settings
         // source or auto-mounted DATA provider. Do not probe for markers.
@@ -598,6 +662,9 @@ static bool probe_drive(unsigned index) {
 }
 
 bool os_disk_init_v1(void) {
+#if OS_INSTALLED_PAIR_ADMISSION
+    if (admission.phase != STARTING) return false;
+#endif
     /* A failed queue remains quarantined for the rest of this boot. */
 #if !OS_VIRTIO_STATE_DIAG
     static bool probed;
@@ -616,6 +683,10 @@ bool os_disk_init_v1(void) {
 #if OS_INSTALLED_PAIR_REVIEW
     if (found != 2 || drives[0].type != OS_INSTALL_DISK_VIRTIO ||
         drives[1].type != OS_INSTALL_DISK_VIRTIO) return false;
+#if OS_INSTALLED_PAIR_ADMISSION
+    // No reset or DMA on an unplanned route.
+    if (!expected_routes()) return false;
+#endif
 #endif
 #if OS_AHCI
     /* Append deterministic port order after Virtio to preserve existing vdN
@@ -1431,6 +1502,9 @@ static bool still_held(void) {
     if (!w || w->lost) return false;
     w->lost = true;
     if (!w->held(w->owner)) return false;
+#if OS_INSTALLED_PAIR_ADMISSION
+    if (!admitted()) return false;
+#endif
     w->lost = false;
     return true;
 }
@@ -1442,6 +1516,9 @@ bool os_disk_installed_pair_step_v1(os_pair_held_v1 held, const void *owner,
     active_window = &window;
     const bool ok = still_held() && step(context) && still_held();
     active_window = NULL;
+#if OS_INSTALLED_PAIR_ADMISSION
+    if (!ok) return refuse_admission();
+#endif
     return ok;
 }
 #endif
@@ -1809,6 +1886,9 @@ static bool pair_link(unsigned i, struct os_installed_pair_link_v1 *out) {
 bool os_disk_installed_pair_links_v1(struct os_installed_pair_links_v1 *out) {
     if (!out || (uintptr_t)out % _Alignof(struct os_installed_pair_links_v1)) return false;
     *out = (struct os_installed_pair_links_v1){0};
+#if OS_INSTALLED_PAIR_ADMISSION
+    if (admission.phase == UNUSED || admission.phase == RETIRED) return false;
+#endif
     if (os_disk_live_v1() || found != 2 || fixture || local_disk || mounted || editing) return false;
 #if OS_SHELL_INSTALLER
     if (transaction) return false;
@@ -1824,7 +1904,64 @@ bool os_disk_installed_pair_links_v1(struct os_installed_pair_links_v1 *out) {
     return ok;
 }
 
-#if OS_INSTALLED_PAIR_REVIEW
+#if OS_INSTALLED_PAIR_ADMISSION
+static bool current_pair(void) {
+    struct os_installed_pair_links_v1 now;
+    if (!os_disk_installed_pair_links_v1(&now)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct os_installed_pair_link_v1 *l = &now.links[i];
+        const bool ro = l->capabilities == OS_BLOCK_CAP_READ_ONLY_V1;
+        const struct os_pair_route_v1 *r = ro ? &admission.routes.system : &admission.routes.home;
+        const struct os_pair_stamp_v1 *s = ro ? &admission.stamps.system : &admission.stamps.home;
+        if (r->route != l->route || r->sectors != l->sectors || r->epoch != l->epoch ||
+            s->identity != l->identity || s->generation != l->io_generation) return false;
+    }
+    return true;
+}
+
+static bool admitted(void) {
+    return admission.phase == ADMITTED && current_pair();
+}
+
+bool os_disk_pair_admit_v1(const struct os_pair_routes_v1 *routes,
+                            const void *enrollment, const void *custody) {
+    if (admission.phase != UNUSED || !routes ||
+        (uintptr_t)routes % _Alignof(struct os_pair_routes_v1) ||
+        !enrollment || !custody || enrollment == custody || !os_scheduler_service_context_v1())
+        return refuse_admission();
+    admission.phase = STARTING;
+    admission.routes = *routes;
+    admission.enrollment = enrollment;
+    admission.custody = custody;
+    if (!os_disk_init_v1() || !current_pair()) return refuse_admission();
+    admission.phase = ENROLLING;
+    return true;
+}
+
+bool os_disk_pair_issue_v1(const void *source, struct os_pair_stamps_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_pair_stamps_v1)) return refuse_admission();
+    *out = (struct os_pair_stamps_v1){0};
+    const bool first = admission.phase == ENROLLING;
+    if ((!first && admission.phase != CLAIMING) ||
+        source != (first ? admission.enrollment : admission.custody) ||
+        !os_scheduler_service_context_v1() || !current_pair()) return refuse_admission();
+    *out = admission.stamps;
+    admission.phase = first ? CLAIMING : CONFIRMING;
+    return true;
+}
+
+bool os_disk_pair_confirm_v1(const struct os_pair_stamps_v1 *bound) {
+    if (admission.phase != CONFIRMING || !bound ||
+        (uintptr_t)bound % _Alignof(struct os_pair_stamps_v1) ||
+        bound->system.identity != admission.stamps.system.identity ||
+        bound->system.generation != admission.stamps.system.generation ||
+        bound->home.identity != admission.stamps.home.identity ||
+        bound->home.generation != admission.stamps.home.generation ||
+        !os_scheduler_service_context_v1() || !current_pair()) return refuse_admission();
+    admission.phase = ADMITTED;
+    return true;
+}
+#elif OS_INSTALLED_PAIR_REVIEW
 bool os_disk_pair_prepare_v1(void) {
     struct os_installed_pair_links_v1 links;
     return os_scheduler_service_context_v1() && os_disk_init_v1() &&
