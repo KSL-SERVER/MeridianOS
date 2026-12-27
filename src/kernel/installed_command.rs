@@ -307,6 +307,8 @@ unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams:
 }
 
 fn wait(g: &mut Guard, plan: &Plan) -> Result<u64, u32> {
+    #[cfg(os_installed_command_trace)]
+    let mut woke = false;
     loop {
         let (m,_) = leader(g).ok_or(wire::DENIED)?;
         let (i, r) = g.store().slots.iter_mut().enumerate().find(|(_, r)|
@@ -319,16 +321,28 @@ fn wait(g: &mut Guard, plan: &Plan) -> Result<u64, u32> {
                 0x102 | NO_RETURN if r.value == 0 => wire::TERMINATED,
                 _ => return Err(wire::UNAVAILABLE),
             };
+            // Do not credit a deferred cleanup, a polling WAIT, or a
+            // successful retry after cancellation as an observed wake.
+            #[cfg(os_installed_command_trace)]
+            let observed = if plan.deadline == wire::FOREVER && r.space == 0 &&
+                reason == wire::EXITED && r.value == 0 {
+                r.usage.switched().map(|switched| switched && woke)
+            } else { None };
             if !crate::release(i, r) { return Err(wire::RETRY); }
             let result = (u64::from(reason) << 32) | u64::from(r.value);
             *r = crate::EMPTY;
+            #[cfg(os_installed_command_trace)]
+            super::ipc::trace::collected(g, m, plan.subject, observed);
             #[cfg(os_installed_output)]
             super::output::collected(g, m, plan.subject, result);
             return Ok(result);
         }
         if plan.deadline == 0 { return Err(wire::AGAIN); }
         match unsafe { crate::os_thread_park_v1(crate::key(i), plan.deadline) } {
-            crate::PARK_WAKE => (),
+            crate::PARK_WAKE => {
+                #[cfg(os_installed_command_trace)]
+                { woke = true; }
+            }
             crate::PARK_TIMEOUT => return Err(wire::TIMEOUT),
             crate::PARK_CANCEL => return Err(wire::CANCELLED),
             _ => return Err(wire::DENIED),

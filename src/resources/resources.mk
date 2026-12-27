@@ -125,6 +125,17 @@ else ifneq ($(INSTALLED_PS2),0)
 $(error INSTALLED_PS2 must be 0 or 1)
 endif
 
+# One fixed boot-log observation, only in a protected deployment build.
+# Neither the C ABI, the Live kernel nor any user program can select it.
+INSTALLED_COMMAND_TRACE ?= 0
+ifeq ($(INSTALLED_COMMAND_TRACE),1)
+ifneq ($(INSTALLED_COMMAND_IPC)$(INSTALLED_PS2),11)
+$(error INSTALLED_COMMAND_TRACE=1 requires INSTALLED_COMMAND_IPC=1 and INSTALLED_PS2=1)
+endif
+else ifneq ($(INSTALLED_COMMAND_TRACE),0)
+$(error INSTALLED_COMMAND_TRACE must be 0 or 1)
+endif
+
 ifeq ($(EARLY_ELF)$(EARLY_RUN),10)
 MRD_BOOT := $(MRD_INSTALL)/boot
 MRD_BOOT_CODEC := $(MRD_BOOT)/libmeridian_installed_root.rlib
@@ -231,6 +242,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
                        $(if $(filter 1,$(NATIVE_STREAMS)),src/kernel/installed_session.rs) \
                        $(if $(filter 1,$(INSTALLED_COMMAND)),src/kernel/installed_command.rs) \
                        $(if $(filter 1,$(INSTALLED_COMMAND_IPC)),src/kernel/installed_command_ipc.rs src/kernel/installed_command_ipc.h) \
+                       $(if $(filter 1,$(INSTALLED_COMMAND_TRACE)),src/kernel/installed_command_trace.rs) \
                        $(if $(filter 1,$(INSTALLED_OUTPUT)),src/kernel/installed_output.rs src/kernel/installed_output.h) \
                        src/kernel/installed_children.rs src/kernel/installed_child_io.rs \
                        src/kernel/installed_storage_ipc.rs src/kernel/installed_authority.rs \
@@ -243,6 +255,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
 	MERIDIAN_NATIVE_PARENT='$(abspath $(BUILD)/native-parent.elf)' \
 	MERIDIAN_NATIVE_CHILD='$(abspath $(BUILD)/native-child.elf)' \
 	$(RUSTC) $(MRD_INIT_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
+	    $(if $(filter 1,$(INSTALLED_COMMAND_TRACE)),--cfg os_installed_command_trace) \
 	    $(if $(filter 1,$(NATIVE_WAIT_DIAG)),--cfg os_native_wait_diag) \
 	    $(if $(filter 1,$(NATIVE_SESSIONS)),--cfg os_native_sessions) $< -o $@
 $(MRD_BOOT)/space.obj: src/kernel/user_space.rs src/kernel/init_values.rs \

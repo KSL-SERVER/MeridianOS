@@ -271,6 +271,14 @@ pub(super) struct Usage { timer: u64, resumed: u64, preempted: u64, calls: u64 }
 #[cfg(os_native_gate)]
 impl Usage {
     pub(super) const EMPTY: Self = Self { timer: 0, resumed: 0, preempted: 0, calls: 0 };
+
+    #[cfg(os_installed_command_trace)]
+    pub(crate) fn switched(self) -> Option<bool> {
+        // INFO, PID, SEND, CLOSE, EXIT are the shortest eligible sequence.
+        (self.preempted <= self.timer && self.timer < u64::MAX &&
+            self.resumed == self.timer && (5..u64::MAX).contains(&self.calls))
+            .then_some(self.preempted != 0)
+    }
 }
 
 #[cfg(os_native_gate)]
@@ -323,6 +331,10 @@ pub(super) mod builtin {
         if !r.executable() { invariant(); }
         let mut frame = layout.first_frame();
         let mut pending_timer = false;
+        #[cfg(os_installed_command_trace)]
+        use crate::native_sessions::pty::installed::ipc::trace;
+        #[cfg(os_installed_command_trace)]
+        let mut previous = None;
         drop(g);
         loop {
             let mut g = guard();
@@ -348,6 +360,10 @@ pub(super) mod builtin {
                 drop(g);
                 stop(UNAVAILABLE);
             }
+            // Process a completed call only on its original stack, after
+            // rechecking the exact task, mapping and session. No extra guard.
+            #[cfg(os_installed_command_trace)]
+            if let Some(done) = previous.take() { trace::returned(&mut g, done); }
             // No store borrow across execution. The guard pins this worker
             // until the HAL returns and the manager revokes activation.
             let result = os_user_space_native_turn_v1(space, task, &mut frame);
@@ -364,7 +380,13 @@ pub(super) mod builtin {
             }
             drop(g); // an expired user turn can dispatch here, never on RSP0
             match result {
-                native_frame::CALL => frame.reply(dispatch(frame.words(), true)),
+                native_frame::CALL => {
+                    let call = frame.words();
+                    let result = dispatch(call, true);
+                    #[cfg(os_installed_command_trace)]
+                    if shell || command { previous = Some(trace::Completed::new(call, result)); }
+                    frame.reply(result);
+                }
                 native_frame::INTERRUPT | native_frame::TIMER => (),
                 native_frame::FAULT => stop(FAULT),
                 _ => stop(UNAVAILABLE),

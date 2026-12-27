@@ -487,7 +487,17 @@ pub extern "C" fn os_process_poll_v1() -> bool {
     #[cfg(os_native_streams)]
     native_sessions::pty::poll(&mut g);
     let task = unsafe { os_scheduler_process_collect_v1() };
-    if task == 0 { return false; }
+    if task == 0 {
+        #[cfg(os_installed_command_trace)]
+        {
+            // Only consume a report under the guard of the existing PTY
+            // refresh. Log off guard, never call an issuer a second time.
+            let report = native_sessions::pty::installed::ipc::trace::after_refresh(&mut g);
+            drop(g);
+            if let Some(message) = report { message.log(); }
+        }
+        return false;
+    }
     let s = g.store();
     let Some((i, r)) = s.slots.iter_mut().enumerate().find(|(_, r)| r.task == task)
         else { invariant(); };

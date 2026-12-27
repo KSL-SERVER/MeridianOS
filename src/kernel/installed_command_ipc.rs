@@ -7,6 +7,10 @@ use crate::{native_delivery as io, native_sessions::CHILDREN,
     native_values::{wire, Plan}, Principal};
 use core::{ffi::c_void, ptr};
 
+#[cfg(os_installed_command_trace)]
+#[path = "installed_command_trace.rs"]
+pub(crate) mod trace;
+
 type Allow = unsafe extern "C" fn(session: u64, view: u64) -> bool;
 extern "C" {
     fn os_ipc_open_v1(owner: u64) -> Principal;
@@ -38,11 +42,15 @@ pub(super) struct Locals { delegate: u64, inbox: u64 }
 pub(in crate::native_sessions) struct State {
     allow: Option<Allow>, parent: Owner, session: u64, pty: u64,
     locals: Locals, writer: Option<Writer>, pipe: Option<Pipe>,
+    #[cfg(os_installed_command_trace)]
+    trace: trace::Observation,
 }
 impl State {
     pub(super) const EMPTY: Self = Self {
         allow: None, parent: Owner::NONE, session: 0, pty: 0,
         locals: Locals { delegate: 0, inbox: 0 }, writer: None, pipe: None,
+        #[cfg(os_installed_command_trace)]
+        trace: trace::Observation::NEW,
     };
 
     fn belongs(&self, m: Member) -> bool {
@@ -54,7 +62,10 @@ impl State {
     pub(super) fn bind(&mut self, parent: Owner, session: u64, pty: u64, locals: Option<Locals>) {
         if self.parent != Owner::NONE { invariant(); }
         if let Some(locals) = locals {
-            *self = Self { allow: self.allow, parent, session, pty, locals, ..Self::EMPTY };
+            *self = Self { allow: self.allow, parent, session, pty, locals,
+                #[cfg(os_installed_command_trace)]
+                trace: self.trace.retired(),
+                ..Self::EMPTY };
         }
     }
 
@@ -63,7 +74,10 @@ impl State {
     pub(super) fn revoke(&mut self) {
         if let Some(w) = self.writer { wake(w.child.task, false); }
         if self.parent != Owner::NONE { wake(self.parent.task, false); }
-        *self = Self { allow: self.allow, ..Self::EMPTY };
+        *self = Self { allow: self.allow,
+            #[cfg(os_installed_command_trace)]
+            trace: self.trace.retired(),
+            ..Self::EMPTY };
     }
 
     fn close_send(&mut self) {
@@ -194,6 +208,8 @@ impl Prepared {
         if s.writer.is_some() || s.pipe.is_some() { invariant(); }
         s.pipe = Some(self.0);
         s.writer = Some(self.1);
+        #[cfg(os_installed_command_trace)]
+        s.trace.published(self.1);
     }
 }
 
