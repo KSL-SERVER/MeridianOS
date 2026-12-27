@@ -307,3 +307,13 @@ impl<'a> Service<'a> {
         Ok(Status::Locked(name))
     }
 }
+
+#[cfg(os_ext4_first_claims)]
+impl Record {
+    /// Canonical locked bytes only. Never issues or authenticates a claim.
+    pub fn reservation(deployment: Deployment, view: View, name: Name, claim: NonZeroU64)
+                       -> Result<Self> {
+        deployment.validate(view)?;
+        Ok(Self::encode(deployment, name, claim))
+    }
+}

@@ -297,3 +297,6 @@ pub fn execute<T: Authorized>(io: &mut T, view: &View, cmd: &Command<'_>, work: 
     work.clear();
     result
 }
+
+#[cfg(os_ext4_first_claims)]
+pub mod claims;

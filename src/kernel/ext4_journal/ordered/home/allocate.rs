@@ -299,3 +299,15 @@ pub(super) fn verifier(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Reques
     }
     create(v, volume, p, op, Owner::Catalogue, batch)
 }
+
+// The caller has validated the entire append-only prefix on a distinct
+// control volume. This is never an ordinary HOME or /accounts operation.
+#[cfg(os_ext4_first_claims)]
+pub(super) fn claim(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Request<'_>,
+                    batch: &mut Batch) -> Check<Plan> {
+    if volume.sequence == u32::MAX || p.number != 12 || p.home.is_some() || p.found.is_some() ||
+        (p.dir.uid, p.dir.gid, p.dir.mode, p.dir.links) != (0, 0, 0o700, 2) ||
+        !matches!(op.entry, Entry::File { name, bytes } if bytes.len() == 120 &&
+            name.len() == 2 && name.iter().all(u8::is_ascii_digit)) { return Err(Identity); }
+    create(v, volume, p, op, Owner::Catalogue, batch)
+}

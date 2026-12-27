@@ -333,3 +333,7 @@ pub fn run<T: Owner>(owner: &mut T, expected: Deployment, action: Action, work: 
         },
     }
 }
+
+#[cfg(os_ext4_first_claims)]
+#[path = "offline_v1/claims.rs"]
+pub mod claims;
