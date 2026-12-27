@@ -25,6 +25,15 @@ RES_RULES := Makefile src/resources/resources.mk
 
 # D-029: separate deployment build. Neither Live nor root-stage selects
 # these objects or implicitly puts them on an ESP.
+INSTALLED_DEFAULTS ?= 0
+ifeq ($(INSTALLED_DEFAULTS),1)
+ifneq ($(EARLY_ELF)$(EARLY_RUN)$(EXT4_PROBE),101)
+$(error INSTALLED_DEFAULTS=1 requires EARLY_ELF=1 EARLY_RUN=0 EXT4_PROBE=1)
+endif
+else ifneq ($(INSTALLED_DEFAULTS),0)
+$(error INSTALLED_DEFAULTS must be 0 or 1)
+endif
+
 INSTALLED_COMMAND ?= 0
 override MRD_COMMAND_RUST :=
 override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh/mrdsh
@@ -169,6 +178,8 @@ MRD_BOOT_SYSTEM :=
 ifeq ($(EXT4_PROBE),1)
 # Keep the read-only D-029 transport and its restricted module catalog
 # out of ordinary / Live builds, even when built in the same invocation.
+# Recheck the C and Rust sides when switching the deployment profile.
+$(MRD_BOOT)/main.obj: private CFLAGS += -DOS_INSTALLED_DEFAULTS=$(INSTALLED_DEFAULTS)
 MRD_BOOT_C += $(MRD_BOOT)/storage.obj $(MRD_BOOT)/modules.obj
 MRD_BOOT_REPLACED += $(BUILD)/obj/src/arch/x86_64/virtio_blk.c.obj $(BUILD)/obj/src/kernel/module_services.c.obj \
                      $(BUILD)/obj/src/kernel/ext4_probe.rs.obj $(BUILD)/obj/src/kernel/vfs_read.rs.obj
@@ -315,7 +326,7 @@ endif
 endif
 MRD_BOOT_HASH := $(addprefix $(BUILD)/obj/src/vendor/bearssl/,dec32be.c.obj enc32be.c.obj sha2small.c.obj notice.S.obj)
 DEPS += $(MRD_BOOT_C:.obj=.d) $(MRD_BOOT_HASH:.obj=.d)
-$(MRD_BOOT)/main.obj: src/boot/installed/main.c $(VERSION_HEADER)
+$(MRD_BOOT)/main.obj: src/boot/installed/main.c $(VERSION_HEADER) $(if $(filter 1,$(EXT4_PROBE)),mrd-program-force)
 $(MRD_BOOT)/reader.obj: src/boot/installed/reader.c $(VERSION_HEADER)
 $(MRD_BOOT)/slot.obj: src/resources/installed_slot.c
 $(MRD_BOOT_C): $(SHELL_CONFIG) $(RES_RULES)
@@ -337,6 +348,7 @@ $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selec
 	$(if $(filter 1,$(EXT4_PROBE)),$(mrd_program_pins)) \
 	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes \
 	    $(if $(filter 1,$(EXT4_PROBE)),--cfg os_installed_selection) $(MRD_COMMAND_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) \
+	    $(if $(filter 1,$(INSTALLED_DEFAULTS)),--cfg os_installed_defaults) \
 	    $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 111,$(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS)),--cfg os_installed_broker) \
 	    $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),--cfg os_installed_mount_trace) \
@@ -346,8 +358,6 @@ ifeq ($(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS),111)
 # The files option is deployment-only, not an ordinary shell setting.
 $(MRD_BOOT)/reader.obj: private CFLAGS += $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),-DOS_INSTALLED_LOGIN_FILES=1)
 $(MRD_BOOT)/reader.obj $(MRD_BOOT)/ext4-system.obj: mrd-program-force
-# Recheck the private entry even when only the deployment option changes.
-$(MRD_BOOT)/main.obj: mrd-program-force
 # Switching the optional command profile must not reuse incompatible
 # visitor buffers, reservations or maps, even in the same build directory.
 $(MRD_BOOT)/scheduler.obj $(MRD_BOOT)/space.obj: mrd-program-force

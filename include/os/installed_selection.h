@@ -105,6 +105,22 @@ const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected
 const char *os_boot_publish_root_v1(const struct os_boot_info *info,
                                    const struct os_installed_candidates_v1 *selected);
 
+#if OS_INSTALLED_DEFAULTS
+#include <os/config.h>
+
+/* Deployment-only, serialized BSP. A detached observation of the fixed
+ * MRDSYS defaults file, not the maintenance provider or its revision.
+ * All zero when unavailable. Query again for the current mounted view;
+ * neither its boot-local number nor this value is a permission. */
+struct os_installed_defaults_v1 {
+    uint64_t view;
+    uint32_t locale, reserved;
+    uint8_t hostname[OS_CONFIG_HOST_BYTES];
+};
+struct os_installed_defaults_v1 os_boot_defaults_v1(void);
+uint64_t os_installed_defaults_view_v1(void);
+#endif
+
 /* Only a boot observation of the mounted root. Bits are 1 << (MRDSYS
  * file role - 1). These values are not executable or transferable. */
 enum {

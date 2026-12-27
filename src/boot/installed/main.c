@@ -17,6 +17,22 @@
 #include "../../kernel/slab.h"
 
 #if !OS_INSTALLED_PAIR_REVIEW
+#if OS_INSTALLED_DEFAULTS
+#include <os/config_text.h>
+
+/* Only inspect_namespace can fill this once, before any other tasks
+ * start. Never copy a maintenance default into a deployed observation. */
+static struct os_installed_defaults_v1 installed;
+extern int32_t os_vfs_open_installed_v1(uint64_t, uint32_t, const char *, uint32_t,
+                                        struct os_vfs_opened_v1 *);
+
+struct os_installed_defaults_v1 os_boot_defaults_v1(void) {
+    if (os_scheduler_service_context_v1() && installed.view &&
+        installed.view == os_installed_defaults_view_v1()) return installed;
+    return (struct os_installed_defaults_v1){0};
+}
+#endif
+
 /* Consume the actual mounted namespace, not the partition probe or its
  * scratch copies. No paths returned by readdir are opened or logged. */
 enum { BOOT_OWNER = 1 };
@@ -43,11 +59,20 @@ static bool directory_count(const struct os_vfs_module_v1 *vfs, const char *path
     return true;
 }
 
+struct public_file {
+    uint32_t bytes;
+#if OS_INSTALLED_DEFAULTS
+    bool valid;
+    struct os_config_settings_v1 settings;
+#endif
+};
+
 // The optional public message of the day is outside MRDSYS. Do not
 // interpret it, grant it authority, print its contents or open home files.
 static bool read_public(const struct os_vfs_module_v1 *vfs, const char *path, uint32_t length,
-                        uint32_t *read, uint8_t *digest) {
+                        struct public_file *out, uint8_t *digest) {
     struct os_vfs_opened_v1 file;
+    uint32_t *read = &out->bytes;
     *read = 0;
     const int32_t rc = vfs->open_path(BOOT_OWNER, OS_VFS_OPEN_READ_V1, path, length, &file);
     if (rc != OS_VFS_OK) return digest && rc == OS_VFS_NOT_FOUND;
@@ -59,7 +84,17 @@ static bool read_public(const struct os_vfs_module_v1 *vfs, const char *path, ui
         !st.uid && !st.gid && (st.mode == 0644 || (digest && st.mode == 0444)) &&
         vfs->read(BOOT_OWNER, file.token, 0, bytes, file.size, read) == OS_VFS_OK && *read == file.size;
     if (ok && digest) ok = os_installed_sha256_v1(bytes, *read, digest);
-    return vfs->close(BOOT_OWNER, file.token) == OS_VFS_OK && ok;
+    if (vfs->close(BOOT_OWNER, file.token) != OS_VFS_OK || !ok) return false;
+#if OS_INSTALLED_DEFAULTS
+    // This is the complete file read through the published namespace.
+    // Parse only the fixed defaults read, never the optional motd.
+    if (!digest) {
+        out->valid = *read <= OS_CONFIG_TEXT_MAX_V1 &&
+            os_config_text_parse_v1(bytes, *read, &out->settings) == OS_CONFIG_OK &&
+            os_config_hostname_length_v1(out->settings.hostname);
+    }
+#endif
+    return true;
 }
 
 static bool inspect_namespace(bool separate) {
@@ -69,19 +104,48 @@ static bool inspect_namespace(bool separate) {
         return false;
     const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
     static const char defaults[] = "/etc/meridian/defaults.conf", motd[] = "/etc/motd";
-    uint32_t root, home, bytes, message;
+    uint32_t root, home;
+    struct public_file config, message;
     uint8_t digest[32];
+#if OS_INSTALLED_DEFAULTS
+    const uint64_t view = os_installed_defaults_view_v1();
+    // Same deployment-specific VFS prefix as the program reader.
+    if (!view || installed.view || !vfs || vfs->abi.version != OS_MODULE_ABI_V1 ||
+        vfs->abi.size != offsetof(struct os_vfs_module_v1, write_file_path) ||
+        vfs->open_path != os_vfs_open_installed_v1 || !vfs->read || !vfs->stat_snapshot ||
+        !vfs->close || !vfs->open_dir_path || !vfs->read_dir_entry || !vfs->close_dir) {
+        (void)os_module_release_v1(ref.token);
+        return false;
+    }
+#endif
     bool ok = directory_count(vfs, "/", 1, &root) && directory_count(vfs, "/home", 5, &home) &&
-              read_public(vfs, defaults, sizeof defaults - 1, &bytes, NULL) &&
+              read_public(vfs, defaults, sizeof defaults - 1, &config, NULL) &&
               read_public(vfs, motd, sizeof motd - 1, &message, digest);
     if (os_module_release_v1(ref.token) != OS_MODULE_OK || !ok) return false;
+#if OS_INSTALLED_DEFAULTS
+    // Both lookups performed their normal media and inventory checks.
+    // Also require the original namespace around this one publication.
+    if (view != os_installed_defaults_view_v1()) return false;
+    if (config.valid) {
+        struct os_installed_defaults_v1 value = {.view = view, .locale = config.settings.locale};
+        for (size_t i = 0; i < sizeof value.hostname; ++i) value.hostname[i] = config.settings.hostname[i];
+        installed = value;
+        if (os_boot_defaults_v1().view != view) {
+            installed = (struct os_installed_defaults_v1){0};
+            return false;
+        }
+        os_log("INSTALLED: ROOT defaults v1 available; no user delivery\n");
+    } else {
+        os_log("INSTALLED: ROOT defaults unavailable; no fallback\n");
+    }
+#endif
     os_log("INSTALLED: VFS unique / published; read-only ext4\n");
     os_log("INSTALLED: VFS / ext4 RO entries="); os_log_uint(root);
     os_log(separate ? " /home HOME ext4 RO entries=" : " /home ROOT directory entries=");
     os_log_uint(home); os_log("\n");
-    os_log("INSTALLED: VFS defaults.conf bytes="); os_log_uint(bytes); os_log("\n");
-    if (message) {
-        os_log("INSTALLED: VFS /etc/motd bytes="); os_log_uint(message); os_log(" sha256=\n");
+    os_log("INSTALLED: VFS defaults.conf bytes="); os_log_uint(config.bytes); os_log("\n");
+    if (message.bytes) {
+        os_log("INSTALLED: VFS /etc/motd bytes="); os_log_uint(message.bytes); os_log(" sha256=\n");
         digest_line(digest);
     }
     return true;

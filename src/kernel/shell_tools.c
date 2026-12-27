@@ -12,7 +12,7 @@
 #if OS_TIME_ZONES
 #include <os/time_zones.h>
 #endif
-#include <os/config.h>
+#include <os/config_text.h>
 #include <os/edu_msi.h>
 #include <os/rp_msix.h>
 #include <os/module_services.h>
@@ -279,20 +279,6 @@ struct shell_hostname {
     char name[OS_CONFIG_HOST_BYTES];
 };
 
-#if OS_CONFIG_SNAPSHOT
-static size_t hostname_length(const uint8_t name[OS_CONFIG_HOST_BYTES]) {
-    size_t n = 0;
-    while (n < OS_CONFIG_HOST_BYTES && name[n]) {
-        const uint8_t c = name[n++];
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return 0;
-    }
-    if (!n || n == OS_CONFIG_HOST_BYTES || name[0] == '-' || name[n - 1] == '-') return 0;
-    for (size_t i = n + 1; i < OS_CONFIG_HOST_BYTES; ++i)
-        if (name[i]) return 0;
-    return n;
-}
-#endif
-
 static const char *shell_hostname(struct shell_hostname *host) {
     if (host->value) return host->value;
     host->value = "meridian";
@@ -311,7 +297,7 @@ static const char *shell_hostname(struct shell_hostname *host) {
                            (struct os_config_snapshot_v1){0};
     if (os_module_release_v1(ref.token) != OS_MODULE_OK ||
         snapshot.status != OS_CONFIG_OK || !snapshot.generation) return host->value;
-    const size_t n = hostname_length(snapshot.hostname);
+    const size_t n = os_config_hostname_length_v1(snapshot.hostname);
     if (!n) return host->value;
     for (size_t i = 0; i <= n; ++i) host->name[i] = (char)snapshot.hostname[i];
     host->value = host->name;

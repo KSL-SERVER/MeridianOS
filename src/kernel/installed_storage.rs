@@ -26,6 +26,14 @@ impl Generation {
     }
 }
 
+// Snapshot liveness, not a new device observation. The publication and
+// its retirement share this lock; a busy or retired view is unavailable.
+#[cfg(os_installed_defaults)]
+#[unsafe(no_mangle)]
+pub extern "C" fn os_installed_defaults_view_v1() -> u64 {
+    super::exclusive(0, |s| s.mounted.as_ref().map_or(0, |m| m.generation.view))
+}
+
 #[repr(C)]
 struct Geometry {
     units: u64, capacity: u64, ordinal: u32, known: u32, flags: u32, request: u32,
