@@ -93,7 +93,7 @@ static void report(void *context, uint64_t error, const struct msh_command_v1 *c
 #endif
 }
 
-uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
+static uint32_t run(const Entry *entry, uint32_t bytes)
 {
     struct msh_ops_v1 ops;
     meridian_memset_v1(&ops, 0, sizeof ops);
@@ -186,4 +186,13 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
         default: diagnostic(error, STOPPED); return 125;
         }
     }
+}
+
+uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
+{
+    uint32_t result = run(entry, bytes);
+    /* This one-shot entry cannot resume after a fatal input or prompt
+     * error. Forget its history without resetting pending resources. */
+    meridian_memset_v1(&session.history, 0, sizeof session.history);
+    return result;
 }

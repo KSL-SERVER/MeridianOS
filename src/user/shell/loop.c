@@ -38,6 +38,12 @@ static void fields(const uint8_t *block, size_t skip, Field *dst, size_t count)
     }
 }
 
+static int equal(Field f, const char *word, size_t n)
+{
+    return f.length == n && !meridian_memcmp_v1(f.data, word, n);
+}
+#define IS(f, word) equal((f), (word), sizeof(word) - 1)
+
 static uint32_t start(Session *s, const struct msh_ops_v1 *ops,
                       const struct meridian_native_entry_v1 *entry, uint32_t bytes,
                       int streams_only)
@@ -98,6 +104,13 @@ static uint32_t start(Session *s, const struct msh_ops_v1 *ops,
     if (meridian_start_pack_v1(s->env, sizeof s->env, NULL, 0, env, first.envc).status)
         return MSH_START_ENTRY_V1;
     s->envc = first.envc;
+    /* Only an explicit -i requests interactive input. Never infer this
+     * from the streams, the budget, or a later echo-mode change. */
+    if (first.argc > 1) {
+        Field mode;
+        fields(block, 1, &mode, 1);
+        s->history.interactive = IS(mode, "-i");
+    }
     s->ops = *ops;
     s->streams = entry->handles;
 #ifdef MRD_INSTALLED_OUTPUT
@@ -137,12 +150,6 @@ static void fail(Session *s, uint32_t code, uint32_t problem, uint64_t detail)
     s->command.problem = problem;
     s->command.detail = detail;
 }
-
-static int equal(Field f, const char *word, size_t n)
-{
-    return f.length == n && !meridian_memcmp_v1(f.data, word, n);
-}
-#define IS(f, word) equal((f), (word), sizeof(word) - 1)
 
 static size_t key_length(Field f)
 {
@@ -234,49 +241,23 @@ static int redirect(Session *s, struct target t)
     return s->writer != 0;
 }
 
-/* Expanded or quoted data must not unexpectedly switch PTY echo off. */
-static int literal_switch(const Session *s, Field value)
+/* Only for the already matched "echo on", "echo off" and "history".
+ * Before a parsed redirect their source must contain nothing but literal
+ * lowercase words and separators: no quoting, escapes or expansion. */
+static int literal_builtin(const Session *s)
 {
-    size_t i = 0;
-    while (i < s->used && (s->line[i] == ' ' || s->line[i] == '\t')) ++i;
-    if (s->used - i < 5 || meridian_memcmp_v1(s->line + i, "echo", 4)) return 0;
-    i += 4;
-    if (s->line[i] != ' ' && s->line[i] != '\t') return 0;
-    while (i < s->used && (s->line[i] == ' ' || s->line[i] == '\t')) ++i;
-    if (value.length > s->used - i || meridian_memcmp_v1(s->line + i, value.data, value.length))
-        return 0;
-    i += value.length;
-    return i == s->used || s->line[i] == ' ' || s->line[i] == '\t';
+    for (size_t i = 0; i < s->used; ++i) {
+        uint8_t c = s->line[i];
+        if (c == '>') break;
+        if (c != ' ' && c != '\t' && (c < 'a' || c > 'z')) return 0;
+    }
+    return 1;
 }
 
-static void echo(Session *s, Field *args, size_t argc, struct target t)
+static void write_output(Session *s, size_t n)
 {
-    if (argc == 2 && (IS(args[1], "on") || IS(args[1], "off")) && literal_switch(s, args[1])) {
-        if (t.mode) {
-            fail(s, 2, MSH_SYNTAX_V1, 0);
-            return;
-        }
-        if (!s->ops.set_echo) {
-            fail(s, 1, MSH_ECHO_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
-            return;
-        }
-        uint64_t err = s->ops.set_echo(s->ops.context, s->streams.input, IS(args[1], "on"));
-        if (err) fail(s, 1, MSH_ECHO_V1, err);
-        return;
-    }
-    if (!redirect(s, t)) return;
     const uint64_t out = s->writer ? s->writer : s->streams.output;
-    const size_t first = argc > 1 && IS(args[1], "--") ? 2 : 1;
-    /* argc length words in the validated block leave room for separators
-     * and the final newline, even when all arguments are empty. */
-    size_t n = 0;
-    uint8_t *buf = s->parse.words;
-    for (size_t i = first; i < argc; ++i) {
-        if (i != first) buf[n++] = ' ';
-        meridian_memcpy_v1(buf + n, args[i].data, args[i].length);
-        n += args[i].length;
-    }
-    buf[n++] = '\n';
+    const uint8_t *buf = s->parse.words;
     for (size_t pos = 0; pos < n;) {
         size_t size = n - pos;
         if (size > MERIDIAN_NATIVE_IO_BYTES_V1) size = MERIDIAN_NATIVE_IO_BYTES_V1;
@@ -288,6 +269,90 @@ static void echo(Session *s, Field *args, size_t argc, struct target t)
         }
         pos += r.value;
     }
+}
+
+/* Borrow the source line, never expanded argv, the environment or child
+ * input. Leading space opts out. Do not retain a prefix of a long line. */
+static void remember(Session *s)
+{
+    struct msh_history_v1 *h = &s->history;
+    const uint32_t n = s->used;
+    if (!h->interactive || h->muted || s->command.problem || !n ||
+        n > MSH_HISTORY_BYTES_V1 || s->line[0] == ' ') return;
+    for (size_t i = 0; i < n; ++i)
+        if (s->line[i] < ' ' || s->line[i] > '~') return;
+
+    struct msh_line_v1 *row = &h->rows[h->next];
+    row->length = (uint8_t)n;
+    /* Clear the evicted suffix even when the new line is shorter. */
+    for (size_t i = 0; i < sizeof row->text; ++i)
+        row->text[i] = i < n ? s->line[i] : 0;
+    h->next = (h->next + 1) % MSH_HISTORY_ROWS_V1;
+    if (h->count < MSH_HISTORY_ROWS_V1) ++h->count;
+}
+
+static void history(Session *s, struct target t)
+{
+    /* Two digits, two spaces, original input and LF fit in parse scratch. */
+    _Static_assert(MSH_HISTORY_ROWS_V1 <= 99 && MSH_HISTORY_BYTES_V1 <= UINT8_MAX &&
+                   MSH_HISTORY_ROWS_V1 * (MSH_HISTORY_BYTES_V1 + 5) <= MERIDIAN_START_BYTES_V1,
+                   "history display");
+    const struct msh_history_v1 *h = &s->history;
+    /* An empty listing has no bytes to commit. Do not stage or truncate
+     * an output file for it; the HOME writer requires new data. */
+    if (t.mode && !h->count) {
+        fail(s, 1, MSH_WRITE_V1, MERIDIAN_NATIVE_INVALID_V1);
+        return;
+    }
+    if (!redirect(s, t)) return;
+    uint8_t *buf = s->parse.words;
+    size_t n = 0;
+    unsigned slot = h->next + MSH_HISTORY_ROWS_V1 - h->count;
+    for (unsigned i = 1; i <= h->count; ++i) {
+        const struct msh_line_v1 *row = &h->rows[slot++ % MSH_HISTORY_ROWS_V1];
+        if (i >= 10) buf[n++] = '0' + i / 10;
+        buf[n++] = '0' + i % 10;
+        buf[n++] = ' ';
+        buf[n++] = ' ';
+        meridian_memcpy_v1(buf + n, row->text, row->length);
+        n += row->length;
+        buf[n++] = '\n';
+    }
+    write_output(s, n);
+}
+
+static void echo(Session *s, Field *args, size_t argc, struct target t)
+{
+    if (argc == 2 && (IS(args[1], "on") || IS(args[1], "off")) && literal_builtin(s)) {
+        if (t.mode) {
+            fail(s, 2, MSH_SYNTAX_V1, 0);
+            return;
+        }
+        if (!s->ops.set_echo) {
+            fail(s, 1, MSH_ECHO_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
+            return;
+        }
+        int on = IS(args[1], "on");
+        uint64_t err = s->ops.set_echo(s->ops.context, s->streams.input, on);
+        /* A failed change cannot confirm that input is visible. */
+        s->history.muted = err || !on;
+        if (err) fail(s, 1, MSH_ECHO_V1, err);
+        return;
+    }
+    if (!redirect(s, t)) return;
+    const size_t first = argc > 1 && IS(args[1], "--") ? 2 : 1;
+    /* argc length words in the validated block leave room for separators
+     * and the final newline, even when all arguments are empty. */
+    size_t n = 0;
+    uint8_t *buf = s->parse.words;
+    for (size_t i = first; i < argc; ++i) {
+        if (i != first) buf[n++] = ' ';
+        meridian_memcpy_v1(buf + n, args[i].data, args[i].length);
+        n += args[i].length;
+    }
+    buf[n++] = '\n';
+    write_output(s, n);
+    remember(s);
 }
 
 static void launch(Session *s, Field *args, size_t argc, Field *env, size_t envc,
@@ -410,8 +475,12 @@ static int execute(Session *s)
         fail(s, 2, MSH_SYNTAX_V1, 0);
     } else if (IS(args[0], "echo")) {
         echo(s, args, first.argc, p.target);
+    } else if (IS(args[0], "history")) {
+        if (first.argc != 1 || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
+        else history(s, p.target);
     } else {
         launch(s, args, first.argc, env, envc, p.target);
+        remember(s);
     }
     return COMMAND;
 }

@@ -194,6 +194,15 @@ x86-64 采用独立的 `SYSCALL` 约定，不复用早期样本中断。RAX 高 
 
 仅宿主核对这些路径不等于在 Legacy、UEFI 上完成普通账户登录、原生程序执行或持久文件验收，不能据此勾选[路线图](roadmap.md)。
 
+### 原生 Shell 的实例历史
+
+[固定 Shell 交接](installed-system.md#已认证会话交给固定-shell)已有 `/bin/mrdsh -i` 和全新的行回显 PTY。只有明确给出 `-i` 才在[用户态循环](../src/user/shell/loop.c)中记录命令。调用方只应对普通、输入可见的交互流指定它；Shell 不探测外部回显设置，不从登录输入、维护 TTY 或其他实例取历史。每份会话独有 16 个槽位，满后覆盖最旧项。
+
+- 普通 `echo` 写完或外部程序启动请求返回有效 PID 后，记录**展开前的原行**，包括引号和显式重定向。命令当场报错（如启动失败或未返回 PID）不记。记录在收尾之前，子进程非零退出、后续 CLOSE、WAIT 或文件提交失败都不追删已收录的行；历史不是成功日志。只收 1–127 字节的可打印 ASCII，和 [PTY](../include/os/pty.h) 的 127 字节载荷一致，LF 或 CRLF 不计入。历史不截取前缀，也不降低普通流的 4096 字节行上限。
+- 空白行、以空格开头或含 Tab 的行、语法错误、变量赋值、`history`、`exit`、`echo on` / `echo off` 开关不记。完整适配器关闭回显或切换回调失败后暂停记录，直到成功恢复回显；没有回显接口的档仍报不支持。**手写在普通命令参数中的敏感文本不会自动脱敏。**
+- 仅字面 `history` 可列出历史；不接受参数、引号、转义或展开所得的命令名。按旧到新从 1 编号，空表无输出。显式 `history > h.txt` 或 `history >> h.txt` 沿用 [Shell 输出事务](../src/user/shell/README.md#资源归属)和原有文件限制；空表拒绝导出，不打开目标。没有文件服务时不回退到屏幕或其他卷。历史不自动读写磁盘，Live 亦然；这不是按用户持久保存、跨重启恢复或方向键浏览。
+- 前台循环在 EOF 或 `exit` 结束时清空会话；可恢复的输入错误或等待暂停保留原会话，避免重复记录。[独立程序](../src/user/shell/program.c)在返回前另清空历史区，包括提示符写入或读取失败。这里只描述用户态工作区，不保证介质擦除。
+
 ## 已安装系统的受保护终端
 
 `PROTECTED_CONSOLE=1` 只为已安装系统模板编入[私有终端提供方](../src/kernel/protected_console.rs)，默认关闭。须同时启用首进程构建档（`EARLY_ELF=1 EARLY_RUN=0 EXT4_PROBE=1 PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 SERVICE_TASKS=1`）及[普通标准流](native-process.md#普通会话的受限标准流)（`NATIVE_SESSIONS=1 NATIVE_HANDLES=1 PTY_PAIRS=1 NATIVE_STREAMS=1`）。此开关不提供设备授权、凭据、登录服务或进程启动权。它不更换维护 TTY、修改 Live 镜像入口或增加用户 ABI。

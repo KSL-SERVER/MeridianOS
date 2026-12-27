@@ -34,6 +34,15 @@ struct msh_ops_v1 {
 struct msh_scratch_v1 {
     uint8_t block[MERIDIAN_START_BYTES_V1], words[MERIDIAN_START_BYTES_V1];
 };
+/* A visible interactive line is retained in full or not at all. */
+enum { MSH_HISTORY_ROWS_V1 = 16, MSH_HISTORY_BYTES_V1 = 127 };
+struct msh_line_v1 {
+    uint8_t length, text[MSH_HISTORY_BYTES_V1];
+};
+struct msh_history_v1 {
+    uint8_t interactive, muted, next, count;
+    struct msh_line_v1 rows[MSH_HISTORY_ROWS_V1];
+};
 struct msh_session_v1 {
     /* Caller-owned workspace. Do not edit, copy or reenter a live session. */
     struct msh_ops_v1 ops;
@@ -55,6 +64,7 @@ struct msh_session_v1 {
     uint8_t env[MERIDIAN_START_BYTES_V1];
     uint8_t line[MERIDIAN_START_BYTES_V1 + 1]; /* allow CR before LF */
     struct msh_scratch_v1 parse;
+    struct msh_history_v1 history;
 };
 
 enum {
