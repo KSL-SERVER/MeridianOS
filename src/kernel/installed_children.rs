@@ -9,7 +9,7 @@ use crate::Store;
 mod authority;
 #[path = "installed_child_io.rs"]
 mod io;
-pub(crate) use io::dispatch;
+pub(crate) use io::{dispatch, sampled};
 pub(super) use io::parent_io;
 
 #[repr(C)]
@@ -257,10 +257,12 @@ pub(super) fn spawn(g: &mut Guard, m: &Member, n: usize) -> wire::Reply {
     let Some(serial) = w.seq.checked_add(1) else { return err(wire::LIMIT); };
     w.seq = serial;
     let ticket = Ticket { serial, init: m.identity, n };
+    if n == 2 && m.ready == 3 { w.io.before_login(ticket,w.jobs[0].as_ref()); }
     w.ticket = Some(ticket);
     let rc = unsafe { crate::os_thread_park_v1(queue(), u64::MAX) };
     let w = &mut g.store().first.workers;
     if w.ticket.take() != Some(ticket) || w.staged != 0 { invariant(); }
+    w.io.end_loan_wait();
     let reply = w.result.take();
     if rc != crate::PARK_WAKE { return err(wire::CANCELLED); }
     reply.unwrap_or_else(|| err(wire::DENIED))
@@ -369,7 +371,12 @@ fn launch() {
         let Some(mut g) = Guard::enter() else { return; };
         let Some(t) = g.store().first.workers.ticket else { return; };
         if !g.supervisor || g.store().first.workers.result.is_some() { return; }
-        (t,demand(g.store(),t).is_some())
+        let valid = demand(g.store(),t).is_some();
+        if valid && t.n == 2 {
+            let w = &mut g.store().first.workers;
+            if w.io.defer(t,w.jobs[0].as_ref()) { return; }
+        }
+        (t,valid)
     };
     let parent = ticket.init;
     let borrowed = valid && unsafe {

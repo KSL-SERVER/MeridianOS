@@ -181,6 +181,7 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
         }
     } else if r.worker != 0 {
         if !crate::process_init::children::active(&mut g) { return error(wire::DENIED); }
+        if plan.operation == wire::TICKS { crate::process_init::children::sampled(&mut g); }
         if !matches!(plan.operation, wire::PID | wire::TICKS | wire::EXIT) {
             return crate::process_init::children::dispatch(&mut g, call, plan);
         }

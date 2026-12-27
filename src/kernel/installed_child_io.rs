@@ -10,7 +10,7 @@ fn failed() -> ! { invariant() }
 
 const BIND: u32 = 0;
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Actor { owner: Owner, uid: u32, gid: u32, digest: Digest }
 impl From<Identity> for Actor {
     fn from(i: Identity) -> Self {
@@ -45,6 +45,7 @@ extern "C" {
     fn os_installed_storage_source_v1(source: Source) -> bool;
     fn os_boot_storage_step_v1() -> bool;
     fn os_ticks() -> u64;
+    static os_process_tick_hz_v1: u32;
     fn os_native_reply_valid_v1(call: wire::Call, reply: wire::Reply) -> bool;
     fn os_user_space_installed_output_v1(space: Space, task: u64, role: u32, queue: *const c_void,
         address: u64, capacity: u32, bytes: u32, data: *const u8) -> bool;
@@ -131,14 +132,49 @@ impl Exchange {
     }
 }
 
+// The login image loan can span many scheduler turns. At admission,
+// remember only the already queued mount observation, not its data or
+// authority. Its STOP poll and final clock are part of the same budget.
+struct Drain { ticket: u64, read: u64, generation: u64, end: u64, left: u8 }
+
 pub(super) struct State {
+    drain: Option<Drain>,
     seq: u64, selected: Option<usize>, slots: [Option<Exchange>; 4],
     attempted: [bool; 2], bound: [bool; 2], login: Option<ipc::Pipes>,
 }
 impl State {
     pub(super) const EMPTY: Self = Self {
-        seq: 0, selected: None, slots: [None;4], attempted: [false;2], bound: [false;2], login: None,
+        drain: None, seq: 0, selected: None, slots: [None;4], attempted: [false;2], bound: [false;2], login: None,
     };
+    pub(super) fn before_login(&mut self, t: Ticket, mount: Option<&Grant>) {
+        self.drain = None;
+        let (Some(x), Some(m)) = (&self.slots[1], mount) else { return; };
+        let o = &x.offer;
+        if t.n == 2 && self.bound[0] && x.reply.is_none() && !x.sleeping &&
+           x.n == 0 && x.caller == 1 && x.capacity == 184 && o.bytes == x.capacity &&
+           o.op == wire::READ && o.role == 1 && o.handle == m.reader && o.serial != 0 &&
+           o.reserved == 0 && o.data == [0;8] &&
+           o.deadline == x.deadline && !matches!(x.deadline,0 | u64::MAX) &&
+           o.generation == m.worker.generation && o.current == m.worker.into() {
+            self.drain = Some(Drain { ticket: t.serial, read: o.serial,
+                generation: o.generation, end: x.deadline, left: 4 });
+        }
+    }
+    // Called only after demand(). Each deferral spends one ordinary FIFO
+    // pass, even when an older request wins. No new request can renew it.
+    pub(super) fn defer(&mut self, t: Ticket, mount: Option<&Grant>) -> bool {
+        let Some(d) = &mut self.drain else { return false; };
+        let now = unsafe { os_ticks() };
+        if t.n != 2 || t.serial != d.ticket || d.left == 0 || now >= d.end ||
+           d.end - now > u64::from(unsafe { os_process_tick_hz_v1 }) ||
+           !mount.is_some_and(|m| m.worker.generation == d.generation) {
+            self.drain = None;
+            return false;
+        }
+        d.left -= 1;
+        true
+    }
+    pub(super) fn end_loan_wait(&mut self) { self.drain = None; }
     pub(super) fn reserve(&mut self, n: usize, grant: &Grant) -> Result<(),u32> {
         if n == 2 {
             self.login = Some(ipc::Pipes::new(grant.init.owner.principal,grant.worker.owner.principal)?);
@@ -157,6 +193,7 @@ impl State {
     }
     pub(super) fn detach(&mut self,n: usize) {
         if self.slots.get(n+1).is_none_or(Option::is_some) { invariant(); }
+        if n == 0 { self.drain = None; }
         self.rollback(n);
     }
     fn selected(&self) -> Option<Exchange> { *self.slots.get(self.selected?)? }
@@ -294,6 +331,18 @@ fn complete_poll(s: &mut Store, x: Exchange, delivered: bool) {
         let Some(slot) = w.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
         slot.reply = Some(err(DENIED));
     }
+    if x.caller == 1 {
+        if let Some(d) = &w.drain {
+            let answer = w.slots[1].as_ref().and_then(|a| a.reply);
+            let keep = if x.offer.serial == d.read {
+                answer.is_some_and(|r| r.status == 0 && r.value == 184)
+            } else {
+                x.offer.op == wire::RECV && x.deadline == 0 &&
+                    answer.is_some_and(|r| r.status == u64::from(wire::AGAIN) && r.value == 0)
+            };
+            if !delivered || !keep { w.drain = None; }
+        }
+    }
     // Only the two storage roles have dedicated one-shot READY/STOP
     // directions. Zero-deadline polls and the login path stay immediate.
     // No SEND can race the arm: this is the only console, under one hold.
@@ -347,7 +396,10 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
         let Some(done) = g.store().first.workers.io.slots.get_mut(caller).and_then(Option::take)
             else { invariant(); };
         if done.offer.serial != serial { invariant(); }
-        if rc != crate::PARK_WAKE { return err(wire::CANCELLED); }
+        if rc != crate::PARK_WAKE {
+            if caller == 1 { g.store().first.workers.io.drain = None; }
+            return err(wire::CANCELLED);
+        }
         let r = done.reply.unwrap_or_else(|| err(DENIED));
         if r.status != u64::from(wire::AGAIN) || plan.deadline == 0 ||
            !matches!(plan.operation,wire::RECV|wire::SEND) { return r; }
@@ -373,11 +425,23 @@ pub(in super::super) fn parent_io(g: &mut Guard, n: usize, plan: &Plan,
     exchange(g,n,0,plan,data)
 }
 
+// Invoked after the same worker has passed the gate's live check. A
+// TICKS from init, deviced or logind cannot close the observation.
+pub(crate) fn sampled(g: &mut Guard) {
+    let task = g.task;
+    let w = &mut g.store().first.workers;
+    if w.jobs[0].is_some_and(|m| m.worker.owner.task == task) { w.io.drain = None; }
+}
+
 pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Reply {
     let Some(r) = g.bound() else { return err(DENIED); };
     let n = number(r.worker);
     let Some(grant) = live(g.store(),n) else { return err(DENIED); };
     let Some(space) = mapped(g.store(),grant) else { return err(DENIED); };
+    if n == 0 && !(plan.operation == wire::RECV && plan.subject == grant.local.recv &&
+                   plan.bytes == 64 && plan.deadline == 0) {
+        g.store().first.workers.io.drain = None;
+    }
     let mut data = [0;8];
     match plan.operation {
         wire::INFO => {
