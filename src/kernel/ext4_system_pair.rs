@@ -6,6 +6,10 @@ use super::*;
 use crate::PairSample;
 use core::marker::PhantomData;
 
+#[cfg(os_home_pair_account)]
+#[path = "ext4_pair_account.rs"]
+pub(crate) mod account;
+
 pub const FILE_LIMIT: usize = LIMIT;
 
 /// A fixed MRDSYS file, not an arbitrary disk pathname.
@@ -49,7 +53,9 @@ impl<const N: usize> Trace<N> {
 
 // One HOME superblock, peer page, descriptor, two bitmaps, one inode
 // table page, one root directory block, one internal journal header.
-pub(super) struct Reads { home: Trace<8>, system: Trace<CAP> }
+// Locked account: one further inode table and the home directory.
+const HOME_CAP: usize = if cfg!(os_home_pair_account) { 10 } else { 8 };
+pub(super) struct Reads { home: Trace<HOME_CAP>, system: Trace<CAP> }
 impl Reads {
     pub(super) const EMPTY: Self = Self { home: Trace::EMPTY, system: Trace::EMPTY };
 }
@@ -61,6 +67,8 @@ enum Phase { Home, System, Complete(usize), Lost }
 pub struct Inspection {
     phase: Phase,
     bsp: PhantomData<*mut ()>,
+    #[cfg(os_home_pair_account)]
+    pin: account::AccountPin,
 }
 
 impl Inspection {
@@ -68,9 +76,12 @@ impl Inspection {
     /// Only the trusted pair owner, under continuous exclusion on BOTH
     /// devices, after independent approval. One instance per boot view.
     /// The private workspace lock is NOT a device or deployment lease.
-    pub unsafe fn reserve() -> Option<Self> {
+    pub unsafe fn reserve(#[cfg(os_home_pair_account)] pin: account::AccountPin) -> Option<Self> {
+        #[cfg(os_home_pair_account)]
+        if !pin.valid() { return None; }
         if BUSY.swap(true, Ordering::Acquire) { return None; }
-        Some(Self { phase: Phase::Home, bsp: PhantomData })
+        Some(Self { phase: Phase::Home, bsp: PhantomData,
+                    #[cfg(os_home_pair_account)] pin })
     }
 
     /// # Safety
@@ -89,7 +100,8 @@ impl Inspection {
         // The raw pages are temporary; only their ordered identities and
         // digests can survive an operation. No caller buffer is in scope.
         let scratch = unsafe { &mut *PRIVATE.0.get() };
-        let result = review(&mut source, scratch, &item, other.fs_uuid, pair, home, file);
+        let result = review(&mut source, scratch, &item, other.fs_uuid, pair, home, file,
+                            #[cfg(os_home_pair_account)] &self.pin);
         unsafe { core::ptr::from_mut(&mut scratch.pages).write_bytes(0, 1); }
         let Some(next) = result else { scratch.data.fill(0); return false; };
         self.phase = next;
@@ -127,17 +139,22 @@ impl Drop for Inspection {
 
 #[inline(never)]
 fn review(source: &mut Volume<'_>, scratch: &mut Scratch, item: &Deployment,
-          other: Guid, pair: &[PairSample; 2], home: bool, file: Option<File>) -> Option<Phase> {
+          other: Guid, pair: &[PairSample; 2], home: bool, file: Option<File>,
+          #[cfg(os_home_pair_account)] pin: &account::AccountPin) -> Option<Phase> {
     let mut loan = Volume(source.0, source.1, Some(&mut scratch.pages));
     if home {
-        crate::ext4_journal::project(&mut loan, &pair[1], &pair[0], other, item.root.fs_uuid).ok()?;
+        let _projection = crate::ext4_journal::project(&mut loan, &pair[1], &pair[0], other,
+                                                       item.root.fs_uuid).ok()?;
+        #[cfg(os_home_pair_account)]
+        account::home(&mut loan, _projection, pin).ok()?;
         scratch.pages.confirm(source).ok()?;
         scratch.reads.home.compare(&scratch.pages)?;
         return Some(Phase::System);
     }
 
     let mut tree = [None; NODES];
-    capture(&mut loan, item.root.fs_uuid, &mut tree, other, pair).ok()?;
+    capture(&mut loan, item.root.fs_uuid, &mut tree, other, pair,
+            #[cfg(os_home_pair_account)] (item, pin)).ok()?;
     scratch.pages.confirm(source).ok()?;
     check(&scratch.pages, &tree, &mut scratch.data, item, None)?;
     scratch.reads.system.compare(&scratch.pages)?;

@@ -1,5 +1,14 @@
 #![no_std]
 
+#[cfg(all(os_home_pair_account, any(not(os_home_pair_system), os_installed_login_files,
+                                   os_ext4_first_slot, os_ext4_login_slot)))]
+compile_error!("locked account review requires the isolated read-only pair reader");
+
+#[cfg(any(os_home_pair_account, os_ext4_home_create))]
+mod ext4_home_claim;
+#[cfg(os_home_pair_account)]
+pub use ext4_system::pair::account::{AccountPin, Anchor};
+
 #[cfg(all(os_home_pair_system, any(not(os_home_pair_entry), os_home_provider,
           os_installed_selection, os_installed_command, os_installed_broker,
           os_home_callbacks, os_installed_output, os_installed_authority)))]
@@ -310,16 +319,25 @@ fn extent(inode: &[u8; 256], sb: &Super, offset: usize, logical: u32, len: u32) 
 fn inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32,
          data_extents: bool) -> Check<Inode> {
     parse_inode(b,sb,number,is_directory,max,data_extents,
-        #[cfg(os_installed_login_files)] None)
+        #[cfg(any(os_installed_login_files, os_home_pair_account))] None)
 }
 
 fn parse_inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32,
-               data_extents: bool, #[cfg(os_installed_login_files)] home: Option<u64>) -> Check<Inode> {
+               data_extents: bool,
+               #[cfg(any(os_installed_login_files, os_home_pair_account))] home: Option<u64>) -> Check<Inode> {
     let (inode, seed) = checked_inode(b, sb, number, is_directory)?;
     let attributes = inode[160..].iter().any(|&x| x != 0);
     #[cfg(os_installed_login_files)]
     let attributes = if let Some(id) = home {
         if !is_directory || number < 12 || !ext4_login::matches(&inode,id) { return Err(Identity); }
+        false
+    } else { attributes };
+    #[cfg(os_home_pair_account)]
+    let attributes = if let Some(id) = home {
+        if !is_directory || number < 12 ||
+            ext4_home_claim::inline_claim(&inode).map(|n| n.get()) != Some(id) {
+            return Err(Identity);
+        }
         false
     } else { attributes };
     let mode = u32::from(u16le(&inode, 0)?);
@@ -338,7 +356,7 @@ fn parse_inode(b: &Block, sb: &Super, number: u32, is_directory: bool, max: u32,
             #[cfg(os_ext4_home_create)]
             { !sb.home_profile || !is_directory || number < 11 || mode != 0o40700 ||
                 split(&inode, 2, 120)? != 1000 || split(&inode, 24, 122)? != 1000 ||
-                ordered::home::inline_claim(&inode).is_none() }
+                ext4_home_claim::inline_claim(&inode).is_none() }
         }) {
         return Err(Unsupported);
     }

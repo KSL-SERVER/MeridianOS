@@ -122,10 +122,18 @@ mod pair {
     pub struct Site {
         pub record: [u8; SIZE],
         pub fence: Fence,
+        #[cfg(os_home_pair_account)]
+        pub account: meridian_pair_reader::AccountPin,
     }
 
     impl Site {
         pub(crate) fn valid(&self) -> bool {
+            #[cfg(os_home_pair_account)]
+            if !self.account.valid() || self.account.directory.block >= self.fence.root.partition.blocks ||
+                self.account.record.block >= self.fence.root.partition.blocks ||
+                self.fence.home.is_none_or(|h| self.account.home.block >= h.partition.blocks) {
+                return false;
+            }
             self.fence.lease < u64::MAX && Deployment::decode(&self.record).is_some_and(|r|
                 r.manifest.bytes == system_manifest::SIZE as u64 && self.fence.topology(&r))
         }

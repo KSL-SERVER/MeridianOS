@@ -30,7 +30,9 @@ const DIRS: usize = LAYOUT.len() - FILE_COUNT;
 // The dedicated pair instead has one peer, one journal header and
 // two mount anchors. The journal inode shares the root's table block.
 const EXTRA: usize = if cfg!(os_home_pair_system) { 1 + 1 + ANCHORS } else { 15 };
+// Locked account: two extra inode tables, one directory and one record.
 const CAP: usize = 4 + EXTRA + NODES + DIRS + 1 + FILE_COUNT * (LIMIT / 4096) +
+    if cfg!(os_home_pair_account) { 4 } else { 0 } +
     if cfg!(os_installed_command) { 2 } else { 0 };
 const _: () = assert!(SIZE <= 4096 && CAP <= 176);
 
@@ -95,7 +97,8 @@ type Tree = [Option<Node>; NODES];
 #[inline(never)]
 fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree,
            #[cfg(os_home_pair_system)] other: Guid,
-           #[cfg(os_home_pair_system)] pair: &[super::PairSample; 2]) -> Check<()> {
+           #[cfg(os_home_pair_system)] pair: &[super::PairSample; 2],
+           #[cfg(os_home_pair_account)] account: (&Deployment, &pair::account::AccountPin)) -> Check<()> {
     #[cfg(os_home_pair_system)]
     let (sb, gd, root, log) = super::ext4_journal::project(volume, &pair[0], &pair[1], uuid, other)?;
     #[cfg(os_installed_system)]
@@ -164,7 +167,9 @@ fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree,
         }
         *tree.get_mut(i).ok_or(Corrupt)? = Some(current);
     }
-    // No payload is requested until the full metadata plan is accepted.
+    #[cfg(os_home_pair_account)]
+    pair::account::published(volume, (sb, gd, root, log), tree, account.0, account.1)?;
+    // No MRDSYS payload is requested until the full metadata plan is accepted.
     for (i, node) in tree.iter().enumerate() {
         #[cfg(os_home_pair_system)]
         if i > MANIFEST { break; }

@@ -113,3 +113,13 @@
 - 沿用上面的独立复核档及 `os_home_pair_owner`。在全新的独立对象目录中，给部署 `main.c`、`reader.c` 和 Virtio 驱动使用相同的复核档 C 宏，并加 `-DOS_INSTALLED_PAIR_REVIEW=1 -DOS_EARLY_ELF=1 -DOS_AHCI=0 -DOS_SHELL_INSTALLER=0 -DOS_CONFIG_DATA_IMPORT=0`，限制见[私有 v1 接口](../src/boot/installed/pair.h)。给新增的 `src/boot/installed/pair.rs` 单独加 `--cfg os_installed_pair_review`。不链接普通选卷与挂载对象、任务入口或写回调，不修改现有 Make 目标、部署记录及启动参数。
 - 仅当另有经审查的**两个独立可信实现**时，才允许该 Rust 入口再加 `--cfg os_pair_sources`，用 `--extern` 绑定同一份 `meridian_provider` 和下列两个库。缺少任一库应编译失败。部署库 `meridian_pair_enrollment::site_v1() -> Option<&'static Site>` 借出常驻不可变核准；设备库 `meridian_pair_custody::take_v1() -> Option<A>` 交付一次性的 `A: Authority`。任一返回 `None` 都在提交首个扇区请求前停止。不能把一个来源的结果传给另一个来源当作其独立核准。
 - 所有者及每个锁守卫分别限 64 字节、对齐不超过 16 字节，外部状态不得按值复制到早期栈。两个入口须同一 BSP 线程同步、无阻塞、无重入、无介质访问。链接了两个库并不证明来源独立、物理排他或持久刷盘；这些仍须另行审查。仓库不提供签发方或模拟替代，不改变现有启动档，不以宿主仿真或试链作为来宾验收。
+
+## 同一核准下的锁定首账户复核
+
+在[单次启动核准](#单次启动核准与撤销)的独立编译档上，给 `meridian_pair_reader` 与 `meridian_provider` **同时**另加 `--cfg os_home_pair_account`。只给后者保留 `--cfg os_home_pair_owner`。这使原系统读者在打开及每次续用时，**另外要求**[锁定首账户记录](ext4-catalogue.md)和独立 HOME 目录均与原核准一致。默认关闭，不和写事务、单盘登录文件或凭据读者混编。不改部署记录、MRDSYS、驱动、默认目标或公开 ABI。
+
+- **独立输入。** 可信部署方的 `Site.account` 与设备所有者受保护的 `approved()` 各自提供相同的 [AccountPin](../src/kernel/ext4_pair_account.rs)。固定非零账户修订号、非零创建号、规范的普通账户名（24 字节含终止及零尾）及三个 `Anchor`：ROOT 的 `/accounts`、`/accounts/account` 与 HOME 卷根下的同名用户目录。每项指定 inode 号、inode 代次和卷内 4 KiB 块号，仅预制账户目录允许零代次。部署方须预先核准这些块的用途与独占归属，禁止从待验卷回填。授权方负责修订号不复用、跨启动防回滚，以及修订时立即撤销旧核准；磁盘中的文件版本和创建号不代表该修订号。
+- **同一读集。** 在原双锁内先查独立 HOME，再查系统盘。独立卷根只允许标准 `lost+found` 和指定用户目录。目录必须是 1000:1000、0700，唯一规范内联属性 `trusted.meridian.home` 对应创建号。核对目录块但不跟随子项。系统侧要求 0:0、0700 目录，除点项外只有一个 0:0、0600、单链接、版本 2 的 120 字节锁定 MFAC v1。按原部署记录和核准逐字节比对，块尾必须全零。拒绝待提交、目录或记录位置变化、与系统文件树或内置日志重叠。原清单、空挂载点、两卷交叉检查、页重读和逐次读集比较均保留。该档系统及 HOME 读集上限分别为 168 和 10 页，驱动窗口预算不变。
+- **失效。** `SystemView::check_locked(revision)` 只返回本轮是否匹配。修订号不符即交还，不读盘；相符则与 `current()` 一样消耗一次完整复核。原 `read` 仍只可取回八个指定系统文件，不返回账户记录或用户目录内容。核准丢失、过期、变更、读取失败或读集变化均按原规则收回，不重绑、不补发次数、不沿用先前成功结果。已交付的布尔值不是持续授权。
+
+这不是账户启用、凭据读取、登录、持久资料更新或写授权。没有独立核准与实际排他设备所有者时不得使用。未检查未列入读集的其他 inode、块别名或 HOME 子文件，不是全卷完整性审计。

@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(all(os_home_pair_account, not(os_home_pair_owner)))]
+compile_error!("locked account review requires the single-use paired bootstrap");
+
 #[cfg(all(os_home_pair_owner, not(os_home_pair_system)))]
 compile_error!("bootstrap ownership requires isolated paired system inspection");
 

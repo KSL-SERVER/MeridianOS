@@ -5,6 +5,8 @@ use super::{Candidates, Site, View, PairSample, SIZE, os_boot_pair_record_v1,
 use core::{ffi::c_void, mem::MaybeUninit, ptr};
 use meridian_pair_reader::Inspection;
 pub use meridian_pair_reader::{File, FILE_LIMIT};
+#[cfg(os_home_pair_account)]
+pub use meridian_pair_reader::{AccountPin, Anchor};
 
 #[cfg(os_home_pair_owner)]
 pub mod owner;
@@ -53,7 +55,10 @@ fn matches(expected: &Site, actual: Option<&Site>) -> bool {
         part(partition, b.partition) && fs_uuid == b.fs_uuid && mount == b.mount
     }
 
-    let Some(Site { record, fence: f }) = actual else { return false; };
+    let Some(Site { record, fence: f, #[cfg(os_home_pair_account)] account }) = actual
+        else { return false; };
+    #[cfg(os_home_pair_account)]
+    if !expected.account.matches(account) { return false; }
     let Fence { approval, view, inventory, root, home, esp, system, data, lease, scope } = expected.fence;
     (approval, view, inventory, lease, scope) == (f.approval, f.view, f.inventory, f.lease, f.scope) &&
         mount(root, f.root) && home.zip(f.home).is_some_and(|(a,b)| mount(a,b)) &&
@@ -189,7 +194,7 @@ impl<'a, A: Authority> SystemView<'a, A> {
     // In the single-publication profile only the bootstrap slot can open.
     unsafe fn start(info: *const c_void, site: &'a Site, owner: A) -> Option<Self> {
         let held = Held::take(site, owner)?;
-        let inspection = unsafe { Inspection::reserve()? };
+        let inspection = unsafe { Inspection::reserve(#[cfg(os_home_pair_account)] site.account)? };
         let mut found = None;
         if !held.step(|| {
             found = unsafe { Candidates::select(info, site) };
@@ -210,6 +215,18 @@ impl<'a, A: Authority> SystemView<'a, A> {
 
     /// Explicit recheck. Consumes one of STEPS, as does read().
     pub fn current(&mut self) -> bool { self.run(None, None).is_some() }
+
+    /// Confirm only the original, independently pinned locked revision.
+    /// No catalogue bytes, HOME identifiers or login capability leave here.
+    /// Like current(), this is a point-in-time observation, not a lease.
+    #[cfg(os_home_pair_account)]
+    pub fn check_locked(&mut self, revision: u64) -> bool {
+        if self.active.as_ref().is_none_or(|a| a.held.site.account.revision != revision) {
+            self.retire();
+            return false;
+        }
+        self.current()
+    }
 
     /// Private copy only, never execution authority. Zero tail on success,
     /// zero entire output on loss, rejection or exhaustion.
