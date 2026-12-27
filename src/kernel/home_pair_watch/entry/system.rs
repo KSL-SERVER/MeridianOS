@@ -62,7 +62,6 @@ fn matches(expected: &Site, actual: Option<&Site>) -> bool {
 
     // Never accept the very same object as both inputs. Distinct
     // addresses alone are not evidence of independent approval.
-    #[cfg(os_home_pair_reopen)]
     if actual.is_some_and(|s| ptr::eq(expected, s)) { return false; }
     let Some(Site { record, fence: f, #[cfg(os_home_pair_account)] account }) = actual
         else { return false; };
@@ -96,7 +95,10 @@ extern "C" {
 
 impl<'a, A: Authority> Held<'a, A> {
     fn take(site: &'a Site, owner: A) -> Option<Self> {
-        if !site.valid() || !matches(site, owner.approved()) { return None; }
+        // Refuse an impossible binding before asking for either lock.
+        // The live transport must still verify both queues in Links::order.
+        if !site.valid() || site.fence.system.io_generation == site.fence.data.io_generation ||
+            !matches(site, owner.approved()) { return None; }
         let system = owner.lock_system()?;
         if !matches(site, owner.approved()) { return None; }
         let home = owner.lock_home()?;
