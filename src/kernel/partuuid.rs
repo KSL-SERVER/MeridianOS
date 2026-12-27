@@ -1,5 +1,10 @@
 #![no_std]
 
+#[cfg(all(os_home_pair_system, any(not(os_home_pair_entry), os_home_provider,
+          os_installed_selection, os_installed_command, os_installed_broker,
+          os_home_callbacks, os_installed_output, os_installed_authority)))]
+compile_error!("paired system inspection requires the isolated read-only preflight");
+
 // S3-DISK: bounded read-only GPT diagnostics. The Stage 2 menu's four
 // visible rows and primary-only probe cannot establish global uniqueness.
 use core::{cell::UnsafeCell, slice, sync::atomic::{AtomicBool, Ordering}};

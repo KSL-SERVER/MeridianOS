@@ -9,6 +9,9 @@
 #include <os/log.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#if OS_INSTALLED_PAIR_SYSTEM && (OS_INSTALLED_PAIR_SYSTEM != 1 || OS_INSTALLED_PAIR_ENTRY != 1)
+#error "paired system inspection requires the isolated pair entry"
+#endif
 #if OS_INSTALLED_PAIR_ENTRY && (OS_INSTALLED_PAIR_ENTRY != 1 || OS_INSTALLED_PAIR_WATCH != 1 || \
     OS_INSTALLED_SELECTION != 1 || OS_EXT4_PROBE != 1 || OS_INSTALLED_FIRST || OS_INSTALLED_OUTPUT || \
     OS_INSTALLED_AUTHORITY || OS_INSTALLED_COMMAND || OS_INSTALLED_LOGIN_FILES)
@@ -1381,11 +1384,54 @@ const struct os_install_io_v1 *os_target_interface_v1(void) {
 }
 #endif
 
+#if OS_INSTALLED_PAIR_SYSTEM
+/* This separate driver is never used by ordinary disk management.
+ * Bound one complete probe or recheck, including GPT and uncached
+ * page confirmation. Initial driver discovery is not a file loan. */
+struct pair_window {
+    os_pair_held_v1 held;
+    const void *owner;
+    unsigned remaining;
+    bool lost;
+};
+static struct pair_window *active_window;
+
+static bool still_held(void) {
+    struct pair_window *w = active_window;
+    if (!w || w->lost) return false;
+    w->lost = true;
+    if (!w->held(w->owner)) return false;
+    w->lost = false;
+    return true;
+}
+
+bool os_disk_installed_pair_step_v1(os_pair_held_v1 held, const void *owner,
+                                    os_pair_step_v1 step, void *context) {
+    if (active_window || !held || !owner || !step || !context) return false;
+    struct pair_window window = {held, owner, 512, false};
+    active_window = &window;
+    const bool ok = still_held() && step(context) && still_held();
+    active_window = NULL;
+    return ok;
+}
+#endif
+
 /* Disk manager. Use exactly the installer's BSP queues, device identities,
  * scan, verification and barrier operations. Never give the Shell a handle
  * for unrestricted writes, nor accept a caller-supplied offset for edits. */
 static const uint8_t *read_sectors(uint32_t lba, unsigned count) {
+#if OS_INSTALLED_PAIR_SYSTEM
+    if (!still_held()) return NULL;
+    struct pair_window *w = active_window;
+    w->lost = true;
+    if (!w->remaining) return NULL;
+    --w->remaining;
+    if (!request(lba, BLK_IN, count)) return NULL;
+    w->lost = false;
+    return still_held() ? unit->sector : NULL;
+#else
     return request(lba, BLK_IN, count) ? unit->sector : NULL;
+#endif
 }
 
 static bool disk_selected(const struct os_install_disk_v1 *selection) {

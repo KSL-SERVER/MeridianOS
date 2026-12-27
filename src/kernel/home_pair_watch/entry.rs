@@ -7,6 +7,9 @@ use core::{ffi::c_void, marker::PhantomData, mem::MaybeUninit, ptr};
 use meridian_pair_reader::{pair_sample_v1, PairSample, View};
 use meridian_installed_root::SIZE;
 
+#[cfg(os_home_pair_system)]
+pub mod system;
+
 type Visit = unsafe extern "C" fn(*const View, *mut c_void);
 extern "C" {
     fn os_boot_pair_record_v1(info: *const c_void, record: *const [u8; SIZE]) -> bool;

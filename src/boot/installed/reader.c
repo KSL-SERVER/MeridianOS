@@ -49,6 +49,9 @@ const char *os_boot_get_installed_v1(const struct os_boot_info *info,
                                   version, early.bytes, digest, out);
 }
 
+#if OS_INSTALLED_PAIR_SYSTEM && (OS_INSTALLED_PAIR_SYSTEM != 1 || OS_INSTALLED_PAIR_ENTRY != 1)
+#error "paired system inspection requires the isolated pair entry"
+#endif
 #if OS_INSTALLED_PAIR_ENTRY
 #if OS_INSTALLED_PAIR_ENTRY != 1 || OS_INSTALLED_PAIR_WATCH != 1 || OS_INSTALLED_SELECTION != 1 || \
     OS_EXT4_PROBE != 1 || defined(OS_LIVE_MEDIA) || OS_INSTALLED_FIRST || OS_INSTALLED_OUTPUT || \
@@ -262,7 +265,9 @@ bool os_boot_storage_step_v1(void) {
     return rc == 1;
 }
 #endif
+#endif
 
+#if OS_EXT4_PROBE && (!OS_INSTALLED_PAIR_ENTRY || OS_INSTALLED_PAIR_SYSTEM)
 bool os_installed_sha256_v1(const uint8_t *data, uint32_t length, uint8_t out[32]) {
     if (!data || !length || length > 65536 || !out) return false;
     br_sha256_context ctx;

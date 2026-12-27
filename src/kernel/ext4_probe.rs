@@ -1,5 +1,10 @@
 #![no_std]
 
+#[cfg(all(os_home_pair_system, any(not(os_home_pair_entry), os_home_provider,
+          os_installed_selection, os_installed_command, os_installed_broker,
+          os_home_callbacks, os_installed_output, os_installed_authority)))]
+compile_error!("paired system inspection requires the isolated read-only preflight");
+
 // S3-DISK: read-only C inspection API, not a mount. Only single-group
 // ext4 with metadata_csum, 4 KiB blocks and 256-byte Linux inodes. The
 // only journal-aware C operation is the opt-in read-only observation.
@@ -22,15 +27,17 @@ mod vfs_read_abi;
 mod ext4_rsc;
 #[cfg(any(os_ext4_journal_check, os_ext4_ordered, os_home_pair_entry))]
 mod ext4_journal;
-#[cfg(os_installed_system)]
+#[cfg(any(os_installed_system, os_home_pair_system))]
 mod ext4_system;
+#[cfg(os_home_pair_system)]
+pub use ext4_system::pair::{File, Inspection, FILE_LIMIT};
 #[cfg(os_installed_system)]
 mod ext4_mount;
 #[cfg(all(os_installed_system, os_installed_login_files))]
 mod ext4_login;
 #[cfg(all(os_installed_login_files, any(not(os_installed_system), os_ext4_ordered, os_ext4_journal_check)))]
 compile_error!("login file inspection requires the isolated deployment reader");
-#[cfg(os_installed_system)]
+#[cfg(any(os_installed_system, os_home_pair_system))]
 #[allow(dead_code)]
 mod installed_io;
 use vfs_read_abi::{DirCapture, DIR_FULL};
@@ -90,7 +97,7 @@ use Status::{Corrupt, Dirty, Duplicate, Identity, Invalid, Io, NotFound, NotPubl
              TooSmall, Unsupported, NotDir, DirFull};
 
 struct Volume<'a>(&'a View, Read,
-    #[cfg(os_installed_system)] Option<&'a mut ext4_system::Pages>,
+    #[cfg(any(os_installed_system, os_home_pair_system))] Option<&'a mut ext4_system::Pages>,
     #[cfg(os_installed_system)] Option<&'a installed_io::Seal>);
 impl Volume<'_> {
     fn block(&mut self, peer: u32, block: u32) -> Check<&Block> {
@@ -107,7 +114,7 @@ impl Volume<'_> {
             }
             Ok(bytes)
         };
-        #[cfg(os_installed_system)]
+        #[cfg(any(os_installed_system, os_home_pair_system))]
         if let Some(pages) = self.2.as_deref_mut() {
             return pages.borrow(peer, block, read);
         }
@@ -362,7 +369,7 @@ const ENTRIES: usize = 64;
 
 // The bounded path records both identities. Do not allow cycles or reuse a
 // directory's resident block as another directory or as file data.
-#[cfg_attr(os_installed_system, derive(Clone, Copy))]
+#[cfg_attr(any(os_installed_system, os_home_pair_system), derive(Clone, Copy))]
 struct Route {
     ids: [u32; COMPONENTS],
     blocks: [u32; COMPONENTS],
@@ -717,7 +724,9 @@ unsafe fn volume<'a>(view: *const View) -> Check<Volume<'a>> {
     if view.is_null() || !view.is_aligned() { return Err(Invalid); }
     let v = &*view;
     if v.context.is_null() || v.peers >= 16 { return Err(Invalid); }
-    Ok(Volume(v, v.read.ok_or(Invalid)?, #[cfg(os_installed_system)] None, #[cfg(os_installed_system)] None))
+    Ok(Volume(v, v.read.ok_or(Invalid)?,
+              #[cfg(any(os_installed_system, os_home_pair_system))] None,
+              #[cfg(os_installed_system)] None))
 }
 
 /// # Safety

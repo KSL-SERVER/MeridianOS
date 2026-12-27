@@ -74,6 +74,15 @@ bool os_disk_installed_pair_links_v1(struct os_installed_pair_links_v1 *out);
 /* Same inventory, but do not leave a disk selected for the caller. */
 bool os_disk_installed_pair_inventory_v1(struct os_installed_inventory_v1 *out);
 #if OS_INSTALLED_PAIR_ENTRY
+#if OS_INSTALLED_PAIR_SYSTEM
+/* A single, interruptible BSP call. No registration or pointer survives
+ * return. The independently held owner is read-only and cannot reenter
+ * the driver. A false result invalidates the whole private observation. */
+typedef bool (*os_pair_held_v1)(const void *owner);
+typedef bool (*os_pair_step_v1)(void *context);
+bool os_disk_installed_pair_step_v1(os_pair_held_v1 held, const void *owner,
+                                    os_pair_step_v1 step, void *context);
+#endif
 /* Separate preflight only. A trusted, synchronous, non-reentrant boot
  * owner lends the original immutable inputs. No device selection or
  * medium is retained. Discard every visitor result on false. */

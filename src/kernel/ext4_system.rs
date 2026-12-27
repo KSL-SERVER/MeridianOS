@@ -1,10 +1,17 @@
 // D-029 deployment only. A single protected read-only partition visit;
 // no pathname arguments, VFS route, file handles or executable mappings.
-use super::{begin, check_block_bitmap, child_inode, lookup, same_name, volume,
+#[cfg(os_installed_system)]
+use super::begin;
+#[cfg(os_home_pair_system)]
+#[path = "ext4_system_pair.rs"]
+pub(super) mod pair;
+use super::{check_block_bitmap, child_inode, lookup, same_name, volume,
             Block, Check, Corrupt, Guid, Identity, Inode, NotFound, NotPublic, Route,
             TooSmall, Unsupported, View, Volume};
 use super::installed_io::{Programs, ROLES, IMAGE_LIMIT as LIMIT};
-use core::{cell::UnsafeCell, ffi::c_char, ptr, sync::atomic::{AtomicBool, Ordering}};
+use core::{cell::UnsafeCell, sync::atomic::{AtomicBool, Ordering}};
+#[cfg(os_installed_system)]
+use core::{ffi::c_char, ptr};
 use meridian_installed_root::{
     system_manifest::{Manifest, FILE_COUNT, LAYOUT, MANIFEST_MODE, MANIFEST_PATH, SIZE},
     Deployment, SIZE as RECORD_SIZE,
@@ -15,11 +22,15 @@ use meridian_installed_root::{
 mod pins;
 
 const MANIFEST: usize = LAYOUT.len();
-const NODES: usize = MANIFEST + 1 + cfg!(os_installed_command) as usize;
+const ANCHORS: usize = if cfg!(os_home_pair_system) { 2 } else { 0 };
+const NODES: usize = MANIFEST + 1 + cfg!(os_installed_command) as usize + ANCHORS;
 const DIRS: usize = LAYOUT.len() - FILE_COUNT;
 // Four fixed metadata blocks, at most 15 peers, one inode table block per
 // node, one block per directory, one manifest and 16 blocks per file.
-const CAP: usize = 4 + 15 + NODES + DIRS + 1 + FILE_COUNT * (LIMIT / 4096) +
+// The dedicated pair instead has one peer, one journal header and
+// two mount anchors. The journal inode shares the root's table block.
+const EXTRA: usize = if cfg!(os_home_pair_system) { 1 + 1 + ANCHORS } else { 15 };
+const CAP: usize = 4 + EXTRA + NODES + DIRS + 1 + FILE_COUNT * (LIMIT / 4096) +
     if cfg!(os_installed_command) { 2 } else { 0 };
 const _: () = assert!(SIZE <= 4096 && CAP <= 176);
 
@@ -82,12 +93,19 @@ type Tree = [Option<Node>; NODES];
 // Resolve the canonical layout parent first, enforcing each directory's
 // ownership and search/read permissions before looking up its children.
 #[inline(never)]
-fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree) -> Check<()> {
+fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree,
+           #[cfg(os_home_pair_system)] other: Guid,
+           #[cfg(os_home_pair_system)] pair: &[super::PairSample; 2]) -> Check<()> {
+    #[cfg(os_home_pair_system)]
+    let (sb, gd, root, log) = super::ext4_journal::project(volume, &pair[0], &pair[1], uuid, other)?;
+    #[cfg(os_installed_system)]
     let (sb, gd, root) = begin(volume, Some(uuid))?;
     let entries = LAYOUT.iter().map(|e| (e.path, e.mode, e.role.is_none()))
         .chain(core::iter::once((MANIFEST_PATH, MANIFEST_MODE, false)));
     #[cfg(os_installed_command)]
     let entries = entries.chain(core::iter::once(("/bin/mrdargs", 0o555, false)));
+    #[cfg(os_home_pair_system)]
+    let entries = entries.chain([("/home", 0o755, true), ("/root", 0o700, true)]);
     for (i, (path, mode, dir)) in entries.enumerate() {
         let prior = tree.get(..i).ok_or(Corrupt)?;
         let current = if i == 0 {
@@ -120,6 +138,8 @@ fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree) -> Check<()> {
         #[cfg(os_installed_command)]
         if i > MANIFEST && !(1..=8192).contains(&inode.size) { return Err(Unsupported); }
         let end = inode.block.checked_add(inode.blocks).ok_or(Corrupt)?;
+        #[cfg(os_home_pair_system)]
+        if inode.block < log.end && log.start < end { return Err(Corrupt); }
         for seen in prior.iter().flatten() {
             let other = seen.inode;
             if seen.number == current.number || (other.block < end &&
@@ -128,6 +148,16 @@ fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree) -> Check<()> {
             }
         }
         if dir {
+            #[cfg(os_home_pair_system)]
+            if i > MANIFEST {
+                let mut ids = [0; super::ENTRIES];
+                super::lookup_dir(volume, &sb, &gd, &current.route, &inode, &mut ids,
+                                  None, None, true)?;
+                // Never cover existing content by selecting a separate HOME.
+                if i == MANIFEST + 1 && ids[2] != 0 { return Err(Unsupported); }
+                *tree.get_mut(i).ok_or(Corrupt)? = Some(current);
+                continue;
+            }
             lookup(volume, &sb, &gd, &current.route, &inode, None)?;
         } else {
             check_block_bitmap(volume.block(0, 2)?, &sb, &gd, inode.block..end)?;
@@ -136,6 +166,8 @@ fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree) -> Check<()> {
     }
     // No payload is requested until the full metadata plan is accepted.
     for (i, node) in tree.iter().enumerate() {
+        #[cfg(os_home_pair_system)]
+        if i > MANIFEST { break; }
         if LAYOUT.get(i).is_some_and(|e| e.role.is_none()) { continue; }
         let inode = node.as_ref().ok_or(Corrupt)?.inode;
         for offset in 0..inode.blocks {
@@ -214,7 +246,11 @@ fn check(pages: &Pages, tree: &Tree, data: &mut [u8; LIMIT], item: &Deployment,
     files.next().is_none().then_some(())
 }
 
-struct Scratch { pages: Pages, data: [u8; LIMIT] }
+struct Scratch {
+    pages: Pages, data: [u8; LIMIT],
+    #[cfg(os_home_pair_system)]
+    reads: pair::Reads,
+}
 struct Private(UnsafeCell<Scratch>);
 // SAFETY: all access is exclusive under BUSY. Nothing in this static
 // allocation is borrowed by a consumer after the guard is released.
@@ -223,8 +259,11 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static PRIVATE: Private = Private(UnsafeCell::new(Scratch {
     pages: Pages { keys: [(0, 0); CAP], blocks: [[0; 4096]; CAP], used: 0 },
     data: [0; LIMIT],
+    #[cfg(os_home_pair_system)]
+    reads: pair::Reads::EMPTY,
 }));
 
+#[cfg(os_installed_system)]
 fn observe(source: &mut Volume<'_>, item: &Deployment, scratch: &mut Scratch,
            programs: Option<&mut Programs>) -> *const c_char {
     let mut loan = Volume(source.0, source.1, Some(&mut scratch.pages), source.3);
@@ -245,6 +284,7 @@ fn observe(source: &mut Volume<'_>, item: &Deployment, scratch: &mut Scratch,
 /// Trusted BSP callback with the protected resident record and a disjoint
 /// synchronous read-only partition loan as for os_ext4_probe_v1. Neither
 /// the caller nor the provider may retain or publish any borrowed pointer.
+#[cfg(os_installed_system)]
 #[no_mangle]
 pub unsafe extern "C" fn os_ext4_check_system_v1(
     view: *const View, record: *const [u8; RECORD_SIZE],
@@ -256,6 +296,7 @@ pub unsafe extern "C" fn os_ext4_check_system_v1(
     verify(&mut source, &item, None)
 }
 
+#[cfg(os_installed_system)]
 pub(super) fn verify(source: &mut Volume<'_>, item: &Deployment,
                      programs: Option<&mut Programs>) -> *const c_char {
     if item.manifest.bytes != SIZE as u64 || BUSY.swap(true, Ordering::Acquire) {

@@ -175,6 +175,27 @@ pub unsafe fn pair_sample_v1(view: *const View, expected: (Guid, u32), peer: (Gu
         .then_some(PairSample { observed: b, peer_checksum })
 }
 
+// A fresh observation in the MRDSYS reader's own page set. The enclosing
+// visitor confirms every cached page again on the uncached transport.
+#[cfg(os_home_pair_system)]
+pub(super) fn project(v: &mut Volume<'_>, expected: &PairSample, peer: &PairSample,
+                      uuid: Guid, other: Guid) -> Check<(Super, Group, Inode, core::ops::Range<u32>)> {
+    let sectors = v.0.sectors;
+    if v.0.peers != 1 || uuid == other || !expected.reciprocal_v1(peer) ||
+        sectors != expected.observed.report.root.blocks * 8 { return Err(Identity); }
+    let observed = observe(v, uuid, LogState::Home)?;
+    let sibling = &peer.observed.report.root;
+    let check = super_for(v.block(1, 0)?, sibling.blocks * 8, true, LogState::Home)?;
+    if check.uuid != other || check.uuid != sibling.uuid || check.blocks != sibling.blocks ||
+        &(PairSample { observed, peer_checksum: check.checksum }) != expected {
+        return Err(Identity);
+    }
+    let sb = super_for(v.block(0, 0)?, sectors, true, LogState::Home)?;
+    let gd = group(v.block(0, 1)?, &sb)?;
+    let log = inode(v.block(0, 4)?, &sb, 8, false, sb.blocks * 4096, false)?;
+    Ok((sb, gd, expected.observed.root, log.block..log.block + log.blocks))
+}
+
 /// # Safety
 /// Same trusted, disjoint, aligned synchronous kernel spans and one-block
 /// read loan as os_ext4_probe_v1. No output before transport revalidation.
