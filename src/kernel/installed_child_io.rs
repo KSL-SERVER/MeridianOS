@@ -76,7 +76,7 @@ unsafe extern "C" fn lease(role: u32) -> Lease {
 #[derive(Clone, Copy)]
 struct Exchange {
     caller: usize, n: usize, address: u64, capacity: u32, deadline: u64,
-    offer: Offer, reply: Option<wire::Reply>,
+    offer: Offer, reply: Option<wire::Reply>, sleeping: bool,
 }
 static QUEUES: [u8; 4] = [6; 4];
 fn wait_key(caller: usize) -> *const c_void {
@@ -217,16 +217,43 @@ fn control(s: &mut Store, x: Exchange) -> wire::Reply {
     x.complete(s,space,&a)
 }
 
+fn wake(x: &Exchange) {
+    if !unsafe { crate::os_thread_wake_v1(x.offer.current.owner.task,wait_key(x.caller),false) } {
+        invariant();
+    }
+}
+
+// An empty bounded receive has already had its FIFO turn. Keep its
+// answer and original park, not a second outstanding storage request.
+// Recheck authorization, the parked mapping, deadline and entire output
+// on every console pass, including idle refreshes. A matching SEND only
+// prompts the caller to retry; it cannot deliver data or set ready bits.
+fn revisit(s: &mut Store, selected: Option<&Exchange>) {
+    for caller in 0..3 {
+        let Some(x) = s.first.workers.io.slots[caller] else { continue; };
+        if !x.sleeping { continue; }
+        let peer = selected.is_some_and(|y| y.offer.op == wire::SEND &&
+            y.n == x.n && y.caller != caller && y.offer.generation == x.offer.generation);
+        let check = x.check(s);
+        if check.is_ok() && !peer { continue; }
+        let Some(slot) = &mut s.first.workers.io.slots[caller] else { invariant(); };
+        slot.sleeping = false;
+        if let Err(e) = check { slot.reply = Some(err(e)); }
+        wake(&x);
+    }
+}
+
 // Oldest serial first, at most one storage observation per pass. The
 // registry also needs an idle refresh to release its own IPC managers
 // after a task has left. No ledger guard crosses this call.
 pub(super) fn poll() {
-    let selected = {
+    let (selected,sleeping) = {
         let Some(mut g) = Guard::enter() else { return; };
         if !g.supervisor || g.store().first.workers.source.is_none() { return; }
         let s = g.store();
         let io = &mut s.first.workers.io;
         if io.selected.is_some() { invariant(); }
+        let sleeping = io.slots.iter().flatten().any(|x| x.sleeping);
         let choice = io.slots.iter().flatten().filter(|x| x.reply.is_none())
             .min_by_key(|x| x.offer.serial).copied();
         if let Some(x) = choice {
@@ -240,13 +267,21 @@ pub(super) fn poll() {
                 s.first.workers.io.reply(x,r);
             }
         }
-        choice
+        (choice,sleeping)
     };
     let delivered = unsafe { os_boot_storage_step_v1() };
-    let Some(x) = selected else { return; };
+    if selected.is_none() && !sleeping { return; }
     let Some(mut g) = Guard::enter() else { invariant(); };
     if !g.supervisor { invariant(); }
     let s = g.store();
+    if let Some(x) = &selected { complete_poll(s,*x,delivered); }
+    // Include an empty receive armed by this very pass. Its first check
+    // preceded the VFS return; the deadline or authority can already
+    // have changed. No second storage request or implicit delivery.
+    revisit(s,selected.as_ref());
+}
+
+fn complete_poll(s: &mut Store, x: Exchange, delivered: bool) {
     let w = &mut s.first.workers.io;
     let Some(now) = w.selected() else { invariant(); };
     if now.offer.serial != x.offer.serial { invariant(); }
@@ -259,8 +294,23 @@ pub(super) fn poll() {
         let Some(slot) = w.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
         slot.reply = Some(err(DENIED));
     }
-    if !unsafe { crate::os_thread_wake_v1(x.offer.current.owner.task,wait_key(x.caller),false) } {
-        invariant();
+    // Only the two storage roles have dedicated one-shot READY/STOP
+    // directions. Zero-deadline polls and the login path stay immediate.
+    // No SEND can race the arm: this is the only console, under one hold.
+    if x.n < 2 && x.offer.op == wire::RECV && x.deadline != 0 &&
+       now.reply.is_some_and(|r| r.status == u64::from(wire::AGAIN) && r.value == 0) {
+        // Only init's local pre-BIND check can yield AGAIN without a
+        // broker reply. A bound receive needs a successful VFS return.
+        let local = x.caller == 0 && w.bound.get(x.n) == Some(&false);
+        let Some(slot) = w.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
+        if !delivered && !local {
+            slot.reply = Some(err(DENIED));
+            wake(&x);
+        } else {
+            slot.sleeping = true;
+        }
+    } else {
+        wake(&x);
     }
 }
 
@@ -290,7 +340,7 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
             deadline: if binding || plan.operation == wire::SEND { 0 } else { plan.deadline },
         };
         let x = Exchange { caller,n,address:plan.address,capacity:plan.bytes,
-                           deadline:plan.deadline,offer,reply:None };
+                           deadline:plan.deadline,offer,reply:None,sleeping:false };
         let Some(slot) = w.slots.get_mut(caller) else { invariant(); };
         if slot.replace(x).is_some() { invariant(); }
         let rc = unsafe { crate::os_thread_park_v1(wait_key(caller), u64::MAX) };
