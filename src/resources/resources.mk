@@ -50,6 +50,18 @@ override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh-output/mrdsh
 else ifneq ($(INSTALLED_OUTPUT),0)
 $(error INSTALLED_OUTPUT must be 0 or 1)
 endif
+INSTALLED_COMMAND_IPC ?= 0
+override MRD_DEPLOYED_ARGS := $(BUILD)/native-mrdargs/mrdargs
+ifeq ($(INSTALLED_COMMAND_IPC),1)
+ifneq ($(INSTALLED_COMMAND),1)
+$(error INSTALLED_COMMAND_IPC=1 requires INSTALLED_COMMAND=1)
+endif
+override MRD_COMMAND_RUST += --cfg os_installed_command_ipc
+override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh-ipc/mrdsh
+override MRD_DEPLOYED_ARGS := $(BUILD)/native-mrdargs-ipc/mrdargs
+else ifneq ($(INSTALLED_COMMAND_IPC),0)
+$(error INSTALLED_COMMAND_IPC must be 0 or 1)
+endif
 MRD_INSTALL := $(BUILD)/installed-root
 INSTALLED_AUTHORITY ?= 0
 ifeq ($(INSTALLED_AUTHORITY),1)
@@ -147,7 +159,7 @@ $(MRD_BOOT)/modules.obj $(MRD_BOOT)/storage.obj: private CFLAGS += -DOS_INSTALLE
 # build, even if a cached file's mtime is older than the previous reader.
 override MRD_PROGRAM_FILES := $(MRD_DEPLOYED_SHELL) $(foreach name,deviced init logind mountd,$(BUILD)/native-$(name)/$(name))
 ifeq ($(INSTALLED_COMMAND),1)
-override MRD_PROGRAM_FILES += $(BUILD)/native-mrdargs/mrdargs
+override MRD_PROGRAM_FILES += $(MRD_DEPLOYED_ARGS)
 $(MRD_BOOT)/ext4-system.obj: $(MRD_PROGRAM_FILES) src/resources/installed_pins.rs
 $(MRD_BOOT)/reader.obj $(MRD_BOOT)/scheduler.obj: private CFLAGS += -DOS_INSTALLED_COMMAND=1
 endif
@@ -156,7 +168,7 @@ override mrd_pin = test ! -L '$(2)' && test -f '$(2)' && test -s '$(2)' && \
     digest=$$(sha256sum < '$(2)'); export MERIDIAN_DEPLOYED_$(1)_SHA256=$${digest%% *};
 override mrd_program_pins = set -eu; \
     $(call mrd_pin,MRDSH,$(MRD_DEPLOYED_SHELL)) \
-    $(if $(filter 1,$(INSTALLED_COMMAND)),$(call mrd_pin,MRDARGS,$(BUILD)/native-mrdargs/mrdargs)) \
+    $(if $(filter 1,$(INSTALLED_COMMAND)),$(call mrd_pin,MRDARGS,$(MRD_DEPLOYED_ARGS))) \
     $(call mrd_pin,DEVICED,$(BUILD)/native-deviced/deviced) \
     $(call mrd_pin,INIT,$(BUILD)/native-init/init) \
     $(call mrd_pin,LOGIND,$(BUILD)/native-logind/logind) \
@@ -218,6 +230,7 @@ MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone
 $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/kernel/process_init_calls.rs \
                        $(if $(filter 1,$(NATIVE_STREAMS)),src/kernel/installed_session.rs) \
                        $(if $(filter 1,$(INSTALLED_COMMAND)),src/kernel/installed_command.rs) \
+                       $(if $(filter 1,$(INSTALLED_COMMAND_IPC)),src/kernel/installed_command_ipc.rs src/kernel/installed_command_ipc.h) \
                        $(if $(filter 1,$(INSTALLED_OUTPUT)),src/kernel/installed_output.rs src/kernel/installed_output.h) \
                        src/kernel/installed_children.rs src/kernel/installed_child_io.rs \
                        src/kernel/installed_storage_ipc.rs src/kernel/installed_authority.rs \

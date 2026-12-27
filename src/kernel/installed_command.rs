@@ -142,6 +142,8 @@ pub(crate) fn dispatch(g: &mut Guard, plan: &Plan) -> Option<wire::Reply> {
             if issued { mask |= (1 << wire::SPAWN) | (1 << wire::CLOSE); }
             #[cfg(os_installed_output)]
             { mask |= super::output::operations(g); }
+            #[cfg(os_installed_command_ipc)]
+            { mask |= super::ipc::operations(g, true); }
             Ok(mask)
         }
         wire::CLOSE if same => {
@@ -184,7 +186,8 @@ fn spawn(g: &mut Guard, m: Member, parent: Space, plan: &Plan) -> Result<u64, u3
         return Err(wire::LIMIT);
     }
     // Exactly one authorized output. Never inherit stdin, stderr, a
-    // service handle, the image itself or either IPC direction.
+    // service handle, image or receive right. A separately authorized
+    // session may also explicitly delegate a command-only SEND.
     let mut inherit = [0; size_of::<wire::Handles>()];
     read(parent, plan.inherit, &mut inherit)?;
     #[cfg(os_installed_output)]
@@ -198,12 +201,19 @@ fn spawn(g: &mut Guard, m: Member, parent: Space, plan: &Plan) -> Result<u64, u3
     let local = m.streams.local[1];
     let mut wanted = [0; 40];
     for (b, n) in wanted.iter_mut().skip(8).zip(local.to_le_bytes()) { *b = n; }
+    #[cfg(os_installed_command_ipc)]
+    let delegated = super::ipc::authorize(g, m, &inherit, &mut wanted)?;
+    #[cfg(all(os_installed_command_ipc, os_installed_output))]
+    if delegated && redirected { return Err(wire::DENIED); }
     if inherit.iter().zip(&wanted).any(|(a,b)| a != b) { return Err(wire::DENIED); }
     let args = unsafe { &mut *START.0.get() }.get_mut(..plan.bytes as usize).ok_or(wire::INVALID)?;
     let result = read(parent, plan.address, args).and_then(|()| {
         let streams = Lease::issue(g, m.original.session, m.streams.generation, OUT)
             .map_err(|_| wire::LIMIT)?;
-        unsafe { publish(g, m, parent, args, streams, #[cfg(os_installed_output)] redirected) }
+        #[cfg(os_installed_command_ipc)]
+        let send = if delegated { g.store().handles.issue()? } else { 0 };
+        unsafe { publish(g, m, parent, args, streams, #[cfg(os_installed_output)] redirected,
+                           #[cfg(os_installed_command_ipc)] send) }
     });
     for byte in args { unsafe { ptr::write_volatile(byte, 0); } }
     result
@@ -214,7 +224,8 @@ fn spawn(g: &mut Guard, m: Member, parent: Space, plan: &Plan) -> Result<u64, u3
 // the independent IPC principal; no PID, grant or zombie remains.
 #[inline(never)]
 unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams: Lease,
-                  #[cfg(os_installed_output)] redirected: bool)
+                  #[cfg(os_installed_output)] redirected: bool,
+                  #[cfg(os_installed_command_ipc)] send: u64)
     -> Result<u64, u32> {
     let store = g.store();
     let pid = store.issued.checked_add(1).ok_or(wire::LIMIT)?;
@@ -231,7 +242,10 @@ unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams:
         Err(reason)
     };
     let input = process_native::Input::plain(args.as_ptr(), args.len() as u32);
-    let native_bytes = match store.scratch.stage_bound(stage, pid, input, streams.handles()) {
+    let handles = streams.handles();
+    #[cfg(os_installed_command_ipc)]
+    let handles = wire::Handles { send, ..handles };
+    let native_bytes = match store.scratch.stage_bound(stage, pid, input, handles) {
         Ok(n) => n,
         Err(crate::INVALID) => return cancel(wire::INVALID),
         Err(_) => return cancel(wire::IMAGE),
@@ -247,6 +261,18 @@ unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams:
     }
     let valid = leader(g).is_some_and(|(v,_)| v.own == m.own &&
         v.streams.local.iter().zip(&m.streams.local).all(|(a,b)| a == b)) && terminal(g, m);
+    #[cfg(os_installed_command_ipc)]
+    let mail = if valid {
+        let child = Owner { pid, task, space: target.token, principal: peer.token };
+        match super::ipc::prepare(g, m, stage, target, child, send) {
+            Ok(value) => value,
+            Err(e) => {
+                os_scheduler_command_finish_v1(m.own.task, task, target, false);
+                retire(peer.token);
+                return cancel(e);
+            }
+        }
+    } else { None };
     type Seal = unsafe extern "C" fn(Space, u64, u64, Space,
         *const c_void, *const c_void, u64, Lease) -> bool;
     let seal: Seal = os_user_space_command_seal_v1;
@@ -267,6 +293,8 @@ unsafe fn publish(g: &mut Guard, m: Member, parent: Space, args: &[u8], streams:
     let record = Record { pid, parent: m.own.pid, task, principal: peer.token, space: target.token,
         entry: Some(process_native::builtin::run), reason: NO_RETURN, native_bytes, command: true,
         ..crate::EMPTY };
+    #[cfg(os_installed_command_ipc)]
+    if let Some(prepared) = mail { prepared.publish(g); }
     let s = g.store();
     let Some(child) = s.sessions.slots.get_mut(i) else { invariant(); };
     if child.own != Owner::NONE { invariant(); }

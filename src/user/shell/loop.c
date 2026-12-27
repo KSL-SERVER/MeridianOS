@@ -1,4 +1,7 @@
 #include "shell.h"
+#ifdef MRD_INSTALLED_COMMAND_IPC
+#include "../args/receipt.h"
+#endif
 #include <meridian/bytes.h>
 #include <meridian/decimal.h>
 
@@ -206,6 +209,9 @@ static int fresh(const Session *s, uint64_t h)
 {
     return h && h != s->streams.input && h != s->streams.output &&
            h != s->streams.error && h != s->streams.send && h != s->streams.recv &&
+#ifdef MRD_INSTALLED_COMMAND_IPC
+           h != s->command_image && h != s->mail_delegate && h != s->mail_inbox &&
+#endif
            h != s->image;
 }
 
@@ -297,16 +303,39 @@ static void launch(Session *s, Field *args, size_t argc, Field *env, size_t envc
     /* The trusted launcher lent the session one reusable reference.
      * Never pass the name as the authority, nor grant stdin to a writer.
      * The per-command image/close transaction below stays independent. */
-    if (s->command_image && (IS(args[0], "mrdargs") || IS(args[0], "/bin/mrdargs"))) {
+#ifdef MRD_INSTALLED_COMMAND_IPC
+    int mail = IS(args[0], "mrdargs-ipc");
+    if (mail && (t.mode || !s->mail_delegate || !s->mail_inbox)) {
+        fail(s, 126, MSH_SPAWN_V1, MERIDIAN_NATIVE_DENIED_V1);
+        return;
+    }
+#endif
+    if (s->command_image && (IS(args[0], "mrdargs") || IS(args[0], "/bin/mrdargs")
+#ifdef MRD_INSTALLED_COMMAND_IPC
+        || mail
+#endif
+        )) {
         if (!redirect(s, t)) return;
         const struct meridian_native_handles_v1 output = {
             .output = s->writer ? s->writer : s->streams.output,
+#ifdef MRD_INSTALLED_COMMAND_IPC
+            .send = mail ? s->mail_delegate : 0,
+#endif
         };
         Reply child = call(s, MERIDIAN_NATIVE_SPAWN_V1, s->command_image,
                            (uintptr_t)s->parse.words, start.size, (uintptr_t)&output);
         if (child.status) fail(s, 126, MSH_SPAWN_V1, child.status);
         else if (!child.value) fail(s, 125, MSH_PROTOCOL_V1, 0);
-        else s->pid = child.value;
+        else {
+            s->pid = child.value;
+#ifdef MRD_INSTALLED_COMMAND_IPC
+            if (mail) {
+                uint16_t bytes = 0;
+                for (size_t i = 1; i < argc; ++i) bytes += args[i].length + 1;
+                s->mail_expected = mrd_args_receipt_v1(argc - 1, bytes);
+            }
+#endif
+        }
         return;
     }
 #endif
@@ -420,6 +449,20 @@ static Stop settle(Session *s)
         else if (s->command.child.reason == MERIDIAN_NATIVE_EXITED_V1)
             s->command.code = s->command.child.code;
         else s->command.code = s->command.child.reason == MERIDIAN_NATIVE_FAULT_V1 ? 125 : 130;
+#ifdef MRD_INSTALLED_COMMAND_IPC
+        /* WAIT succeeded (or was terminally rejected). The detached
+         * sender cannot add new data. Never restart SPAWN on cancellation. */
+        if (s->mail_expected) {
+            uint64_t data[8] = {0};
+            Reply msg = call(s, MERIDIAN_NATIVE_RECV_V1, s->mail_inbox, (uintptr_t)data, sizeof data, 0);
+            int valid = !msg.status && msg.value == 8 && data[0] == s->mail_expected;
+            if (!msg.status)
+                msg = call(s, MERIDIAN_NATIVE_RECV_V1, s->mail_inbox, (uintptr_t)data, sizeof data, 0);
+            if ((!s->command.code && !valid) || msg.status != MERIDIAN_NATIVE_CLOSED_V1 || msg.value)
+                fail(s, 125, MSH_PROTOCOL_V1, msg.status);
+            s->mail_expected = 0;
+        }
+#endif
         finish(s);
     }
     if (!s->command.code && (s->command.close_error || s->command.finish_error))
@@ -439,6 +482,13 @@ static Stop end(Session *s, uint32_t reason)
 {
     Stop stop = {reason, s->last, 0};
 #ifdef MRD_INSTALLED_COMMAND
+#ifdef MRD_INSTALLED_COMMAND_IPC
+    if (s->mail_delegate) {
+        Reply a = call(s, MERIDIAN_NATIVE_CLOSE_V1, s->mail_delegate, 0, 0, 0);
+        Reply b = call(s, MERIDIAN_NATIVE_CLOSE_V1, s->mail_inbox, 0, 0, 0);
+        if (a.status || a.value || b.status || b.value) stop.code = 125;
+    }
+#endif
     if (s->command_image) {
         Reply r = call(s, MERIDIAN_NATIVE_CLOSE_V1, s->command_image, 0, 0, 0);
         if (r.status || r.value) {

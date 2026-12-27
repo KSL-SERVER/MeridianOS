@@ -95,6 +95,11 @@ pub unsafe extern "C" fn os_user_space_shell_seal_v1(
         reaper == handle.owner || !os_thread_can_park_v1() ||
         !os_scheduler_installed_reserved_v1(task, sealed, 1) { return false; }
     let Ok(slot) = (&mut *super::BSP.0.get()).find(handle, Access::Staging) else { return false; };
+    #[cfg(os_installed_command_ipc)]
+    if slot.channel != delivery::Lease::NONE && (!slot.channel.valid() ||
+        slot.channel.side != delivery::RECV || streams.local.contains(&slot.channel.local)) {
+        return false;
+    }
     slot.handle = sealed;
     slot.task = task;
     slot.reaper = reaper;
@@ -117,7 +122,8 @@ pub unsafe extern "C" fn os_user_space_shell_live_v1(
 }
 
 // Only the foreground program's independently reserved native task. No
-// MRDSYS role, generic prepared context, IPC frame, stdin or service data.
+// MRDSYS role, generic prepared context, stdin or service data.
+// A staged command mailbox, if present, is send-only and never HOME.
 #[cfg(os_installed_command)]
 #[no_mangle]
 pub unsafe extern "C" fn os_user_space_command_seal_v1(
@@ -156,6 +162,11 @@ unsafe fn seal_command(
         output == 0 || shell.streams.local[1] != output ||
         shell.streams.local.contains(&streams.local[1]) { return false; }
     let Ok(slot) = store.find(handle, Access::Staging) else { return false; };
+    #[cfg(os_installed_command_ipc)]
+    if slot.channel != delivery::Lease::NONE && (_home || !slot.channel.valid() ||
+        slot.channel.side != delivery::SEND || streams.local.contains(&slot.channel.local)) {
+        return false;
+    }
     slot.handle = sealed;
     slot.task = task;
     slot.reaper = reaper;
@@ -205,5 +216,34 @@ pub unsafe extern "C" fn os_user_space_shell_reply_v1(
     let mut data = [0; 64];
     for (dst, src) in data.iter_mut().zip(reply) { *dst = *src; }
     span.write_message(&data, 24);
+    true
+}
+
+// A staging lease is neither execution admission nor a transport
+// credential. The existing shell/command seal remains mandatory. Only
+// the corresponding unpublished reservation may stage its own direction.
+// Destruction on any later failure also clears this lease.
+#[cfg(os_installed_command_ipc)]
+#[no_mangle]
+pub unsafe extern "C" fn os_user_space_command_stage_ipc_v1(
+    stage: Handle, owner: *const core::ffi::c_void, task: u64, leader: u64, lease: delivery::Lease,
+) -> bool {
+    extern "C" {
+        fn os_scheduler_installed_reserved_v1(task: u64, handle: Handle, role: u32) -> bool;
+        fn os_scheduler_command_reserved_v1(leader: u64, task: u64, handle: Handle) -> bool;
+    }
+    if !lease.valid() || task == 0 || owner.is_null() || owner == stage.owner ||
+        !os_thread_can_park_v1() { return false; }
+    let sealed = Handle { owner, token: stage.token };
+    let reserved = if leader == 0 {
+        lease.side == delivery::RECV && os_scheduler_installed_reserved_v1(task, sealed, 1)
+    } else {
+        lease.side == delivery::SEND && os_scheduler_command_reserved_v1(leader, task, sealed)
+    };
+    if !reserved { return false; }
+    let Ok(slot) = (&mut *super::BSP.0.get()).find(stage, Access::Staging) else { return false; };
+    if slot.admitted || slot.installed != 0 || slot.channel != delivery::Lease::NONE ||
+        !slot.streams.empty() { return false; }
+    slot.channel = lease;
     true
 }

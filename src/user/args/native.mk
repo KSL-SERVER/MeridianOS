@@ -24,3 +24,19 @@ $(MRD_ARGS)/mrdargs: $(MRD_ARGS_OBJS) $(MSH_TARGET)/layout.ld $(MRD_ARGS_RULES)
 	    --defsym=MERIDIAN_LAYOUT_ENTRY=_start -T "$(MSH_TARGET)/layout.ld" $(MRD_ARGS_OBJS) -o "$@.tmp"
 	chmod 0444 "$@.tmp"
 	mv -f "$@.tmp" "$@"
+
+# Explicit IPC program, never substitute it for the ordinary mrdargs.
+MRD_ARGS_IPC := $(BUILD)/native-mrdargs-ipc
+MRD_ARGS_IPC_OBJS := $(filter-out $(MRD_ARGS)/args.o,$(MRD_ARGS_OBJS)) $(MRD_ARGS_IPC)/args.o
+.PHONY: native-mrdargs-ipc
+native-mrdargs-ipc: $(MRD_ARGS_IPC)/mrdargs
+$(MRD_ARGS_IPC)/args.o: src/user/args/args.c src/user/args/receipt.h $(SDK_BYTES_HEADERS) \
+                        $(MSH_TARGET)/clang.rsp $(MRD_ARGS_RULES)
+	@mkdir -p "$(@D)"
+	$(CLANG) @"$(MSH_TARGET)/clang.rsp" -std=c17 -Oz -mno-red-zone -fpie -I"$(SDK)/include" \
+	    -DMRD_INSTALLED_COMMAND_IPC=1 -c "$<" -o "$@"
+$(MRD_ARGS_IPC)/mrdargs: $(MRD_ARGS_IPC_OBJS) $(MSH_TARGET)/layout.ld $(MRD_ARGS_RULES)
+	$(LD_LLD) -m elf_x86_64 -static --orphan-handling=error --fatal-warnings \
+	    --defsym=MERIDIAN_LAYOUT_ENTRY=_start -T "$(MSH_TARGET)/layout.ld" $(MRD_ARGS_IPC_OBJS) -o "$@.tmp"
+	chmod 0444 "$@.tmp"
+	mv -f "$@.tmp" "$@"

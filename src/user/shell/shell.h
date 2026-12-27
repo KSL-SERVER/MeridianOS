@@ -43,6 +43,9 @@ struct msh_session_v1 {
 #ifdef MRD_INSTALLED_COMMAND
     /* One session-owned reference, not the per-command image above. */
     uint64_t command_image;
+#ifdef MRD_INSTALLED_COMMAND_IPC
+    uint64_t mail_delegate, mail_inbox, mail_expected;
+#endif
 #ifdef MRD_INSTALLED_OUTPUT
     uint64_t output_sequence;
     uint32_t output_stopped;

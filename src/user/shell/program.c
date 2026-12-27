@@ -115,7 +115,11 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
 #ifdef MRD_INSTALLED_COMMAND
     /* The number only locates a slot issued to this actual shell. A
      * normal stream-only session gets no number, even with this build. */
-    if (!arg.status && arg.argc == 3 && arg.length == 2 &&
+    if (!arg.status && (arg.argc == 3
+#ifdef MRD_INSTALLED_COMMAND_IPC
+        || arg.argc == 5
+#endif
+        ) && arg.length == 2 &&
         !meridian_memcmp_v1(args + arg.offset, "-i", 2)) {
         struct meridian_start_result_v1 slot = meridian_start_arg_v1(args, bytes - sizeof *entry, 2);
         if (slot.status || slot.length != 20) return 64;
@@ -127,6 +131,22 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
             local.value == session.streams.error) return 125;
 #ifdef MRD_INSTALLED_OUTPUT
         if (local.value == session.streams.send || local.value == session.streams.recv) return 125;
+#endif
+#ifdef MRD_INSTALLED_COMMAND_IPC
+        if (arg.argc == 5) {
+            if (!(info.value & (UINT64_C(1) << MERIDIAN_NATIVE_RECV_V1))) return 125;
+            for (unsigned i = 3; i <= 4; ++i) {
+                slot = meridian_start_arg_v1(args, bytes - sizeof *entry, i);
+                if (slot.status || slot.length != 20) return 64;
+                struct meridian_decimal_u64_v1 n = meridian_parse_u64_dec_v1(args + slot.offset, 20);
+                if (n.status || !n.value || n.value == local.value || n.value == session.mail_delegate ||
+                    n.value == session.streams.input || n.value == session.streams.output ||
+                    n.value == session.streams.error || n.value == session.streams.send ||
+                    n.value == session.streams.recv) return 125;
+                if (i == 3) session.mail_delegate = n.value;
+                else session.mail_inbox = n.value;
+            }
+        }
 #endif
         session.command_image = local.value;
         interactive = 1;

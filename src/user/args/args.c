@@ -1,5 +1,8 @@
 /* A standalone D-028 ordinary program. Write each argument after argv[0]
- * as a separate line. No stdin, stderr, IPC, path or file privileges. */
+ * as a separate line. No stdin, stderr, path or file privileges. */
+#ifdef MRD_INSTALLED_COMMAND_IPC
+#include "receipt.h"
+#endif
 #include <meridian/native.h>
 #include <meridian/start_data.h>
 
@@ -26,7 +29,12 @@ uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
 {
     if (((uintptr_t)entry & 15) || !meridian_native_entry_valid_v1(entry, bytes)) return 125;
     const struct meridian_native_handles_v1 *h = &entry->handles;
+#ifdef MRD_INSTALLED_COMMAND_IPC
+    if (!h->output || h->input || h->error || h->recv || h->send == h->output) return 125;
+    uint16_t written = 0;
+#else
     if (!h->output || h->input || h->error || h->send || h->recv) return 125;
+#endif
     const uint8_t *data = (const uint8_t *)(entry + 1);
     size_t size = bytes - sizeof *entry;
     const struct meridian_start_result_v1 head = meridian_start_arg_v1(data, size, 0);
@@ -34,7 +42,11 @@ uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
 
     Call call = meridian_native_request_v1(MERIDIAN_NATIVE_INFO_V1, 0, 0, 0, 0);
     Reply r = mrd_args_call_v1(&call);
-    const uint64_t required = 15 | (UINT64_C(1) << MERIDIAN_NATIVE_WRITE_V1);
+    uint64_t required = 15 | (UINT64_C(1) << MERIDIAN_NATIVE_WRITE_V1);
+#ifdef MRD_INSTALLED_COMMAND_IPC
+    if (h->send) required |= (UINT64_C(1) << MERIDIAN_NATIVE_SEND_V1) |
+                             (UINT64_C(1) << MERIDIAN_NATIVE_CLOSE_V1);
+#endif
     if (r.status || (r.value & required) != required) return 125;
     call = meridian_native_request_v1(MERIDIAN_NATIVE_PID_V1, 0, 0, 0, 0);
     r = mrd_args_call_v1(&call);
@@ -45,6 +57,21 @@ uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
         const struct meridian_start_result_v1 arg = meridian_start_arg_v1(data, size, i);
         if (arg.status || !write_all(h->output, data + arg.offset, arg.length) ||
             !write_all(h->output, &lf, 1)) return 1;
+#ifdef MRD_INSTALLED_COMMAND_IPC
+        written += arg.length + 1;
+#endif
     }
+#ifdef MRD_INSTALLED_COMMAND_IPC
+    if (h->send) {
+        const uint64_t data = mrd_args_receipt_v1(head.argc - 1, written);
+        call = meridian_native_request_v1(MERIDIAN_NATIVE_SEND_V1, h->send, (uintptr_t)&data,
+                                          sizeof data, 0);
+        r = mrd_args_call_v1(&call);
+        if (r.status || r.value != sizeof data) return 125;
+        call = meridian_native_request_v1(MERIDIAN_NATIVE_CLOSE_V1, h->send, 0, 0, 0);
+        r = mrd_args_call_v1(&call);
+        if (r.status || r.value) return 125;
+    }
+#endif
     return 0;
 }

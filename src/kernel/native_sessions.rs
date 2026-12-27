@@ -124,6 +124,8 @@ impl Ledger {
         if r.command {
             pty::installed::output::detached(&mut self.installed.output, *slot, r.reason, r.value);
         }
+        #[cfg(os_installed_command_ipc)]
+        if r.command { self.installed.ipc.detached(*slot); }
         if slot.own == slot.leader { self.revoke(id); } else { *slot = EMPTY; }
         #[cfg(os_native_streams)]
         self.cleanup(id);

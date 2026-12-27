@@ -10,6 +10,9 @@ use core::{ffi::c_void, mem::size_of, ptr};
 #[cfg(os_installed_command)]
 #[path = "installed_command.rs"]
 pub(crate) mod command;
+#[cfg(os_installed_command_ipc)]
+#[path = "installed_command_ipc.rs"]
+pub(crate) mod ipc;
 #[cfg(os_installed_output)]
 #[path = "installed_output.rs"]
 pub(crate) mod output;
@@ -61,6 +64,8 @@ extern "C" {
 pub(in crate::native_sessions) struct State {
     #[cfg(os_installed_command)]
     image: command::Image,
+    #[cfg(os_installed_command_ipc)]
+    pub(in crate::native_sessions) ipc: ipc::State,
     #[cfg(os_installed_output)]
     pub(in crate::native_sessions) output: output::State,
     source: Option<Source>, service: u64, sequence: u64,
@@ -70,16 +75,21 @@ impl State {
     pub(in crate::native_sessions) const EMPTY: Self = Self {
         #[cfg(os_installed_command)]
         image: command::Image::EMPTY,
+        #[cfg(os_installed_command_ipc)]
+        ipc: ipc::State::EMPTY,
         #[cfg(os_installed_output)]
         output: output::State::EMPTY,
         source: None, service: 0, sequence: 0, pending: None, staged: None, live: None,
     };
     pub(in crate::native_sessions) fn registered(&self) -> bool { self.source.is_some() }
 
-    #[cfg(os_installed_output)]
+    #[cfg(any(os_installed_output, os_installed_command_ipc))]
     pub(super) fn disconnect(&mut self, id: u64) {
         if self.live.is_some_and(|b| b.login.grant.session == id) {
+            #[cfg(os_installed_output)]
             self.output.revoke();
+            #[cfg(os_installed_command_ipc)]
+            self.ipc.revoke();
         }
     }
 
@@ -90,6 +100,8 @@ impl State {
             self.image.clear();
             #[cfg(os_installed_output)]
             self.output.revoke();
+            #[cfg(os_installed_command_ipc)]
+            self.ipc.revoke();
             source.cancel(&binding.login);
         }
     }
@@ -307,6 +319,12 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
     let block = extended.as_ref().map_or(ARGS, |data| &data[..]);
     #[cfg(not(os_installed_command))]
     let block = ARGS;
+    #[cfg(os_installed_command_ipc)]
+    let mail = ipc::offer(g, &login)?;
+    #[cfg(os_installed_command_ipc)]
+    let extra = mail.zip(extended.as_ref()).map(|(ids, base)| ids.arguments(base));
+    #[cfg(os_installed_command_ipc)]
+    let block = extra.as_ref().map_or(block, |data| &data[..]);
     let args = process_native::Input::plain(block.as_ptr(), block.len() as u32);
     let handles = streams.handles();
     #[cfg(os_installed_output)]
@@ -319,11 +337,17 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
     let task = os_scheduler_installed_reserve_v1(target, SHELL);
     let leader = Subject { pid, task, space: target.token, principal: peer.token };
     let binding = Binding { login, leader, pty: terminal.generation };
-    let status = if task == 0 { THREAD }
-        else if !login.held(g, source) || !source.commit.is_some_and(|commit| commit(&binding)) ||
+    let mut status = if task == 0 { THREAD } else { OK };
+    #[cfg(os_installed_command_ipc)]
+    if status == OK && mail.is_some_and(|ids| !ids.stage(staging, target.owner, task, peer.token)) {
+        status = IMAGE;
+    }
+    if status == OK {
+        status = if !login.held(g, source) || !source.commit.is_some_and(|commit| commit(&binding)) ||
                 !source.matches(g, &binding) || !login.timely() { IDENTITY }
-        else if !os_user_space_shell_seal_v1(staging, target.owner, reaper(i), task, streams) { IMAGE }
-        else { OK };
+            else if !os_user_space_shell_seal_v1(staging, target.owner, reaper(i), task, streams) { IMAGE }
+            else { OK };
+    }
     if status != OK {
         if task != 0 { os_scheduler_init_finish_v1(task, target, false); }
         retire(peer.token);
@@ -341,6 +365,8 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space)
     *member = Member { own, leader: own, original: login.grant, mask: 0, streams };
     #[cfg(os_installed_output)]
     store.sessions.installed.output.bind(handles);
+    #[cfg(os_installed_command_ipc)]
+    store.sessions.installed.ipc.bind(own, id, binding.pty, mail);
     store.sessions.installed.live = Some(binding);
     let Some(slot) = store.slots.get_mut(i) else { invariant(); };
     *slot = record;

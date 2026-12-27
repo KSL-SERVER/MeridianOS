@@ -248,7 +248,7 @@ fn attempt(g: &mut Guard, plan: &Plan) -> Result<u64, u32> {
         let Some(slot) = s.slots.get_mut(index) else { invariant(); };
         let Some(n) = slot.streams.local.iter_mut().find(|n| **n == plan.subject) else { invariant(); };
         *n = 0;
-        #[cfg(os_installed_output)]
+        #[cfg(any(os_installed_output, os_installed_command_ipc))]
         if m.own == m.leader { s.installed.disconnect(st.session); }
         s.close_unused(st.session);
         return Ok(0);
@@ -337,7 +337,7 @@ pub extern "C" fn os_process_session_pty_hangup_v1(id: u64) -> u32 {
     let Some(t) = s.terminal(id) else { return pty::OWNER; };
     if t.master.is_null() { return pty::CLOSED; }
     t.close(1);
-    #[cfg(os_installed_output)]
+    #[cfg(any(os_installed_output, os_installed_command_ipc))]
     s.installed.disconnect(id);
     s.wake_streams(id);
     pty::OK

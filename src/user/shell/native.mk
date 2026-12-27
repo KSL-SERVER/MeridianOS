@@ -77,3 +77,25 @@ $(MRDSH_OUT)/mrdsh: $(MRDSH_OUT_OBJS) $(MRDSH_LINK) $(MRDSH_RULES)
 	    -T "$(MRDSH_LINK)" $(MRDSH_OUT_OBJS) -o "$@.tmp"
 	chmod 0444 "$@.tmp"
 	mv -f "$@.tmp" "$@"
+
+# Optional ordinary IPC client. MHO1 support stays dormant without the
+# independent service pair. The mailbox never occupies those slots.
+MRDSH_IPC := $(BUILD)/native-mrdsh-ipc
+MRDSH_IPC_C := $(addprefix $(MRDSH_IPC)/,program.o loop.o output.o)
+MRDSH_IPC_OBJS := $(MRDSH)/entry.o $(MRDSH_IPC_C) \
+    $(filter-out $(MRDSH)/program.o $(MRDSH)/loop.o,$(MRDSH_C)) $(MRDSH)/parse.o
+.PHONY: native-mrdsh-ipc
+native-mrdsh-ipc: $(MRDSH_IPC)/mrdsh
+$(MRDSH_IPC)/program.o: src/user/shell/program.c src/user/shell/program.h
+$(MRDSH_IPC)/loop.o: src/user/shell/loop.c src/user/args/receipt.h
+$(MRDSH_IPC)/output.o: src/user/shell/output.c
+$(MRDSH_IPC_C): src/user/shell/shell.h $(SDK_BYTES_HEADERS) $(MSH_TARGET)/clang.rsp $(MRDSH_RULES)
+	@mkdir -p "$(@D)"
+	$(CLANG) @"$(MSH_TARGET)/clang.rsp" -std=c17 -Oz -mno-red-zone -fpie -I"$(SDK)/include" \
+	    -DMRD_INSTALLED_COMMAND=1 -DMRD_INSTALLED_OUTPUT=1 -DMRD_INSTALLED_COMMAND_IPC=1 \
+	    -c "$(filter %.c,$^)" -o "$@"
+$(MRDSH_IPC)/mrdsh: $(MRDSH_IPC_OBJS) $(MRDSH_LINK) $(MRDSH_RULES)
+	$(LD_LLD) -m elf_x86_64 -static --orphan-handling=error --fatal-warnings \
+	    -T "$(MRDSH_LINK)" $(MRDSH_IPC_OBJS) -o "$@.tmp"
+	chmod 0444 "$@.tmp"
+	mv -f "$@.tmp" "$@"
