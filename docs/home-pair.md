@@ -1,6 +1,6 @@
 # 双盘 B：只读系统与独占 HOME 的实验租约
 
-[双盘提供方](../src/kernel/home_provider/volume/pair.rs)是[独立 HOME 输出库](home-provider.md)的另一种私有编译档，**只限自行建立、可丢弃且未经挂载的两个普通文件盘**。系统盘只读，HOME 盘独立核准，不能向 ROOT、ESP、分区表或其他盘写入。它不自动发现设备、不提供生产注册方或用户入口，不改变任何启动档。另有独立的[传输观察档](#只读队列与清单复核)，只做登记前核对，不接通写入；[启动前候选交接](#启动前双盘候选交接)另外核对驻留部署记录和两个文件系统。
+[双盘提供方](../src/kernel/home_provider/volume/pair.rs)是[独立 HOME 输出库](home-provider.md)的另一种私有编译档，**只限自行建立、可丢弃且未经挂载的两个普通文件盘**。系统盘只读，HOME 盘独立核准，不能向 ROOT、ESP、分区表或其他盘写入。它不自动发现设备、不提供生产注册方或用户入口，不改变任何启动档。另有独立的[传输观察档](#只读队列与清单复核)，只做登记前核对，不接通写入；[启动前候选交接](#启动前双盘候选交接)另外核对驻留部署记录和两个文件系统。[可选部署入口](#部署入口的双盘只读复核)仅在独立编译时调用只读检查，结束即交还。
 
 这里的 B 指独立 HOME 布局。原来[单盘只读的部署视图](installed-root-handoff.md#只读存储视图)即使采用 B，也只选一块只读盘，不能把它当成本档。双盘实验复用 MRDROOT 1 的布局和卷标识，**这份记录本身既不选择第二块设备，也不产生写权限**。安装模式的引导、封存块复验、只读分区访问器、受保护终端和设备服务仍按原规则工作。此处的系统盘是预先制备的带日志 ext4 账户卷，不是已能启动的系统镜像。
 
@@ -63,7 +63,7 @@
 2. 对 `src/kernel/partuuid.rs` 加 `--crate-name meridian_provider --cfg os_home_pair --cfg os_home_pair_watch --cfg os_home_pair_entry`，用 `--extern` 指向上一步的两个库。此档从 `home_pair_watch::entry` 导入 `Site`、`Fence`、`Mount`、`Partition`、`Drive`、`Scope` 和 `Candidates`；不加 `os_home_provider` 或 `os_home_callbacks`。
 3. 单独编译 `src/boot/installed/reader.rs`，仅依赖部署记录库，不加 `os_installed_selection`。独立的 C 对象 `src/boot/installed/reader.c` 和 `src/arch/x86_64/virtio_blk.c` 均用 `-DOS_EXT4_PROBE=1 -DOS_INSTALLED_SELECTION=1 -DOS_INSTALLED_PAIR_WATCH=1 -DOS_INSTALLED_PAIR_ENTRY=1`。使用配套版本头、部署槽、早期镜像、SHA-256 及底层设备支持。这里的 C 选择宏强制驱动只读，不代表启用 Rust 单盘选择和发布。
 
-现有主入口、Live、安装器和回调库不调用此入口，也不接受来自终端或介质的选盘参数。
+默认主入口、Live、安装器和回调库不调用此入口，也不接受来自终端或介质的选盘参数。
 
 ## 双盘候选的短期系统文件复核
 
@@ -87,7 +87,7 @@
 
 沿用上面的[独立编译条件](#独立编译条件)，只对 `meridian_pair_reader` 和 `meridian_provider` 额外加 `--cfg os_home_pair_system`；前者也须通过 `--extern` 指向同一启用 `mrd_system_manifest_v1` 的 `meridian_installed_root`。C 读者与 Virtio 对象均另加 `-DOS_INSTALLED_PAIR_SYSTEM=1`，不能混用其他档的同名对象。此档的 GPT 和分区读取须在上面的核准窗口内进行；单独使用 `Candidates` 时仍按原预检档构建。
 
-尚无正式双盘核准签发方、实机排他控制和启动接线。此档不发布唯一根和独立 HOME，不提供持久账户、登录或文件保存，不替代双固件来宾验收。
+尚无正式双盘核准签发方、实机排他控制或默认启动接线。此档不发布唯一根和独立 HOME，不提供持久账户、登录或文件保存，不替代双固件来宾验收。
 
 ## 单次启动核准与撤销
 
@@ -98,3 +98,18 @@
 3. `revoke()` 可重复调用。尚未发布时立即销毁保留的核准；已发布时只置撤销标记，下一核准点拒绝继续。调用方在空闲时须立即对读者调用 `retire()` 或丢弃它，不能等待撤销自动解锁。此前仍维持两盘排他。超限、错误或交还均按原规则逆序释放；失效的读者不再读盘。任何已交付的副本都不代表持续授权。
 
 启动槽不能证明两块介质物理独立。端口、DMA 和队列标识不排除宿主写入、同介质别名或控制器替换；缺少独立核准来源和实际满足 `Authority` 排他、失效与到期契约的设备所有者时，不得接入来宾启动。无默认签发方，不改变单盘路径。
+
+## 部署入口的双盘只读复核
+
+[已安装系统主入口](../src/boot/installed/main.c)有一个独立编译档。它在 D-029 的原始交接中只接受布局 B，以一次性的[只读复核](../src/boot/installed/pair.rs)取代单盘选卷，**无论成败均停止**。成功只报告 `pair MRDSYS checked and retired; no mount or services`，随后仍是 `root not bound; stopped`。不在运行时切档，不回落到单盘、RAMFS 或维护 Shell，不发布根、独立 HOME、服务、账户或凭据。
+
+1. 原样校验 112 字节交接、内核页表、驻留 PE 和早期镜像。布局正确后按原顺序建立时钟、PCI、调度器和 IOMMU 策略。未编入两项可信输入时，报告 `independent pair sources unavailable`，不初始化磁盘。无论缺少输入还是遇到错误，都不重试。
+2. 只有外部输入档才进行传统 Virtio 两队列初始化。此时仅协商控制器、登记端口及 DMA、固定本次启动的绑定，不提交扇区请求。可写候选只被置于保护状态，不能据此认定是 HOME。部署方和介质所有者仍须各自从受保护状态核准；均不接收驱动观察、介质数据、对方快照或待比对参数。路由、角色、介质和清单必须在探测前预定；本次启动的易失身份必须由可信控制器所有者独立绑定，不能把枚举结果回填为核准。
+3. 复用[单次启动槽](#单次启动核准与撤销)。在两把锁内核对完整记录、原队列和清单，用原检查窗口执行全部读取。HOME 原先在设备初始化时进行的安装标记和 MBR 读取推迟到每次 GPT 复核：要求 LBA 34 全零并核对保护 MBR、主备表及两卷身份。所有请求仍计入原窗口预算，不写、不刷盘。发现标记、身份变化、撤销或到期即拒绝，不重新选盘。
+4. 首轮 MRDSYS 复核成功后，在同一绑定上再调用一次 `current()`。交还读者，逆序释放实际持有的锁并销毁一次性核准，撤销启动槽后才返回结果。交还的是读者与核准，**不是**卸载控制器或撤除底层 DMA 映射。本入口不交出文件副本、指针或授权；读到五项程序内容不代表已核对独立程序构建或有权执行。
+
+### 专用对象和外部输入
+
+- 沿用上面的独立复核档及 `os_home_pair_owner`。在全新的独立对象目录中，给部署 `main.c`、`reader.c` 和 Virtio 驱动使用相同的复核档 C 宏，并加 `-DOS_INSTALLED_PAIR_REVIEW=1 -DOS_EARLY_ELF=1 -DOS_AHCI=0 -DOS_SHELL_INSTALLER=0 -DOS_CONFIG_DATA_IMPORT=0`，限制见[私有 v1 接口](../src/boot/installed/pair.h)。给新增的 `src/boot/installed/pair.rs` 单独加 `--cfg os_installed_pair_review`。不链接普通选卷与挂载对象、任务入口或写回调，不修改现有 Make 目标、部署记录及启动参数。
+- 仅当另有经审查的**两个独立可信实现**时，才允许该 Rust 入口再加 `--cfg os_pair_sources`，用 `--extern` 绑定同一份 `meridian_provider` 和下列两个库。缺少任一库应编译失败。部署库 `meridian_pair_enrollment::site_v1() -> Option<&'static Site>` 借出常驻不可变核准；设备库 `meridian_pair_custody::take_v1() -> Option<A>` 交付一次性的 `A: Authority`。任一返回 `None` 都在提交首个扇区请求前停止。不能把一个来源的结果传给另一个来源当作其独立核准。
+- 所有者及每个锁守卫分别限 64 字节、对齐不超过 16 字节，外部状态不得按值复制到早期栈。两个入口须同一 BSP 线程同步、无阻塞、无重入、无介质访问。链接了两个库并不证明来源独立、物理排他或持久刷盘；这些仍须另行审查。仓库不提供签发方或模拟替代，不改变现有启动档，不以宿主仿真或试链作为来宾验收。

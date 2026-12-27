@@ -49,6 +49,9 @@ const char *os_boot_get_installed_v1(const struct os_boot_info *info,
                                   version, early.bytes, digest, out);
 }
 
+#if OS_INSTALLED_PAIR_REVIEW
+#include "pair.h"
+#endif
 #if OS_INSTALLED_PAIR_SYSTEM && (OS_INSTALLED_PAIR_SYSTEM != 1 || OS_INSTALLED_PAIR_ENTRY != 1)
 #error "paired system inspection requires the isolated pair entry"
 #endif

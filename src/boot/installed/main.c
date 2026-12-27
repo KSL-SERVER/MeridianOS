@@ -4,6 +4,9 @@
 #include <os/log.h>
 #include <os/memory.h>
 #include <os_build_version.h>
+#if OS_INSTALLED_PAIR_REVIEW || OS_INSTALLED_PAIR_WATCH || OS_INSTALLED_PAIR_ENTRY || OS_INSTALLED_PAIR_SYSTEM
+#include "pair.h"
+#endif
 #if OS_EXT4_PROBE
 #include <os/installed_selection.h>
 #include <os/iommu.h>
@@ -13,6 +16,7 @@
 #include <os/virtio_blk.h>
 #include "../../kernel/slab.h"
 
+#if !OS_INSTALLED_PAIR_REVIEW
 /* Consume the actual mounted namespace, not the partition probe or its
  * scratch copies. No paths returned by readdir are opened or logged. */
 enum { BOOT_OWNER = 1 };
@@ -197,10 +201,18 @@ static void inspect_programs(void) {
     os_log("INSTALLED: storage view only; no services; stopped\n");
 }
 
+#endif
+
 /* Only after the independent deployment handoff succeeded. As in the
  * maintenance entry, PIT must run before devices, and IOMMU admission
  * precedes every DMA client. Do not boot the maintenance catalog here. */
 static bool locate(const struct os_boot_info *info, const struct os_installed_expect_v1 *expected) {
+#if OS_INSTALLED_PAIR_REVIEW
+    if (expected->layout != 2) {
+        os_log("INSTALLED: pair review requires independent HOME\n");
+        return false;
+    }
+#endif
     os_slab_end_boot_v1();
     os_interrupts_init();
     if (!os_pci_inventory_init_v1()->cached) {
@@ -210,6 +222,16 @@ static bool locate(const struct os_boot_info *info, const struct os_installed_ex
     os_pci_init_extended_v1(info);
     os_scheduler_init();
     os_iommu_init_v1(info);
+#if OS_INSTALLED_PAIR_REVIEW
+    // No fallthrough to the single-disk selector, even on success.
+    const char *error = os_boot_pair_review_v1(info);
+    if (error) {
+        os_log("INSTALLED: "); os_log(error); os_log("\n");
+    } else {
+        os_log("INSTALLED: pair MRDSYS checked and retired; no mount or services\n");
+    }
+    return false;
+#else
     if (!os_disk_init_v1()) {
         os_log("INSTALLED: storage unavailable\n");
         return false;
@@ -252,6 +274,7 @@ static bool locate(const struct os_boot_info *info, const struct os_installed_ex
         return false;
     }
     return true;
+#endif
 }
 #endif
 
@@ -282,10 +305,14 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
         os_log(expected.layout == 1 ? "INSTALLED: record read; HOME A\n" :
                                       "INSTALLED: record read; HOME B\n");
 #if OS_EXT4_PROBE
+#if OS_INSTALLED_PAIR_REVIEW
+        (void)locate(info, &expected);
+#else
         if (locate(info, &expected)) {
             inspect_programs();
             os_arch_halt();
         }
+#endif
 #else
         os_log("INSTALLED: volume provider unavailable\n");
 #endif

@@ -9,6 +9,10 @@
 #include <os/log.h>
 #include <os/pci_io.h>
 #include <os/partuuid.h>
+#if OS_INSTALLED_PAIR_REVIEW
+#include "../../boot/installed/pair.h"
+#include <os/scheduler.h>
+#endif
 #if OS_INSTALLED_PAIR_SYSTEM && (OS_INSTALLED_PAIR_SYSTEM != 1 || OS_INSTALLED_PAIR_ENTRY != 1)
 #error "paired system inspection requires the isolated pair entry"
 #endif
@@ -282,7 +286,19 @@ static void identify(const struct os_pci_function *f, void *unused) {
 
 /* Both transports use the same bounds, write capabilities, readback and
  * flush policy. Only the platform owns raw device handles. */
+#if OS_INSTALLED_PAIR_REVIEW
+// No ordinary or discovery client can submit even a read. Only the
+// guarded read_sectors call below can enter the transport.
 static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
+    (void)lba; (void)op; (void)blocks;
+    return false;
+}
+
+static bool pair_read(uint32_t lba, unsigned blocks) {
+    const uint32_t op = BLK_IN;
+#else
+static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
+#endif
 #if OS_INSTALLED_SELECTION
     // This deployment stage has no writable clients. Enforce the boundary
     // before either transport can see a write or a flush request.
@@ -533,6 +549,15 @@ static bool probe_drive(unsigned index) {
         unit->kind = PROTECTED;
         return true;
     }
+#if OS_INSTALLED_PAIR_REVIEW
+    // Negotiate only. Quarantine every writable candidate until the
+    // original two queues match the external Site under both guards.
+    // Never classify an installer, fixture or blank target at startup.
+    if (!data_capacity() || !unit->supports_flush) return false;
+    unit->state = OS_INSTALL_DISK_PROTECTED;
+    unit->kind = PROTECTED;
+    return true;
+#else
     if (data_capacity()) {
         if (!unit->supports_flush) return true;
         if (!transfer(TARGET_MARKER, false)) return false;
@@ -569,6 +594,7 @@ static bool probe_drive(unsigned index) {
     unit->state = OS_INSTALL_DISK_PROTECTED;
     os_log("VIRTIO-BLK: ready sectors=4096 queue="); os_log_uint(unit->count); os_log("\n");
     return true;
+#endif
 }
 
 bool os_disk_init_v1(void) {
@@ -587,6 +613,10 @@ bool os_disk_init_v1(void) {
         .value = {.vendor_id = 0x1af4, .class_code = 1}
     };
     os_pci_probe_v1(&virtio, identify, NULL);
+#if OS_INSTALLED_PAIR_REVIEW
+    if (found != 2 || drives[0].type != OS_INSTALL_DISK_VIRTIO ||
+        drives[1].type != OS_INSTALL_DISK_VIRTIO) return false;
+#endif
 #if OS_AHCI
     /* Append deterministic port order after Virtio to preserve existing vdN
      * ordinals. Disable all writes on inventory overflow, never truncate the
@@ -1426,7 +1456,11 @@ static const uint8_t *read_sectors(uint32_t lba, unsigned count) {
     w->lost = true;
     if (!w->remaining) return NULL;
     --w->remaining;
+#if OS_INSTALLED_PAIR_REVIEW
+    if (!pair_read(lba, count)) return NULL;
+#else
     if (!request(lba, BLK_IN, count)) return NULL;
+#endif
     w->lost = false;
     return still_held() ? unit->sector : NULL;
 #else
@@ -1624,6 +1658,15 @@ static const uint8_t *read_gpt(unsigned disk, uint32_t lba, unsigned blocks) {
     const uint32_t n = unit->capacity;
     if (n < 68 || !((blocks == 1 && (lba <= 1 || lba == n - 1)) ||
                     (blocks == 32 && (lba == 2 || lba == n - 33)))) return NULL;
+#if OS_INSTALLED_PAIR_REVIEW
+    // Defer the HOME installer marker read to each authorized GPT
+    // sample. Require a zero marker and a protective MBR; no fixtures.
+    // The ordinary full GPT reader still checks both headers and arrays.
+    if (!lba && blocks == 1 && !media_read_only(unit)) {
+        const uint8_t *marker = read_sectors(TARGET_MARKER, 1);
+        if (!marker || !match(marker, blank_sector, BYTES) || !same_device()) return NULL;
+    }
+#endif
     return read_sectors(lba, blocks);
 }
 
@@ -1780,6 +1823,14 @@ bool os_disk_installed_pair_links_v1(struct os_installed_pair_links_v1 *out) {
     if (ok) *out = snapshot;
     return ok;
 }
+
+#if OS_INSTALLED_PAIR_REVIEW
+bool os_disk_pair_prepare_v1(void) {
+    struct os_installed_pair_links_v1 links;
+    return os_scheduler_service_context_v1() && os_disk_init_v1() &&
+           os_disk_installed_pair_links_v1(&links);
+}
+#endif
 
 bool os_disk_installed_pair_inventory_v1(struct os_installed_inventory_v1 *out) {
     if (!out || (uintptr_t)out % _Alignof(struct os_installed_inventory_v1)) return false;
