@@ -424,6 +424,16 @@ static void finish(Session *s)
     s->writer = 0;
 }
 
+/* Only a well-formed error can end a pending operation or request a
+ * retry. A reported success may have consumed the result; check its
+ * payload separately below rather than replaying it. */
+static uint64_t pending_error(Reply r, uint64_t terminal)
+{
+    if (!r.status) return 0;
+    if (r.value || r.status > MERIDIAN_NATIVE_RETRY_V1) return MERIDIAN_NATIVE_INVALID_V1;
+    return r.status == terminal ? 0 : r.status;
+}
+
 /* Failed spawn unwinds in reverse order. After a successful spawn the
  * child owns its independent references; release our image before waiting,
  * retain the output transaction until the precise child result is consumed. */
@@ -432,16 +442,16 @@ static Stop settle(Session *s)
     if (!s->pid) finish(s);
     if (s->image) {
         Reply r = call(s, MERIDIAN_NATIVE_CLOSE_V1, s->image, 0, 0, 0);
-        if (r.status && r.status != MERIDIAN_NATIVE_HANDLE_V1)
-            return (Stop){MSH_CLOSE_PENDING_V1, s->last, r.status};
+        uint64_t error = pending_error(r, MERIDIAN_NATIVE_HANDLE_V1);
+        if (error) return (Stop){MSH_CLOSE_PENDING_V1, s->last, error};
         s->image = 0;
         if (r.status || r.value)
             s->command.close_error = r.status ? r.status : MERIDIAN_NATIVE_INVALID_V1;
     }
     if (s->pid) {
         Reply r = call(s, MERIDIAN_NATIVE_WAIT_V1, s->pid, MERIDIAN_NATIVE_FOREVER_V1, 0, 0);
-        if (r.status && r.status != MERIDIAN_NATIVE_CHILD_V1)
-            return (Stop){MSH_WAIT_PENDING_V1, s->last, r.status};
+        uint64_t error = pending_error(r, MERIDIAN_NATIVE_CHILD_V1);
+        if (error) return (Stop){MSH_WAIT_PENDING_V1, s->last, error};
         s->pid = 0;
         if (r.status) fail(s, 125, MSH_WAIT_V1, r.status);
         else if (!meridian_native_unpack_wait_v1(r, &s->command.child))
