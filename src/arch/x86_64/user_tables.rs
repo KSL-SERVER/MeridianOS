@@ -211,17 +211,34 @@ impl Map {
                 !same(read(self.pdpt, i), middle, false) ||
                 !same(read(self.directory, i), bottom, false) { return false; }
         }
-        // The validated ELF sequence and the stack are sorted by VA.
-        let mut leaves = self.leaves.iter().filter(|p| p.entry != 0).peekable();
+        // The ELF and stack leaves are sorted by VA. Match the next
+        // journal entry only within the unvisited part of this table.
+        // Leave unmatched entries pending: even a stale or duplicate VA
+        // must not skip a volatile read or pass the final tail check.
+        let mut leaves = self.leaves.iter().filter(|p| p.entry != 0);
+        let mut next = leaves.next();
         for (i, &table) in self.tables.iter().enumerate() {
             if table == 0 { continue; }
-            for j in 0..COUNT {
-                let va = BASE + (i * COUNT + j) as u64 * PAGE;
-                let next = leaves.next_if(|p| p.va == va);
-                if !same(read(table, j), next.map_or(0, |p| p.entry), true) { return false; }
+            let base = BASE + (i * COUNT) as u64 * PAGE;
+            let mut j = 0;
+            loop {
+                let (end, entry) = match next {
+                    Some(p) if p.va % PAGE == 0 && p.va >= base + j as u64 * PAGE &&
+                        p.va < base + COUNT as u64 * PAGE =>
+                        (((p.va - base) / PAGE) as usize, p.entry),
+                    _ => (COUNT, 0),
+                };
+                while j < end {
+                    if read(table, j) != 0 { return false; }
+                    j += 1;
+                }
+                if j == COUNT { break; }
+                if !same(read(table, j), entry, true) { return false; }
+                j += 1;
+                next = leaves.next();
             }
         }
-        leaves.next().is_none()
+        next.is_none()
     }
 
     // Store::find has matched the owner/generation and checked the whole
