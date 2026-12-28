@@ -242,6 +242,15 @@ pub(super) fn supervisor(s: &mut Store, ready: bool) {
     if ready && ready_login(s).is_none() { s.first.workers.supervised = false; }
 }
 
+// Stop ordinary admission without changing service grants or shutdown IPC.
+// Only the exact boot init whose admission was decided may be closed.
+#[cfg(os_installed_authority)]
+pub(crate) fn close_login(s: &mut Store, init: Identity) {
+    if s.first.member.is_some_and(|m| m.identity == init) {
+        s.first.workers.supervised = false;
+    }
+}
+
 static LAUNCH: u8 = 4;
 static LOAN: u8 = 5;
 fn queue() -> *const c_void { ptr::addr_of!(LAUNCH).cast() }

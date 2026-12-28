@@ -144,29 +144,43 @@ fn supervise(stop: bool) -> u32 {
     // Ask the real ledger *before* borrowing the issuer: it checks all
     // installed grants, which in turn need the live issuer callbacks.
     let proof = ready_login(guard.store());
-    access(ABSENT, |b| {
-        if b.group.is_none() { return b.status; }
+    let (status, closing) = access((ABSENT,None), |b| {
+        let Some(init) = b.group.as_ref().map(|g| g.init.id) else {
+            return (b.status,None);
+        };
         let status = b.status;
-        let Some(g) = b.current() else { b.retire(); return REVOKED; };
-        if status == STOPPING { return STOPPING; }
+        let Some(g) = b.current() else {
+            b.retire();
+            return (REVOKED,Some(init));
+        };
+        if status == STOPPING { return (STOPPING,Some(init)); }
         let pipes = &mut g.control.pipes;
-        if pipes.ready.open_for_send() { return STARTING; }
-        if !proof.is_some_and(|l| l.init == g.init.id &&
+        if pipes.ready.open_for_send() { return (STARTING,None); }
+        if !proof.is_some_and(|l| l.init == init &&
             l.input == g.slots.objects[0] && l.output == g.slots.objects[1] &&
             l.error == g.slots.objects[2]) ||
            (pipes.ready.queued() && pipes.ready.receive().is_err()) {
             b.retire();
-            return REVOKED;
+            return (REVOKED,Some(init));
         }
         if stop {
             if pipes.stop.send(7,*b"stop-v1\0").is_err() {
                 b.retire();
-                return REVOKED;
+                return (REVOKED,Some(init));
             }
             b.status = STOPPING;
-        } else { b.status = READY; }
-        b.status
-    })
+            (STOPPING,Some(init))
+        } else {
+            b.status = READY;
+            (READY,None)
+        }
+    });
+    // The issuer no longer owns the Book borrow. Close ordinary
+    // admission in the same process guard, before init forwards STOP.
+    if let Some(init) = closing {
+        crate::process_init::children::close_login(guard.store(),init);
+    }
+    status
 }
 
 #[no_mangle]
