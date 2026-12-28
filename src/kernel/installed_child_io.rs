@@ -193,6 +193,12 @@ impl State {
     pub(super) fn rollback(&mut self, n: usize) {
         if n == 2 { self.login = None; }
     }
+    fn login_signal(&mut self, stop: bool) -> Result<&mut ipc::Signal,u32> {
+        let pipes = self.login.as_mut().ok_or(DENIED)?;
+        #[cfg(os_installed_authority)]
+        if !pipes.connected() { return Err(DENIED); }
+        Ok(if stop { &mut pipes.stop } else { &mut pipes.ready })
+    }
     pub(super) fn login_open(&self) -> bool {
         self.login.as_ref().is_some_and(|p| {
             #[cfg(os_installed_authority)]
@@ -247,11 +253,10 @@ unsafe extern "C" fn finish(serial: u64, answer: *const Answer) {
 // the login provider, a password channel or a way to start a session.
 fn control(s: &mut Store, x: Exchange) -> wire::Reply {
     let space = match x.check(s) { Ok(v) => v, Err(e) => return err(e) };
-    let Some(pipes) = &mut s.first.workers.io.login else { return err(DENIED); };
-    #[cfg(os_installed_authority)]
-    if !pipes.connected() { return err(DENIED); }
     let sending = x.offer.op == wire::SEND;
-    let signal = if sending == (x.caller == 0) { &mut pipes.stop } else { &mut pipes.ready };
+    let signal = match s.first.workers.io.login_signal(sending == (x.caller == 0)) {
+        Ok(v) => v, Err(e) => return err(e),
+    };
     if sending {
         return match signal.send(x.capacity,x.offer.data) {
             Ok(()) => ok(x.capacity.into()), Err(e) => err(e),
@@ -277,13 +282,21 @@ fn wake(x: &Exchange) {
 // on every console pass, including idle refreshes. A matching SEND only
 // prompts the caller to retry; it cannot deliver data or set ready bits.
 fn revisit(s: &mut Store, selected: Option<&Exchange>) {
-    for caller in 0..3 {
+    for caller in 0..s.first.workers.io.slots.len() {
         let Some(x) = s.first.workers.io.slots[caller] else { continue; };
         if !x.sleeping { continue; }
-        let peer = selected.is_some_and(|y| y.offer.op == wire::SEND &&
-            y.n == x.n && y.caller != caller && y.offer.generation == x.offer.generation);
-        let check = x.check(s);
-        if check.is_ok() && !peer { continue; }
+        let check = x.check(s).and_then(|_| {
+            if x.n == 2 {
+                // The private pair is local. Inspect the exact receive
+                // direction after validation, not a proposed SEND.
+                let signal = s.first.workers.io.login_signal(caller != 0)?;
+                if signal.delivered() { return Err(CLOSED); }
+                return Ok(signal.queued());
+            }
+            Ok(selected.is_some_and(|y| y.offer.op == wire::SEND &&
+                y.n == x.n && y.caller != caller && y.offer.generation == x.offer.generation))
+        });
+        if matches!(check,Ok(false)) { continue; }
         let Some(slot) = &mut s.first.workers.io.slots[caller] else { invariant(); };
         slot.sleeping = false;
         if let Err(e) = check { slot.reply = Some(err(e)); }
@@ -363,14 +376,14 @@ fn complete_poll(s: &mut Store, x: Exchange, delivered: bool) {
             if !delivered || !keep { w.drain = None; }
         }
     }
-    // Only the two storage roles have dedicated one-shot READY/STOP
-    // directions. Zero-deadline polls and the login path stay immediate.
+    // Only bounded, empty READY/STOP receives can stay parked.
     // No SEND can race the arm: this is the only console, under one hold.
-    if x.n < 2 && x.offer.op == wire::RECV && x.deadline != 0 &&
+    if x.n < 3 && x.offer.op == wire::RECV && x.deadline != 0 &&
        now.reply.is_some_and(|r| r.status == u64::from(wire::AGAIN) && r.value == 0) {
-        // Only init's local pre-BIND check can yield AGAIN without a
-        // broker reply. A bound receive needs a successful VFS return.
-        let local = x.caller == 0 && w.bound.get(x.n) == Some(&false);
+        // Login uses its own IPC pair, not the VFS broker. Only init's
+        // pre-BIND poll is local for storage; a bound receive still
+        // needs a successful VFS return.
+        let local = x.n == 2 || (x.caller == 0 && w.bound.get(x.n) == Some(&false));
         let Some(slot) = w.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
         if !delivered && !local {
             slot.reply = Some(err(DENIED));
