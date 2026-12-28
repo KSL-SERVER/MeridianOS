@@ -7,6 +7,8 @@ use crate::{checked_inode, field, inode, inode_block, lookup_dir, u16le, u32le,
             Check, Identity, Invalid, NotPublic, Route, Volume, ENTRIES};
 use core::num::{NonZeroU32, NonZeroU64};
 
+pub mod published;
+
 pub const LIMIT: u8 = 62;
 const _: () = assert!(LIMIT as usize + 2 <= ENTRIES);
 const DIRECTORY: u32 = 12;
