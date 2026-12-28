@@ -298,3 +298,8 @@ pub unsafe extern "C" fn os_partuuid_scan_v1(
         Err(e) => { out.write_bytes(0, 1); e }
     }
 }
+
+// The host-only fixed image verifier needs the same GPT decoders.
+#[cfg(mrd_offline_root)]
+#[path = "../resources/gpt_readback.rs"]
+pub mod gpt_readback;

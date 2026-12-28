@@ -164,11 +164,11 @@ pub fn create() -> io::Result<()> {
     report("manifest", item)
 }
 
-pub fn check(expected: &Deployment, #[cfg(mrd_offline_root)] write_root: bool) -> io::Result<()> {
-    let data = read(NAME)?;
+pub fn check(expected: &Deployment, #[cfg(mrd_offline_root)] image: Option<ImageRequest>) -> io::Result<()> {
+    let data = input(NAME, #[cfg(mrd_offline_root)] &image)?;
     let manifest = Manifest::decode(&data, expected, |bytes| sha256(bytes).ok())
         .ok_or_else(|| io::Error::other("system manifest does not match canonical deployment"))?;
-    #[cfg(mrd_offline_root)] if write_root { return produce(expected, &manifest, &data); }
+    #[cfg(mrd_offline_root)] if let Some(req) = image { return produce(expected, &manifest, &data, req); }
     tree(&manifest, Some(expected.manifest), #[cfg(mrd_pinned_programs)] Some(&data), #[cfg(mrd_offline_root)] None)
 }
 
@@ -255,16 +255,41 @@ mod root_image;
 pub(super) use root_image::checksum;
 
 #[cfg(mrd_offline_root)]
-pub(super) fn image_option(args: &[std::ffi::OsString]) -> (&[std::ffi::OsString], bool) {
-    match args {
-        [cmd, _, _, flag] if cmd == "verify-system" && flag == "--root-image" => (&args[..3], true),
-        _ => (args, false),
-    }
+#[path = "uefi_image.rs"]
+mod uefi_image;
+
+#[cfg(mrd_offline_root)]
+pub(super) struct ImageRequest {
+    pub(super) pe: Vec<u8>,
+    disk: Option<uefi_image::Parameters>,
 }
 
 #[cfg(mrd_offline_root)]
-fn produce(expected: &Deployment, manifest: &Manifest, data: &[u8; SIZE]) -> io::Result<()> {
+pub(super) fn image_option(args: &[std::ffi::OsString]) -> io::Result<(&[std::ffi::OsString], Option<ImageRequest>)> {
+    let disk = match args {
+        [cmd, _, _, flag] if cmd == "verify-system" && flag == "--root-image" => None,
+        [cmd, _, _, flag, disk, esp, sectors, first] if cmd == "verify-system" && flag == "--uefi-image" =>
+            Some(uefi_image::Parameters::parse(disk, esp, sectors, first)?),
+        _ => return Ok((args, None)),
+    };
+    Ok((&args[..3], Some(ImageRequest { pe: Vec::new(), disk })))
+}
+
+#[cfg(mrd_offline_root)]
+fn produce(expected: &Deployment, manifest: &Manifest, data: &[u8; SIZE], req: ImageRequest) -> io::Result<()> {
     let mut bodies = Vec::new();
     tree(manifest, Some(expected.manifest), Some(data), Some(&mut bodies))?;
-    root_image::publish(expected.root.fs_uuid, expected.home.is_some(), &bodies, data)
+    let disk = req.disk.map(|ids| uefi_image::Carrier::new(ids, expected.root, &req.pe)).transpose()?;
+    root_image::publish(expected.root.fs_uuid, expected.home.is_some(), &bodies, data, disk.as_ref())
+}
+
+#[cfg(not(mrd_offline_root))]
+use self::read as input;
+
+#[cfg(mrd_offline_root)]
+fn input(path: &str, image: &Option<ImageRequest>) -> io::Result<[u8; SIZE]> {
+    if image.as_ref().is_some_and(|v| v.disk.is_some()) {
+        member(path, &fs::metadata(".")?, MANIFEST_MODE, SIZE as u64)?
+            .try_into().map_err(|_| io::Error::other("invalid manifest length"))
+    } else { read(path) }
 }

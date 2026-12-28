@@ -189,10 +189,10 @@ fn run() -> io::Result<()> {
     let usage = || io::Error::other(format!(
         "usage: {TOOL} manifest < system.plan\n\
          or: {TOOL} (pack|check|check-system|seal|verify BYTES SHA256|verify-system BYTES SHA256) < approved.plan"));
-    let args: Vec<_> = env::args_os().skip(1).take(5).collect();
+    let args: Vec<_> = env::args_os().skip(1).take(ARG_LIMIT).collect();
     let args = args.as_slice(); // one extra slot rejects trailing arguments
-    #[cfg(mrd_offline_root)] let (args, write_root) = system_package::image_option(args);
-    #[cfg(mrd_offline_root)] let mut root_pe = write_root.then(Vec::new);
+    // Retain the same checked PE for both image variants.
+    #[cfg(mrd_offline_root)] let (args, mut image) = system_package::image_option(args)?;
     #[cfg(mrd_pinned_programs)] let (args, show_layout) = match args {
         [cmd, _, _, flag] if cmd == "verify-system" && flag == "--target-layout" => (&args[..3], true),
         _ => (args, false),
@@ -214,16 +214,16 @@ fn run() -> io::Result<()> {
     let expected = plan(&text).ok_or_else(|| io::Error::other("invalid deployment plan syntax"))?;
     let bytes = expected.encode().ok_or_else(|| io::Error::other("invalid version, artifact or volume identity"))?;
     if let Action::Verify(receipt) = action {
-        verify_sealed(SEALED, receipt, expected.kernel, &bytes, #[cfg(mrd_offline_root)] root_pe.as_mut())?;
+        verify_sealed(SEALED, receipt, expected.kernel, &bytes, #[cfg(mrd_offline_root)] image.as_mut().map(|v| &mut v.pe))?;
     } else {
         if matches!(action, Action::Check | Action::Seal) { verify_record(RECORD, &expected)?; }
         verify_artifact("kernel.base", expected.kernel)?;
     }
-    verify_early("early.img", expected.early, #[cfg(mrd_offline_root)] root_pe)?;
+    verify_early("early.img", expected.early, #[cfg(mrd_offline_root)] image.as_ref().map(|v| v.pe.as_slice()))?;
     // The build-specific tool has no opaque fallback, even for pack,
     // seal or a receiver using the shorter check / verify spelling.
     if system || cfg!(mrd_pinned_programs) {
-        system_package::check(&expected, #[cfg(mrd_offline_root)] write_root)?;
+        system_package::check(&expected, #[cfg(mrd_offline_root)] image)?;
     } else {
         verify_artifact("system.manifest", expected.manifest)?;
     }
@@ -271,9 +271,9 @@ fn check_end(path: &str, file: &mut File, bytes: u64) -> io::Result<()> {
 use verify_artifact as verify_early;
 
 #[cfg(mrd_offline_root)]
-fn verify_early(path: &str, spec: Artifact, root_pe: Option<Vec<u8>>) -> io::Result<()> {
+fn verify_early(path: &str, spec: Artifact, root_pe: Option<&[u8]>) -> io::Result<()> {
     let Some(image) = root_pe else { return verify_artifact(path, spec); };
-    let embedded = install_pe::embedded_early(&image)
+    let embedded = install_pe::embedded_early(image)
         .filter(|bytes| bytes.len() as u64 == spec.bytes)
         .ok_or_else(|| io::Error::other("expected one matching read-only .early section"))?;
     let mut file = regular(path, spec.bytes)?;
@@ -285,3 +285,6 @@ fn verify_early(path: &str, spec: Artifact, root_pe: Option<Vec<u8>>) -> io::Res
     }
     Ok(())
 }
+
+#[cfg(not(mrd_offline_root))] const ARG_LIMIT: usize = 5;
+#[cfg(mrd_offline_root)] const ARG_LIMIT: usize = 9;
