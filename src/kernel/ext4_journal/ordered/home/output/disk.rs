@@ -2,8 +2,8 @@
 // The original two-page replacement profile does not admit EXT_ATTR.
 use super::super::super::{log, Update};
 use super::super::{allocate, journal, path, Access, Batch, Entry, Plan, Request, Step, MAX, SUPER};
-use super::{inspect_with, plan, reject, Binding, Error, Home, Phase, Previous, Receipt, Service,
-            Target, Workspace, Writer};
+use super::{inspect_with, plan, reject, Binding, Change, Completion, Error, Home, Mode, Phase,
+            Previous, Receipt, Service, Target, Workspace, Writer};
 use crate::{checked_inode, field, inode, inode_block, same_name, u32le, Block, Check,
             Identity, Invalid, NotPublic, Unsupported, Volume};
 use core::num::NonZeroU32;
@@ -123,21 +123,22 @@ impl Writer<'_> {
     }
 
     fn check(&self, v: &mut Volume<'_>, op: &Request<'_>, plan: &Plan, sequence: u32,
-             scratch: &mut [Block; 2]) -> Check<()> {
+             scratch: &mut [Block; 2]) -> Check<u64> {
         let Some(f) = self.original.file else {
             return path::confirm(v, &self.id, op, plan, sequence, scratch);
         };
         let (_, now) = observe(v, &self.id, &self.target, self.owner.home, scratch)?;
+        let current = now.file.ok_or(Identity)?;
         let wanted = File { version: f.version + 1, size: op.bytes(), change: op.unix_seconds,
                             modified: op.unix_seconds, extra: [0; 8], ..f };
-        if now.journal != plan.journal || now.sequence != sequence || now.file != Some(wanted) ||
+        if now.journal != plan.journal || now.sequence != sequence || current != wanted ||
             u32le(v.block(0, 0)?, 1024 + 0x30)? != op.unix_seconds ||
             !same_name(v.block(0, f.block)?, &self.storage.next) { return Err(Identity); }
-        Ok(())
+        Ok(current.version)
     }
 
     pub(super) fn commit(&self, io: &mut impl Service, time: u32, work: &mut Workspace)
-                         -> Result<Receipt, Error> {
+                         -> Result<Completion, Error> {
         let id = &self.id;
         let op = Request {
             account: self.target.account(), claim: self.owner.home.claim,
@@ -161,9 +162,17 @@ impl Writer<'_> {
         self.permitted(io, time).map_err(reject)?;
         let mut access = Access { io, id, read };
         journal::commit(&mut access, &plan, time, batch, &mut scratch[0])?;
-        access.inspect(|v| self.check(v, &op, &plan, plan.sequence + 1, scratch))
+        let version = access.inspect(|v| self.check(v, &op, &plan, plan.sequence + 1, scratch))
             .map_err(|_| Error::Unconfirmed(Step::Verify))?;
-        Ok(Receipt { sequence: plan.sequence, inode: plan.number,
-                     generation: op.generation, bytes: op.bytes() })
+        // prepare matched the entire original under the same fence.
+        // Only a confirmed existing file can retain an append prefix.
+        let change = match (self.original.file, self.target.mode) {
+            (None, _) => Change::Created,
+            (Some(f), Mode::Replace) => Change::Replaced { previous_bytes: f.size },
+            (Some(f), Mode::Append) => Change::Appended { previous_bytes: f.size },
+        };
+        let receipt = Receipt { sequence: plan.sequence, inode: plan.number,
+                                generation: op.generation, bytes: op.bytes() };
+        Ok(Completion { receipt, change, version })
     }
 }

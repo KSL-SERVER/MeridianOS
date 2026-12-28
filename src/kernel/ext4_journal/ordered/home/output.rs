@@ -10,6 +10,23 @@ use core::num::{NonZeroU32, NonZeroU64};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode { Replace, Append }
 
+/// What the transaction actually did. Either mode can create a file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Created,
+    Replaced { previous_bytes: u32 },
+    Appended { previous_bytes: u32 },
+}
+
+/// A verified result for the trusted caller, not a grant or a file handle.
+/// receipt.bytes is the whole final length, including any retained prefix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Completion {
+    pub receipt: Receipt,
+    pub change: Change,
+    pub version: u64,
+}
+
 /// A copied, single relative leaf. No borrow from a command buffer
 /// survives stage, including while a foreground child is running.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,6 +158,13 @@ impl Writer<'_> {
     /// Any Unconfirmed result requires quarantine, not a retry.
     pub fn finish(self, io: &mut impl Service, publish: bool, unix_seconds: u32,
                   work: &mut Workspace) -> Result<Option<Receipt>, Error> {
+        self.finish_detailed(io, publish, unix_seconds, work).map(|done| done.map(|c| c.receipt))
+    }
+
+    /// Same consuming operation as finish. No result for an abandoned
+    /// stream and no separate path lookup after releasing the lease.
+    pub fn finish_detailed(self, io: &mut impl Service, publish: bool, unix_seconds: u32,
+                           work: &mut Workspace) -> Result<Option<Completion>, Error> {
         if !publish { return Ok(None); }
         let prefix = if self.target.mode == Mode::Append { self.original.length() } else { 0 };
         if self.failed || self.used <= prefix || !(1..=0x7fff_ffff).contains(&unix_seconds) {

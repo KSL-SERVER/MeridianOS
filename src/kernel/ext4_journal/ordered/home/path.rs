@@ -142,7 +142,7 @@ pub(super) fn parent(v: &mut Volume<'_>, volume: &Clean, id: &Binding,
 }
 
 pub(super) fn confirm(v: &mut Volume<'_>, id: &Binding, op: &Request<'_>, plan: &Plan,
-                      sequence: u32, scratch: &mut [Block; 2]) -> Check<()> {
+                      sequence: u32, scratch: &mut [Block; 2]) -> Check<u64> {
     let volume = clean(v, id, scratch)?;
     if (volume.journal, volume.sequence) != (plan.journal, sequence) { return Err(Identity); }
     let target = parent(v, &volume, id, op)?;
@@ -152,9 +152,9 @@ pub(super) fn confirm(v: &mut Volume<'_>, id: &Binding, op: &Request<'_>, plan: 
     let table = v.block(0, inode_block(&volume.sb, plan.number)?)?;
     let node = inode(table, &volume.sb, plan.number, directory, 4096, false)?;
     let (record, _) = checked_inode(table, &volume.sb, plan.number, directory)?;
+    let version = u64::from(u32le(&record, 36)?) | (u64::from(u32le(&record, 152)?) << 32);
     if node.block != plan.addresses[CONTENT] || node.size != op.bytes() ||
-        u32le(&record, 100)? != op.generation.get() ||
-        u32le(&record, 36)? != 1 || u32le(&record, 152)? != 0 ||
+        u32le(&record, 100)? != op.generation.get() || version != 1 ||
         [8, 12, 16, 144].iter().any(|&at| u32le(&record, at).ok() != Some(op.unix_seconds)) {
         return Err(Identity);
     }
@@ -170,5 +170,5 @@ pub(super) fn confirm(v: &mut Volume<'_>, id: &Binding, op: &Request<'_>, plan: 
             }
         }
     }
-    Ok(())
+    Ok(version)
 }

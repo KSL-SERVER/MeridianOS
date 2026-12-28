@@ -234,6 +234,16 @@ impl<'s, L: Ledger, D: Device> Stream<'_, 's, L, D> {
     }
 
     pub(super) fn finish_once(&mut self, work: &mut Workspace) -> Result<Receipt, Error> {
+        self.complete(work).map(|c| c.receipt)
+    }
+
+    /// The trusted Rust owner may request detail instead of the compact
+    /// receipt. Never return it before the provider's own final checks.
+    pub fn finish_detailed(mut self, work: &mut Workspace) -> Result<output::Completion, Error> {
+        self.complete(work)
+    }
+
+    fn complete(&mut self, work: &mut Workspace) -> Result<output::Completion, Error> {
         let writer = self.writer.take().ok_or(DENIED)?;
         let done = match self.state {
             State::Builtin => None, State::Collected(e) => Some(e), _ => return Err(DENIED),
@@ -245,7 +255,7 @@ impl<'s, L: Ledger, D: Device> Stream<'_, 's, L, D> {
             else { return Err(DENIED); };
         if parent != g.session.leader || child != done { return Err(DENIED); }
         let mut port = Port::take(g, action, ledger, cursor, disk.lock().ok_or(DENIED)?, work)?;
-        match writer.finish(&mut port, true, time, work) {
+        match writer.finish_detailed(&mut port, true, time, work) {
             Ok(Some(r)) if port.confirmed(work) => {
                 self.outcome = Outcome::Published;
                 Ok(r)
