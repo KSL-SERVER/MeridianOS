@@ -56,10 +56,10 @@ fn reserve(volume: &Clean, batch: &mut Batch, op: &Request<'_>, owner: &Owner)
     let pages = &mut batch.after;
     let s = &pages[SUPER][1024..2048];
     let file = matches!((owner, op.entry), (Owner::Ordinary, Entry::File { .. }));
-    if file {
-        file_super(&pages[SUPER], volume)?;
-        file_maps(pages, volume)?;
-    } else if u32le(s, 0x3fc)? != sb.checksum { return Err(Identity); }
+    // Directory and fixed-slot allocations also seal these fresh pages.
+    // Keep the ordinary-file-only NoSpace result separate from validation.
+    file_super(&pages[SUPER], volume)?;
+    file_maps(pages, volume)?;
     // A profile limit or the lack of a pristine tail is not a full volume.
     if (gd.unused == 0 && sb.free_inodes != 0) || sb.inodes - sb.free_inodes >= 128 ||
         u32le(s, 0x30)? >= op.unix_seconds || s[0x274] != 0 { return Err(Unsupported); }
@@ -290,8 +290,8 @@ pub(super) fn catalogue(v: &mut Volume<'_>, volume: Clean, p: Parent, op: &Reque
         pages[i].copy_from_slice(v.block(0, n)?);
     }
     batch.before.copy_from_slice(&pages[SUPER]);
+    file_super(&pages[SUPER], &volume)?;
     let sb = &mut pages[SUPER][1024..2048];
-    if u32le(sb, 0x3fc)? != volume.sb.checksum { return Err(Identity); }
     if u32le(sb, 0x30)? >= op.unix_seconds || sb[0x274] != 0 { return Err(Unsupported); }
     put32(sb, 0x30, op.unix_seconds);
     let sum = crc(!0, &sb[..0x3fc]);
