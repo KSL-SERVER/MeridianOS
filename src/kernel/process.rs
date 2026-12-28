@@ -129,6 +129,8 @@ struct Record {
     family: process_native::family::Family,
     #[cfg(os_native_gate)]
     usage: process_native::Usage,
+    #[cfg(os_native_clock_fx)]
+    fx_window: process_native::FxWindow,
     #[cfg(os_service_tasks)]
     service: process_service::Binding,
 }
@@ -170,6 +172,8 @@ const EMPTY: Record = Record {
     family: process_native::family::Family::EMPTY,
     #[cfg(os_native_gate)]
     usage: process_native::Usage::EMPTY,
+    #[cfg(os_native_clock_fx)]
+    fx_window: process_native::FxWindow::EMPTY,
     #[cfg(os_service_tasks)]
     service: process_service::Binding::new(core::ptr::null()),
 };
@@ -429,6 +433,8 @@ unsafe fn create_locked(g: &mut Guard, data: *const u8, bytes: usize, entry: Opt
                      family: process_native::family::Family::new(role),
                      #[cfg(os_native_gate)]
                      usage: process_native::Usage::EMPTY,
+                     #[cfg(os_native_clock_fx)]
+                     fx_window: process_native::FxWindow::EMPTY,
                      #[cfg(os_service_tasks)]
                      service: process_service::Binding::new(owner) };
     #[cfg(os_native_handles)]

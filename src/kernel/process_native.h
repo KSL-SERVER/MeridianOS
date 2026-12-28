@@ -60,6 +60,13 @@ struct os_process_start_v1 os_process_native_clock_v1(void);
  * thread after user expiration, and hardware calls (including EXIT). */
 struct os_process_clock_usage_v1 { uint64_t timer, resumed, preempted, calls; };
 struct os_process_clock_usage_v1 os_process_native_clock_usage_v1(uint64_t pid);
+#if OS_NATIVE_CLOCK_FX
+/* Clock diagnostic only: private exit values 1, 2, 3 distinguish dirty
+ * entry, marker setup and resumed state. Only a normal measured exit
+ * after detach can return an observation; no register data is exposed. */
+struct os_process_clock_fx_v1 { uint64_t switches, peer; };
+struct os_process_clock_fx_v1 os_process_native_clock_fx_v1(uint64_t pid);
+#endif
 #endif
 
 #endif

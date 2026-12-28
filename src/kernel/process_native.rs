@@ -315,6 +315,61 @@ impl Usage {
     }
 }
 
+#[cfg(os_native_clock_fx)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FxTrace { switches: u64, peer: u64 }
+
+#[cfg(os_native_clock_fx)]
+#[derive(Clone, Copy)]
+pub(super) struct FxWindow {
+    begin: Option<u64>, pending: u64, trace: FxTrace,
+}
+#[cfg(os_native_clock_fx)]
+impl FxWindow {
+    pub(super) const EMPTY: Self = Self {
+        begin: None, pending: 0, trace: FxTrace { switches: 0, peer: 0 },
+    };
+
+    // Called under the original worker guard only after a verified trap.
+    // The fixed sampler establishes its markers before INFO, then checks
+    // them after every successful query, including the final TICKS.
+    fn observe(g: &mut Guard, selector: u64) {
+        let Some(r) = g.bound() else { crate::invariant(); };
+        if !r.clock || r.parent != crate::SUPERVISOR { return; }
+        if selector == (wire::TAG | wire::INFO as u64) && r.usage.calls == 1 {
+            r.fx_window.begin = Some(r.usage.preempted);
+        } else if let Some(begin) = r.fx_window.begin {
+            if selector == (wire::TAG | wire::TICKS as u64) {
+                r.fx_window.trace = FxTrace {
+                    switches: r.usage.preempted.saturating_sub(begin),
+                    peer: r.fx_window.pending,
+                };
+            } else if selector != (wire::TAG | wire::PID as u64) { return; }
+        } else { return; }
+        // A peer query alone is insufficient: the observer must then
+        // execute its own TICKS before this PID appears in its trace.
+        let pid = r.pid;
+        for other in &mut g.store().slots {
+            if other.clock && other.parent == crate::SUPERVISOR && other.pid != pid &&
+                other.reason == NO_RETURN && other.fx_window.begin.is_some() &&
+                other.fx_window.pending == 0 {
+                other.fx_window.pending = pid;
+            }
+        }
+    }
+}
+
+#[cfg(os_native_clock_fx)]
+#[no_mangle]
+pub extern "C" fn os_process_native_clock_fx_v1(pid: u64) -> FxTrace {
+    let Some(mut g) = Guard::enter() else { return FxWindow::EMPTY.trace; };
+    if !g.supervisor || pid == 0 { return FxWindow::EMPTY.trace; }
+    g.store().slots.iter().find(|r| r.clock && r.parent == crate::SUPERVISOR &&
+        r.pid == pid && r.task == 0 && r.reason == NATIVE_EXITED && r.value >= 8)
+        .map_or(FxWindow::EMPTY.trace, |r| r.fx_window.trace)
+}
+
 #[cfg(os_native_gate)]
 pub(super) mod builtin {
     use super::*;
@@ -411,6 +466,8 @@ pub(super) mod builtin {
                 if pending_timer { u.timer = u.timer.saturating_add(1); }
                 if result == native_frame::CALL { u.calls = u.calls.saturating_add(1); }
                 u.preempted = os_scheduler_native_switches_v1();
+                #[cfg(os_native_clock_fx)]
+                if result == native_frame::CALL { FxWindow::observe(&mut g, frame.words().selector); }
             }
             drop(g); // an expired user turn can dispatch here, never on RSP0
             match result {

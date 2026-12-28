@@ -92,6 +92,9 @@ static void clock_results(void) {
         const uint64_t pid = clock_jobs[i];
         if (!pid) continue;
         const struct os_process_clock_usage_v1 u = os_process_native_clock_usage_v1(pid);
+#if OS_NATIVE_CLOCK_FX
+        const struct os_process_clock_fx_v1 fx = os_process_native_clock_fx_v1(pid);
+#endif
         const struct os_process_wait_v1 r = os_process_wait_v1(pid, 0);
         if (r.status == OS_PROCESS_PENDING || r.status == OS_PROCESS_RETRY) continue;
         clock_jobs[i] = 0;
@@ -105,7 +108,17 @@ static void clock_results(void) {
             os_log(" preempted="); os_log_uint(u.preempted);
             os_log(" calls="); os_log_uint(u.calls);
             os_log(" reason="); os_log_uint(r.reason);
+#if OS_NATIVE_CLOCK_FX
+            os_log(" elapsed="); os_log_uint(r.value >= 8 ? r.value : 0);
+            os_log(" fx=");
+            os_log(r.reason != OS_PROCESS_NATIVE_EXITED ? "stopped" :
+                   r.value == 1 ? "entry" : r.value == 2 ? "setup" :
+                   r.value == 3 ? "resume" : r.value >= 8 ? "checked" : "unavailable");
+            os_log(" fx-switches="); os_log_uint(fx.switches);
+            os_log(" fx-peer="); os_log_uint(fx.peer);
+#else
             os_log(" elapsed="); os_log_uint(r.value);
+#endif
         }
         os_log("\n");
     }

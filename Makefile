@@ -591,6 +591,16 @@ $(BUILD)/obj/src/kernel/main.c.obj: private CFLAGS += -Isdk/include -Oz
 else ifneq ($(NATIVE_WAIT_DIAG),0)
 $(error NATIVE_WAIT_DIAG must be 0 or 1)
 endif
+# Isolated two-clock diagnostic. No general ABI or launcher changes.
+NATIVE_CLOCK_FX ?= 0
+ifeq ($(NATIVE_CLOCK_FX),1)
+ifneq ($(NATIVE_CLOCK_DIAG)$(NATIVE_WAIT_DIAG),10)
+$(error NATIVE_CLOCK_FX=1 requires NATIVE_CLOCK_DIAG=1 and NATIVE_WAIT_DIAG=0)
+endif
+SHELL_FLAGS += -DOS_NATIVE_CLOCK_FX=1
+else ifneq ($(NATIVE_CLOCK_FX),0)
+$(error NATIVE_CLOCK_FX must be 0 or 1)
+endif
 # Only the exact diagnostic pair can receive this explicit one-way channel.
 NATIVE_WAIT_IPC ?= 0
 ifeq ($(NATIVE_WAIT_IPC),1)
@@ -1266,9 +1276,9 @@ $(EARLY_IMAGE): src/user/x86_64/first.asm Makefile
 	@mkdir -p $(@D)
 	$(NASM) -f bin -Wall -Werror $< -o $@
 
-$(BUILD)/native-clock.elf: src/user/x86_64/clock.asm Makefile
+$(BUILD)/native-clock.elf: src/user/x86_64/clock.asm Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(NASM) -f bin -Wall -Werror $< -o $@
+	$(NASM) -f bin -Wall -Werror -DCLOCK_FX=$(NATIVE_CLOCK_FX) $< -o $@
 
 $(BUILD)/native-parent.elf $(BUILD)/native-child.elf: $(BUILD)/native-%.elf: src/user/x86_64/wait.asm Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
@@ -1368,6 +1378,9 @@ $(BUILD)/obj/src/arch/x86_64/native_gate.c.obj: private CFLAGS += -Oz
 # Compact existing event delivery without changing the enabled modules.
 $(BUILD)/obj/src/kernel/event_set.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
+ifeq ($(NATIVE_CLOCK_FX),1)
+$(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_clock_fx
+endif
 ifeq ($(NATIVE_WAIT_DIAG),1)
 $(BUILD)/obj/src/kernel/process.rs.obj: src/kernel/native_family.rs $(BUILD)/native-parent.elf $(BUILD)/native-child.elf
 $(BUILD)/obj/src/kernel/process.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_wait_diag
@@ -1391,7 +1404,7 @@ $(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj
 $(BUILD)/obj/src/kernel/process.rs.obj $(BUILD)/obj/src/kernel/user_space.rs.obj: private RUST_MODULE_FLAGS += --cfg os_native_handles
 $(BUILD)/obj/src/kernel/pipe.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
-ifneq ($(filter 1,$(NATIVE_HANDLES) $(NATIVE_WAIT_DIAG)),)
+ifneq ($(filter 1,$(NATIVE_HANDLES) $(NATIVE_WAIT_DIAG) $(NATIVE_CLOCK_FX)),)
 # Compact the registries and synchronization code in both copies of the Live PE.
 $(BUILD)/obj/src/kernel/sync.rs.obj $(BUILD)/obj/src/kernel/module.rs.obj: private RUST_MODULE_FLAGS += -C opt-level=s
 endif
