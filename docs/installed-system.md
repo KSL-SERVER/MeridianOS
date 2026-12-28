@@ -510,6 +510,21 @@ make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 \
 - 仅使用现有 PARKED 调度回调实际观察到的转交。挂载服务直接让给控制台且该轮选中本请求时，第一段同拍；先交其他任务时，只有其后实际观察到某个任务停泊并转交控制台，才有新的取样。每轮只取一次，空轮或先选其他请求也用掉该次取样。结果随原请求槽保存，首轮仍须通过角色、代次和停泊核对才计算；换代或撤回后没有首轮时钟就不出分段。
 - 1–7 沿用原桶（真实第 0 拍有效）。`0 0` 表示缺少该轮转交，如经让出或退出切回，**不表示零延迟**；`8 8` 表示任一段逆序；`9 9` 表示重复选中或归属不可判定。这些都不能用于归因。首读成功后，发送就绪仍由[存储代理](../src/kernel/installed_storage_broker.rs)在介质复核前后沿用该次首读期限；此处不跟踪该发送，也不把缺少首读失败记录当作就绪成功。
 
+##### 判断超时发生在哪次读取
+
+先区分构建和轮次。[旧双固件记录](https://github.com/SDCOM-0415/MeridianOS-archive/blob/9ca3e8a0ee89117e565ce655e7b32cdad5e1ffbe/stage3/92ca1df3ca5c62110c02259aabcbc8b4d4882227/login-runtime-preview/IO-SPAN.md)的 `later 52` 出自未合入树 `66cba57`：两项存储服务已通过首次交换，挂载服务的**周期 READ** 在第一次 pending 复核时到期。旧十列的 `op=4` 指这次后续读取，`io` 是时长桶，不是上表的通知分类。[另一轮 Legacy](https://github.com/SDCOM-0415/MeridianOS-archive/blob/924086caac14d650dc4a037efbe57f6e7e4ac754/stage3/ea20b2188cb8bc793cb8447d9075864759831905/login-runtime-preview/ULTRA-LEGACY-INPUT-GATE.md) 的 `81 62 0 53` 则是首条 READ 在第二次 pending 复核时到期。不能把旧阶段码或列号套用到当前八字段；当前观测器在首读成功且下一次 TICKS 正常后关闭，捕获不到 `later 52`。
+
+对同一获准构建、同一启动，先核对根卷布局、五个程序及 init 发布。[启动拒绝](https://github.com/SDCOM-0415/MeridianOS-archive/blob/b7559399bbaa1360e8d57e632a9452306a23ff86/stage3/4f962fad0e1fb45389f66591985109b15aaf685e/installed-service-admission/REPORT.md)中的 `init not published` 表示未进入服务循环，不能归为挂载超时。实际发布 init、按序启动并授权 mountd 后，才可按以下顺序判读失败行（[宿主时序对照与源码推导](https://github.com/SDCOM-0415/MeridianOS-archive/blob/05ff5932687ade6748695489e24282b2c2640350/stage3/c5b4e1b4ffb6e1016bae0a74c603a7f40354c278/mount-first-read-timing/HOST.md)不是来宾实测）：
+
+| 当前观测 | 可定位的边界 |
+|---|---|
+| `op=1` | 160 B 绑定。即使该操作本身需要采样，也不是随后另起期限的 184 B 首读。 |
+| `op=2, cause=1, step=1` | [入队前](../src/kernel/installed_child_io.rs)已到期，尚未提交请求槽。 |
+| `op=2, cause=1, io=0, post≠0`，`step=4` 或 `5` | 前者在首轮 pending 的时钟检查到期；后者已过该检查，在[存储代理](../src/kernel/installed_storage_broker.rs)首次 READ 时钟检查到期。均未进入**本次**采样；不能据此归因于磁盘慢。单看 `step=4` 或 `io=0` 不够。 |
+| `op=2, cause=1, io≠0`，`step=7` 或 `8` | 采样已返回。前者在第二次 pending 到期，后者在代理的第二次 READ 时钟检查到期。采样返回本身不保证成功。 |
+
+同轮保留 `first mount` 原行、实际出现的 `mount split`、init 退出原因和退出码。`init` 退出码 9 只表示未确认就绪；[存储服务](../src/user/storage_services/service.c)退出码 6 也可能来自时钟复核。定位周期读另需同代的角色、阶段、是否已就绪和该次采样边界；缺少这些观测时只报未定位，不把首读的分段外推给后续读取。
+
 #### 登录映像借用与挂载周期观察
 
 init 已实际收到挂载和设备的两条就绪消息，提交登录服务创建请求时，挂载服务可能已有一条未答复的 184 B 周期观察。若先借入登录映像，整组文件复核会占用这次观察原有的一秒预算。控制台因此只为**提交前已排队的这一条**记录调度提示，用创建流水号、读流水号和挂载服务代次限定范围，不保存授权、用户地址或数据。首次观察、绑定、设备读取和提交后新来的观察都不能触发让行。
