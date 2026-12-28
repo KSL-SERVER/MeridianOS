@@ -569,6 +569,16 @@ static int execute(Session *s)
         fail(s, 2, MSH_SYNTAX_V1, 0);
     } else if (IS(args[0], "echo")) {
         echo(s, args, first.argc, p.target);
+    } else if (!s->ops.image && IS(args[0], "help")) {
+        /* All fixed front ends share these builtins. Leave the full
+         * adapter's external name resolution alone. */
+        static const char names[] = "help  echo  history  exit\n";
+        _Static_assert(sizeof names - 1 <= sizeof s->parse.words, "help display");
+        if (first.argc != 1 || p.target.mode || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
+        else {
+            meridian_memcpy_v1(s->parse.words, names, sizeof names - 1);
+            write_output(s, sizeof names - 1);
+        }
 #ifdef MRD_INSTALLED_HOSTNAME
     } else if (IS(args[0], "hostname")) {
         if (first.argc != 1 || p.target.mode || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
