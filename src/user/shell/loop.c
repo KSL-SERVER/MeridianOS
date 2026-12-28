@@ -391,6 +391,24 @@ unavailable:
 }
 #endif
 
+#ifdef MRD_INSTALLED_COMMAND
+/* Read exactly the environment block used to prepare the next child.
+ * The lookup lends bytes only; never return a pointer or dump all values. */
+static void environment(Session *s, Field key)
+{
+    size_t size = s->env[2] | (size_t)s->env[3] << 8;
+    struct meridian_start_result_v1 value =
+        meridian_start_env_v1(s->env, size, key.data, key.length);
+    if (value.status == MERIDIAN_START_MISSING_V1) s->command.code = 1;
+    else if (value.status) fail(s, 2, MSH_SYNTAX_V1, 0);
+    else {
+        meridian_memcpy_v1(s->parse.words, s->env + value.offset, value.length);
+        s->parse.words[value.length] = '\n';
+        write_output(s, value.length + 1);
+    }
+}
+#endif
+
 static void history(Session *s, struct target t)
 {
     /* Two digits, two spaces, original input and LF fit in parse scratch. */
@@ -699,7 +717,12 @@ static int execute(Session *s)
     } else if (!s->ops.image && IS(args[0], "help")) {
         /* All fixed front ends share these builtins. Leave the full
          * adapter's external name resolution alone. */
-        static const char names[] = "help  echo  history  exit\n";
+        static const char names[] =
+            "help  echo  history  exit"
+#ifdef MRD_INSTALLED_COMMAND
+            "  env"
+#endif
+            "\n";
         static const char editor[] = "edit -   :p  :n  :i N  :r N  :d [N]  :clear  ::  :out  :q\n";
         _Static_assert(sizeof names + sizeof editor - 2 <= sizeof s->parse.words, "help display");
         if (first.argc != 1 || p.target.mode || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
@@ -721,6 +744,11 @@ static int execute(Session *s)
     } else if (IS(args[0], "uptime")) {
         if (first.argc != 1 || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
         else uptime(s, p.target);
+#endif
+#ifdef MRD_INSTALLED_COMMAND
+    } else if (!s->ops.image && IS(args[0], "env")) {
+        if (first.argc != 2 || p.target.mode) fail(s, 2, MSH_SYNTAX_V1, 0);
+        else environment(s, args[1]);
 #endif
     } else if (IS(args[0], "history")) {
         if (first.argc != 1 || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
