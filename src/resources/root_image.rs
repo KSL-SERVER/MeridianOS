@@ -211,6 +211,13 @@ fn create(path: &str, owner: &Metadata, slot: &mut Option<Metadata>) -> io::Resu
 fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>>) -> io::Result<()> {
     let owner = private_workspace()?;
     let (target, bytes) = disk.map_or((FINAL, IMAGE_BYTES), |c| (DISK, c.bytes()));
+    #[cfg(mrd_offline_dual)]
+    let target = if disk.is_some_and(Carrier::dual) {
+        // Do not leave an older output alongside the new bootable disk.
+        absent(FINAL)?;
+        absent(DISK)?;
+        "dual.raw"
+    } else { target };
     if disk.and_then(Carrier::home_uuid).is_some() {
         require(entries.iter().any(|m| m.path == "/home" && m.mode == 0o755 && m.body.is_none()) &&
             !entries.iter().any(|m| m.path.starts_with("/home/")), "B requires an empty ROOT mount point")?;
@@ -242,7 +249,7 @@ fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>
             require(same_file(&verify.metadata()?, staged), "UEFI carrier identity changed")?;
             carrier.readback(&mut verify, &checked, home.as_deref(), entries)?;
             check_file(RAW, staged, 0o400, bytes)?;
-            fs::hard_link(RAW, DISK)?;
+            fs::hard_link(RAW, target)?;
         } else {
             fs::hard_link(TEMP, FINAL)?;
         }

@@ -270,6 +270,12 @@ pub(super) fn image_option(args: &[std::ffi::OsString]) -> io::Result<(&[std::ff
         [cmd, _, _, flag] if cmd == "verify-system" && flag == "--root-image" => None,
         [cmd, _, _, flag, disk, esp, sectors, first, tail @ ..] if cmd == "verify-system" && flag == "--uefi-image" =>
             Some(uefi_image::Parameters::parse(disk, esp, sectors, first, tail)?),
+        #[cfg(mrd_offline_dual)]
+        [cmd, _, _, flag, disk, esp, sectors, first, tail @ ..] if cmd == "verify-system" && flag == "--dual-image" => {
+            let mut ids = uefi_image::Parameters::parse(disk, esp, sectors, first, tail)?;
+            ids.dual = true;
+            Some(ids)
+        }
         _ => return Ok((args, None)),
     };
     Ok((&args[..3], Some(ImageRequest { pe: Vec::new(), disk })))

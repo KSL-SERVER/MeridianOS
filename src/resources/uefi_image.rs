@@ -5,6 +5,10 @@ use meridian_installed_root::Volume;
 use meridian_root_probe::root_readback::{self, Member, IMAGE_BYTES};
 use std::{ffi::{OsStr, OsString}, fs::File, io::{self, Read, Seek, SeekFrom, Write}};
 
+#[cfg(mrd_offline_dual)]
+#[path = "legacy_image.rs"]
+mod legacy;
+
 type Guid = [u8; 16];
 const SECTOR: usize = 512;
 const SECTORS: usize = 262144;
@@ -30,7 +34,10 @@ const _: () = assert!(PAIR_SECTORS <= u32::MAX as usize && IMAGE_BYTES % SECTOR 
     ESP_LEN - DIRECTORY >= 65525 && (ESP_LEN - DIRECTORY + 2) * 4 <= FAT_SECTORS * SECTOR &&
     BODY * SECTOR + MAX_PE < ESP_LEN * SECTOR);
 
-pub(super) struct Parameters { disk: Guid, esp: Guid, separate: bool }
+pub(super) struct Parameters {
+    disk: Guid, esp: Guid, separate: bool,
+    #[cfg(mrd_offline_dual)] pub(super) dual: bool,
+}
 
 impl Parameters {
     pub(super) fn parse(disk: &OsStr, esp: &OsStr, sectors: &OsStr, first: &OsStr,
@@ -45,7 +52,8 @@ impl Parameters {
             [at] if sectors == PAIR_SECTORS.to_string().as_str() && at == HOME.to_string().as_str() => true,
             _ => return Err(bad()),
         };
-        Ok(Self { disk: uuid(disk).ok_or_else(bad)?, esp: uuid(esp).ok_or_else(bad)?, separate })
+        Ok(Self { disk: uuid(disk).ok_or_else(bad)?, esp: uuid(esp).ok_or_else(bad)?, separate,
+            #[cfg(mrd_offline_dual)] dual: false })
     }
 
     fn sectors(&self) -> usize { if self.separate { PAIR_SECTORS } else { SECTORS } }
@@ -203,12 +211,16 @@ impl<'a> Carrier<'a> {
         }
         if !(SECTOR..=MAX_PE).contains(&pe.len()) { return Err(io::Error::other("invalid EFI size")); }
         let (front, back) = tables(&ids, root.partuuid, home.map(|h| h.partuuid))?;
+        #[cfg(mrd_offline_dual)]
+        let front = if ids.dual { legacy::prefix(front, pe)? } else { front };
         let fat = fat32(pe.len())?;
         Ok(Self { ids, root, home, pe, front, back, fat })
     }
 
     pub(super) fn bytes(&self) -> usize { self.ids.sectors() * SECTOR }
     pub(super) fn home_uuid(&self) -> Option<Guid> { self.home.map(|h| h.fs_uuid) }
+    #[cfg(mrd_offline_dual)]
+    pub(super) fn dual(&self) -> bool { self.ids.dual }
 
     fn regions<'b>(&'b self, root: &'b [u8], home: Option<&'b [u8]>) -> io::Result<[(usize, &'b [u8]); 6]> {
         if root.len() != IMAGE_BYTES || home.map(<[u8]>::len) != self.home.map(|_| IMAGE_BYTES) {
@@ -249,9 +261,13 @@ impl<'a> Carrier<'a> {
                 raw.get(offset..end) != Some(bytes) { return Err(bad()); }
             pos = end;
         }
+        let _extent = meridian_gpt_probe::gpt_readback::extent(&raw, self.ids.disk, self.ids.esp,
+            self.root.partuuid, self.home.map(|h| h.partuuid), self.pe).ok_or_else(bad)?;
+        #[cfg(mrd_offline_dual)]
+        if self.dual() && !legacy::matches(&raw, self.pe, _extent) {
+            return Err(io::Error::other("Legacy boot path does not match the ESP"));
+        }
         if pos != self.bytes() ||
-            !meridian_gpt_probe::gpt_readback::matches(&raw, self.ids.disk, self.ids.esp,
-                self.root.partuuid, self.home.map(|h| h.partuuid), self.pe) ||
             !root_readback::matches(&raw[ROOT * SECTOR..HOME * SECTOR], self.root.fs_uuid, entries) ||
             self.home.is_some_and(|h| !root_readback::empty_home(
                 &raw[HOME * SECTOR..HOME * SECTOR + IMAGE_BYTES], h.fs_uuid)) {

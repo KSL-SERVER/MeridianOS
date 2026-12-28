@@ -16,7 +16,14 @@ org 0x8000
 
 ; The installed FAT32 image stores KERNEL.BIN in a fixed contiguous extent.
 ; Raw disk and optical builds retain their existing layout.
-%ifdef INSTALL_LBA
+%ifdef BOOT_GPT
+    %include "gpt.inc"
+    %undef KERNEL_LBA
+    %define KERNEL_LBA GPT_FILE_LBA
+    %if KERNEL_RAW_LIMIT != 1031680 || KERNEL_LBA + KERNEL_SECTORS > 129024
+        %error Invalid GPT ESP payload range
+    %endif
+%elifdef INSTALL_LBA
     %undef KERNEL_LBA
     %define KERNEL_LBA INSTALL_LBA
 %endif
@@ -167,6 +174,16 @@ read_kernel:
     mov ds, ax
     mov es, ax
     a32 rep movsd
+%ifdef BOOT_GPT
+    ; Still in the flat data segment. Hash just this batch in staging,
+    ; never the bounce buffer or bytes beyond the one verified PE.
+    mov esi, [staging_next]
+    mov ecx, edi
+    sub ecx, esi
+    mov ebx, [running_crc]
+    GPT_CRC
+    mov [running_crc], ebx
+%endif
     ; Restore real-mode limits before leaving PE. No firmware interrupts
     ; or stack traffic while the flat data descriptors are installed.
     mov ax, DATA16
@@ -185,6 +202,12 @@ read_kernel:
     sti
     cmp word [kernel_blocks_left], 0
     jne .batch
+%ifdef BOOT_GPT
+    mov eax, [running_crc]
+    not eax
+    cmp eax, [pe_crc]
+    jne .error
+%endif
     ret
 .error:
     mov si, msg_disk
@@ -516,7 +539,9 @@ protected_entry:
     mov edi, KERNEL_IMAGE_BASE
     mov ecx, KERNEL_IMAGE_SIZE
     rep stosb
+copy_start:
     COPY_KERNEL_SECTIONS
+copy_end:
 
     ; Bootstrap only: one PML4, one PDPT, four page directories. Replace
     ; this 0..4 GiB identity map in the kernel after leaving low memory.
@@ -618,6 +643,9 @@ map_count: dd 0
 
 %ifdef BOOT_CD
 msg_start:  db 'Meridian OS: BIOS stage 2 (El Torito CD)', 13, 10, 0
+%elifdef BOOT_GPT
+running_crc: dd -1
+msg_start:  db 'Meridian OS: BIOS stage 2 (GPT ESP)', 13, 10, 0
 %else
 msg_start:  db 'Meridian OS: BIOS stage 2', 13, 10, 0
 %endif
@@ -635,4 +663,13 @@ mode:       times 256 db 0
 fb:         times 32 db 0       ; struct os_framebuffer
 map:        times (MAP_CAPACITY + 1) * E820_SIZE db 0
 
+%ifdef BOOT_GPT
+; Host cross-checks the actual EDD request, counter and emitted copies
+; against the verified ESP file. Only the last dword varies at packaging.
+times 32 * 512 - 20 - ($ - $$) db 0
+    dw packet - $$, kernel_blocks_left - $$, copy_start - $$, copy_end - $$
+    dd KERNEL_IMAGE_SIZE, KERNEL_ENTRY
+pe_crc: dd 0
+%else
 times 32 * 512 - ($ - $$) db 0
+%endif

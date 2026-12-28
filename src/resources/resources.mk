@@ -487,6 +487,29 @@ else ifneq ($(INSTALLED_ROOT_IMAGE),0)
 $(error INSTALLED_ROOT_IMAGE must be 0 or 1)
 endif
 
+# Build GPT-only templates in a fresh private directory, from the very
+# kernel whose zero-slot digest is pinned in this recipe. The receiver never runs
+# NASM/Python, reopens a kernel by name, or accepts external boot code.
+INSTALLED_DUAL_IMAGE ?= 0
+override mrd_gpt_boot :=
+ifeq ($(INSTALLED_DUAL_IMAGE),1)
+ifneq ($(INSTALLED_ROOT_IMAGE),1)
+$(error INSTALLED_DUAL_IMAGE=1 requires INSTALLED_ROOT_IMAGE=1)
+endif
+override MRD_ROOT_IMAGE_DEPS += src/resources/legacy_image.rs $(TOOLS)/scripts/bios_image.py \
+    src/boot/bios/mbr.asm src/boot/bios/stage2.asm src/boot/bios/gpt.inc
+override MRD_ROOT_IMAGE_RUST += --cfg mrd_offline_dual
+override mrd_gpt_boot = src=$$(pwd -P)/src/boot/bios; \
+    dir=$$(mktemp -d '$(MRD_INSTALL)/.gpt.XXXXXXXX'); trap 'rm -rf -- "$$dir"' EXIT; \
+    $(PYTHON) -B '$(TOOLS)/scripts/bios_image.py' layout '$(MRD_INSTALL)/kernel.base' "$$dir/bios-kernel.inc"; \
+    (cd "$$dir" && $(NASM) -DBOOT_GPT=1 -f bin -Wall -Werror -I"$$src/" "$$src/mbr.asm" -o mbr.bin && \
+        $(NASM) -DBOOT_GPT=1 -f bin -Wall -Werror -I"$$src/" "$$src/stage2.asm" -o stage2.bin); \
+    digest=$$(sha256sum < '$(MRD_INSTALL)/kernel.base'); test "$${digest%% *}" = "$$MERIDIAN_DEPLOYED_KERNEL_SHA256"; \
+    MERIDIAN_GPT_BOOT=$$(cd "$$dir" && pwd -P); export MERIDIAN_GPT_BOOT;
+else ifneq ($(INSTALLED_DUAL_IMAGE),0)
+$(error INSTALLED_DUAL_IMAGE must be 0 or 1)
+endif
+
 # A build-specific, strict counterpart to the generic envelope tool.
 # Keep the offline codec unchanged; no candidate path supplies a build pin.
 ifeq ($(EARLY_ELF)$(EARLY_RUN)$(EXT4_PROBE)$(SHELL_LOCALE),1011)
@@ -504,6 +527,7 @@ $(MRD_INSTALL)/mrd-installed-programs: src/resources/install_bundle.rs src/resou
         src/resources/defaults.conf LICENSE $(RES_FILE) mrd-program-force
 	$(mrd_program_pins) \
 	$(call mrd_pin,KERNEL,$(MRD_INSTALL)/kernel.base) \
+	$(mrd_gpt_boot) \
 	$(call mrd_pin,EARLY,$(EARLY_IMAGE)) \
 	$(call mrd_pin,DEFAULTS,src/resources/defaults.conf) \
 	$(call mrd_pin,LICENSE,LICENSE) \

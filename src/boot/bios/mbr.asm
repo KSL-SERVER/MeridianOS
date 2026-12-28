@@ -1,11 +1,15 @@
 ; Meridian OS: raw, 512-byte-sector hard disk (not a partition boot sector).
-; LBA 0: MBR. LBAs 1..32: stage 2. Payload begins at LBA 33.
+; Default: LBA 0: MBR. LBAs 1..32: stage 2. Payload begins at LBA 33.
 bits 16
 ; ORG and the final size check keep all real-mode symbols below 64 KiB.
 %if __?NASM_VERSION_ID?__ >= 0x02100300
     [warning -reloc-abs-word]
 %endif
 org 0x7c00
+
+%ifdef BOOT_GPT
+    %include "gpt.inc"
+%endif
 
 %ifdef BOOT_CD
     %define STAGE2_BLOCKS 8
@@ -53,6 +57,35 @@ start:
     jne error
     test cx, 1
     jz error
+%ifdef BOOT_GPT
+    ; Do not issue even the first EDD transfer on 4 KiB logical media,
+    ; or if the drive size disagrees with the generated protective MBR.
+    mov dl, [drive]
+    mov si, geometry
+    mov ah, 0x48
+    stc
+    int 0x13
+    jc error
+    cmp word [geometry], 26
+    jb error
+    cmp word [geometry + 24], 512
+    jne error
+    cmp dword [geometry + 20], 0
+    jne error
+    mov eax, [geometry + 16]
+    cmp eax, 262144
+    je .size
+    cmp eax, 393216
+    jne error
+.size:
+    dec eax
+    cmp eax, [0x7c00 + 458]
+    jne error
+    cmp byte [0x7c00 + 450], 0xee
+    jne error
+    cmp dword [0x7c00 + 454], 1
+    jne error
+%endif
 %endif
 
     mov dl, [drive]
@@ -63,6 +96,15 @@ start:
     jc error
     cmp word [packet + 2], STAGE2_BLOCKS
     jne error
+%ifdef BOOT_GPT
+    mov esi, 0x8000
+    mov ecx, STAGE2_BLOCKS * 512
+    mov ebx, -1
+    GPT_CRC
+    not ebx
+    cmp ebx, [stage_crc]
+    jne error
+%endif
     mov dl, [drive]
 %ifdef BOOT_CD
     mov ebx, [packet + 8]
@@ -112,12 +154,23 @@ error:
 drive: db 0
 message: db 'Meridian OS: BIOS EDD/stage 2 read failed', 13, 10, 0
 
+%ifdef BOOT_GPT
 align 4, db 0
+geometry: dw 26
+    times 24 db 0
+; Fixed offsets in the 440-byte template, checked by the host receiver.
+times 420 - ($ - $$) db 0
+stage_crc: dd 0
+%else
+align 4, db 0
+%endif
 packet:
     db 16, 0
     dw STAGE2_BLOCKS
     dw 0, 0x0800               ; 0x8000..0xbfff, no 64 KiB boundary crossing
-%ifdef UPGRADE_STAGE
+%ifdef BOOT_GPT
+    dq GPT_STAGE_LBA
+%elifdef UPGRADE_STAGE
     dq UPGRADE_STAGE
 %else
     dq 1
@@ -125,6 +178,7 @@ packet:
 
 ; Keep all live code/data below 0x8000, where the stage 2 transfer starts.
 times 440 - ($ - $$) db 0
+%ifndef BOOT_GPT                  ; GPT host supplies the entire remaining 72 bytes.
 %ifdef BOOT_USB
     %if USB_ESP_LBA != 2048 || USB_ESP_SECTORS != 129024
         %error Unsupported Live USB partition geometry
@@ -141,4 +195,5 @@ times 440 - ($ - $$) db 0
 dw 0xaa55
 %ifdef BOOT_CD
 times 2048 - ($ - $$) db 0
+%endif
 %endif

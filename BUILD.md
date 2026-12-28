@@ -69,6 +69,10 @@ sha256sum build/esp/EFI/BOOT/BOOTX64.EFI build/kernel.pdb \
 
 仅在独立核对 D-029 部署凭据后，按[专用光盘步骤](docs/installed-system.md#部署交接测试光盘)单独调用 `installed-root-iso`。这是把同一个已封装部署 PE 放入 Legacy 和 UEFI 两个光盘引导项的宿主目标，不是常规 `iso`、`usb` 或安装介质。部署入口通过驻留记录校验后，默认[定位预期卷](docs/installed-system.md#按独立标识定位卷)，再从只读盘[核对系统清单和文件](docs/installed-system.md#从只读卷核对系统文件)。两步都通过后，仅在隔离环境的单个受控传统 Virtio 只读盘上尝试[发布只读 VFS 根及 HOME](docs/installed-system.md#只读存储视图)。启用 `EXT4_PROBE=1` 时，部署模板另以五个[原生程序的独立构建摘要](docs/installed-system.md#固定构建的五程序封装)为对照，需 Rust 的 `x86_64-unknown-none` 目标 core；不在 PE 中嵌入这些程序。用 `make installed-root-programs` 生成本次构建专用的严格离线工具。[从已发布根预检程序](docs/installed-system.md#从已发布根预检程序)后停止，不执行程序。
 
+## 部署交接只读小盘
+
+Linux 宿主可用 `make INSTALLED_ROOT_IMAGE=1 INSTALLED_DUAL_IMAGE=1 installed-root-programs` 构建支持 [`--dual-image`](docs/installed-system.md#同盘双固件只读小盘档) 的严格接收器。仅在另行核准部署输入后制备全新 A/B 小盘普通文件，Legacy 和 UEFI 共用 ESP 上的一份 PE。不读写真实设备，不改安装器；原 `--uefi-image` 仍只支持 UEFI。
+
 ## Live 只读资源清单 v1
 
 显式构建，要求 `SHELL_LOCALE=1`。默认 `LIVE_RESOURCES=0`，普通启动与旧介质仍用内嵌表。宿主使用已有 C 编译器、Rust 和 Make，不额外下载字体或工具。
