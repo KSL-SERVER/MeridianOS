@@ -62,11 +62,11 @@ fn plan(text: &str) -> Option<Manifest> {
     Some(Manifest { version, kernel, early, files })
 }
 
-// This is a private packaging tree, never a mount point. Rely on an
-// exclusive trusted workspace: no concurrent directory or file changes.
-// Check each literal ancestor before using any descendant; a directory
-// listing is only compared with the allowlist, never opened by its names.
-fn tree(manifest: &Manifest, installed_copy: Option<Artifact>) -> io::Result<()> {
+// Require a private, exclusive staging tree with no concurrent changes
+// or mount points. Check every literal ancestor first; directory names
+// from enumeration are only compared to the allowlist, never opened.
+fn tree(manifest: &Manifest, installed_copy: Option<Artifact>,
+        #[cfg(mrd_pinned_programs)] canonical: Option<&[u8; SIZE]>) -> io::Result<()> {
     #[cfg(mrd_pinned_programs)]
     check_build(manifest)?;
     let owner = fs::metadata(".")?;
@@ -87,16 +87,16 @@ fn tree(manifest: &Manifest, installed_copy: Option<Artifact>) -> io::Result<()>
         if entry.role.is_some() {
             let item = files.next().ok_or_else(|| io::Error::other("missing file slot"))?;
             #[cfg(mrd_pinned_programs)]
-            if entry.mode == 0o555 {
-                // Parse precisely the buffer whose digest was checked.
-                // No host execution, platform ELF loader or second open.
-                let mut data = vec![0; item.bytes as usize];
-                regular(&path, item.bytes)?.read_exact(&mut data)?;
-                if sha256(&data[..])? != item.sha256 || !meridian_elf::deployment_program(&data) {
-                    return Err(io::Error::other(format!("{path}: program build or static ELF mismatch")));
-                }
-                continue;
+            {
+                let data = member(&path, &owner, entry.mode, item.bytes)?;
+                let matches = sha256(&data[..])? == item.sha256;
+                if entry.mode == 0o555 {
+                    if !matches || !meridian_elf::deployment_program(&data) {
+                        return Err(io::Error::other(format!("{path}: program build or static ELF mismatch")));
+                    }
+                } else if !matches { return Err(io::Error::other(format!("{path}: SHA-256 check failed"))); }
             }
+            #[cfg(not(mrd_pinned_programs))]
             verify_artifact(&path, *item)?;
         } else {
             for child in fs::read_dir(&path)? {
@@ -115,24 +115,24 @@ fn tree(manifest: &Manifest, installed_copy: Option<Artifact>) -> io::Result<()>
     if files.next().is_some() { return Err(io::Error::other("unused file slot")); }
     #[cfg(os_installed_command)]
     {
-        // Only the strict build matching this PE admits this extra path.
-        // / and /bin have just been checked with the ordinary layout.
+        // The extra program is bound separately from the MRDSYS roles.
         let path = "root/bin/mrdargs";
         check(path, 0o555, false)?;
         let size = fs::symlink_metadata(path)?.len();
         if !(1..=8192).contains(&size) {
             return Err(io::Error::other("mrdargs: invalid size"));
         }
-        let mut data = vec![0; size as usize];
-        regular(path, size)?.read_exact(&mut data)?;
+        let data = member(path, &owner, 0o555, size)?;
         if sha256(&data[..])? != pins::COMMAND || !meridian_elf::deployment_program(&data) {
             return Err(io::Error::other("mrdargs: program build or static ELF mismatch"));
         }
     }
+    #[cfg(mrd_pinned_programs)]
+    let check_copy = |path: &str, item| compare_copy(path, &owner, item, canonical);
     if let Some(copy) = installed_copy {
         let path = format!("root{MANIFEST_PATH}");
         check(&path, MANIFEST_MODE, false)?;
-        verify_artifact(&path, copy)?;
+        check_copy(&path, copy)?;
     }
     Ok(())
 }
@@ -155,7 +155,7 @@ pub fn create() -> io::Result<()> {
     let data = spec.encode().ok_or_else(|| io::Error::other("invalid system build or file declaration"))?;
     verify_artifact("kernel.base", spec.kernel)?;
     verify_artifact("early.img", spec.early)?;
-    tree(&spec, None)?;
+    tree(&spec, None, #[cfg(mrd_pinned_programs)] None)?;
     let item = Artifact { bytes: SIZE as u64, sha256: sha256(&data[..])? };
     publish(NAME, ".system.manifest.pending", &data, |path| {
         if read(path)? != data { return Err(io::Error::other("manifest readback mismatch")); }
@@ -168,7 +168,7 @@ pub fn check(expected: &Deployment) -> io::Result<()> {
     let data = read(NAME)?;
     let manifest = Manifest::decode(&data, expected, |bytes| sha256(bytes).ok())
         .ok_or_else(|| io::Error::other("system manifest does not match canonical deployment"))?;
-    tree(&manifest, Some(expected.manifest))
+    tree(&manifest, Some(expected.manifest), #[cfg(mrd_pinned_programs)] Some(&data))
 }
 
 // A description of a NEW target, not more entries in the verified tree.
@@ -198,4 +198,51 @@ pub(super) fn target_layout(separate_home: bool) -> io::Result<Vec<u8>> {
     root("/home", 0o755, true)?;
     root("/root", 0o700, true)?;
     Ok(rows)
+}
+
+// Preserve the generic tool's streaming check and larger file limits.
+#[cfg(not(mrd_pinned_programs))]
+use super::verify_artifact as check_copy;
+
+#[cfg(mrd_pinned_programs)]
+fn compare_copy(path: &str, owner: &fs::Metadata, item: Artifact,
+                canonical: Option<&[u8; SIZE]>) -> io::Result<()> {
+    let bytes = member(path, owner, MANIFEST_MODE, item.bytes)?;
+    if sha256(&bytes[..])? != item.sha256 {
+        return Err(io::Error::other(format!("{path}: SHA-256 check failed")));
+    }
+    if canonical.is_none_or(|expected| expected[..] != bytes[..]) {
+        return Err(io::Error::other("tree manifest differs from the verified manifest"));
+    }
+    Ok(())
+}
+
+// Revalidate the opened member against the private staging directory
+// and the literal path's inode. This does not replace exclusive staging.
+#[cfg(mrd_pinned_programs)]
+fn member(path: &str, owner: &fs::Metadata, mode: u16, bytes: u64) -> io::Result<Vec<u8>> {
+    let named = fs::symlink_metadata(path)?;
+    if !(1..=65536).contains(&bytes) || named.len() != bytes {
+        return Err(io::Error::other(format!("{path}: expected a single regular file of {bytes} bytes")));
+    }
+    let same = |m: &fs::Metadata| {
+        m.is_file() && m.nlink() == 1 && m.len() == bytes &&
+        m.dev() == owner.dev() && m.ino() == named.ino() && m.mode() & 0o7777 == u32::from(mode) &&
+        m.uid() == owner.uid() && m.gid() == owner.gid()
+    };
+    if !same(&named) {
+        return Err(io::Error::other(format!("{path}: packaging metadata mismatch")));
+    }
+    let mut file = fs::File::open(path)?;
+    if !same(&file.metadata()?) {
+        return Err(io::Error::other(format!("{path}: member identity mismatch")));
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(bytes as usize).map_err(io::Error::other)?;
+    data.resize(bytes as usize, 0);
+    file.read_exact(&mut data)?;
+    if file.read(&mut [0])? != 0 || !same(&file.metadata()?) {
+        return Err(io::Error::other(format!("{path}: member changed while reading")));
+    }
+    Ok(data)
 }
