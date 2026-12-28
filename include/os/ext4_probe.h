@@ -150,6 +150,11 @@ enum os_ext4_status_v1 os_ext4_observe_journal_v1(const struct os_partition_view
 enum os_ext4_status_v1 os_ext4_check_rsc_v1(const struct os_partition_view_v1 *view,
                                             const uint8_t expected_uuid[16]);
 #endif
+#if OS_EXT4_PROBE && !OS_INSTALLED_SELECTION
+/* Root metadata only, never an input to deployed volume selection. */
+enum os_ext4_status_v1 os_ext4_maintenance_root_v1(const struct os_partition_view_v1 *view,
+                                                  struct os_ext4_report_v1 *out);
+#endif
 enum os_ext4_status_v1 os_ext4_probe_v1(const struct os_partition_view_v1 *view,
                                         struct os_ext4_report_v1 *out);
 bool os_ext4_public_path_v1(const uint8_t *path, uint32_t length);

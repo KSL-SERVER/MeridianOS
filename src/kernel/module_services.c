@@ -315,7 +315,11 @@ struct probe_result {
 
 static void visit_ext4(const struct os_partition_view_v1 *view, void *context) {
     struct probe_result *result = context;
+#if OS_INSTALLED_SELECTION
     result->status = os_ext4_probe_v1(view, &result->report);
+#else
+    result->status = os_ext4_maintenance_root_v1(view, &result->report);
+#endif
 }
 
 static enum os_partuuid_status_v1 inspect_ext4(const char *key, uint32_t length,

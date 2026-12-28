@@ -1,5 +1,9 @@
 #![no_std]
 
+#[cfg(all(os_ext4_root_diag, any(os_installed_system, os_ext4_ordered, os_home_pair_entry,
+                                os_home_callbacks, mrd_offline_root)))]
+compile_error!("maintenance root reporting must stay separate from deployment and offline readers");
+
 #[cfg(all(os_home_pair_reopen, not(os_home_pair_account)))]
 compile_error!("saved HOME verification requires a locked paired account");
 #[cfg(any(os_ext4_ordered, os_home_pair_reopen))]
@@ -552,12 +556,29 @@ fn recheck(volume: &mut Volume<'_>, sb: &Super) -> Check<()> {
     Ok(())
 }
 
-fn inspect(volume: &mut Volume<'_>, file: Option<(Parts<'_>, Target<'_>)>) -> Check<Report> {
-    let (sb, gd, root) = begin(volume, file.as_ref().and_then(|(_, out)| out.expected_uuid))?;
+enum ProbeRequest<'a> {
+    Root,
+    #[cfg(os_ext4_root_diag)]
+    Maintenance,
+    File(Parts<'a>, Target<'a>),
+}
+
+fn inspect(volume: &mut Volume<'_>, request: ProbeRequest<'_>) -> Check<Report> {
+    let expected = match &request { ProbeRequest::File(_, out) => out.expected_uuid, _ => None };
+    let (sb, gd, root) = begin(volume, expected)?;
     let mut route = Route::root(root.block);
-    let result = if let Some((path, out)) = file {
-        walk_file(volume, &sb, &gd, &mut route, &root, path, out)
-    } else { lookup(volume, &sb, &gd, &route, &root, None).map(|_| ()) };
+    let result = match request {
+        ProbeRequest::File(path, out) => walk_file(volume, &sb, &gd, &mut route, &root, path, out),
+        ProbeRequest::Root => lookup(volume, &sb, &gd, &route, &root, None).map(|_| ()),
+        #[cfg(os_ext4_root_diag)]
+        ProbeRequest::Maintenance => {
+            // Only this report may accept a volume root consisting of
+            // "." and a final "..". Never retry a failed file lookup.
+            let empty = (root.uid, root.gid, root.mode) == (0, 0, 0o755);
+            lookup_dir(volume, &sb, &gd, &route, &root, &mut [0; ENTRIES],
+                       None, None, empty).map(|_| ())
+        }
+    };
     match result {
         Ok(()) | Err(NotFound | NotPublic) => recheck(volume, &sb)?,
         _ => {}
@@ -761,9 +782,22 @@ unsafe fn volume<'a>(view: *const View) -> Check<Volume<'a>> {
 /// one initialized immutable 4096-byte block at a time, or NULL on I/O error.
 #[cfg_attr(not(os_home_callbacks), no_mangle)]
 pub unsafe extern "C" fn os_ext4_probe_v1(view: *const View, out: *mut Report) -> Status {
+    report_root(view, out, ProbeRequest::Root)
+}
+
+/// # Safety
+/// Same disjoint buffers and synchronous loan as os_ext4_probe_v1.
+/// Metadata only. Not a root-selection or HOME authorization check.
+#[cfg(os_ext4_root_diag)]
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_maintenance_root_v1(view: *const View, out: *mut Report) -> Status {
+    report_root(view, out, ProbeRequest::Maintenance)
+}
+
+unsafe fn report_root(view: *const View, out: *mut Report, request: ProbeRequest<'_>) -> Status {
     if out.is_null() || !out.is_aligned() { return Invalid; }
     out.write_bytes(0, 1);
-    match volume(view).and_then(|mut v| inspect(&mut v, None)) {
+    match volume(view).and_then(|mut v| inspect(&mut v, request)) {
         Ok(report) => { out.write(report); Status::Ok }
         Err(status) => status,
     }
@@ -794,7 +828,7 @@ unsafe fn read_path(view: *const View, path: *const u8, length: u32,
     let target = Target { info: &mut out.info, bytes: &mut out.bytes,
                           limit: FILE_MAX as u32, expected_uuid: None, data_extents: false };
     let result = file_path(path, length, max_components)
-        .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, Some((name, target)))));
+        .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, ProbeRequest::File(name, target))));
     match result {
         Ok(_) => Status::Ok,
         Err(status) => { (out as *mut FileReport).write_bytes(0, 1); status }
@@ -829,7 +863,7 @@ unsafe fn read_large(view: *const View, path: *const u8, length: u32, expected: 
     let target = Target { info: &mut *info, bytes: core::slice::from_raw_parts_mut(bytes, capacity as usize),
                           limit: BULK_MAX, expected_uuid: Some(*expected), data_extents };
     let result = file_path(path, length, COMPONENTS)
-        .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, Some((name, target)))));
+        .and_then(|name| volume(view).and_then(|mut v| inspect(&mut v, ProbeRequest::File(name, target))));
     match result {
         Ok(_) => Status::Ok,
         Err(status) => {
