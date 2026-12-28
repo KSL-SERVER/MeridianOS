@@ -21,6 +21,8 @@ make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 
 普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请使用上例的环境变量。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式，分别写入 `build/qemu-launch.log` 与 `build/qemu-bios-launch.log`。
 
+手动运行 GitHub Actions 的 [Build and boot x86-64](.github/workflows/build.yml) 时可勾选 `dev_iso`。该选项让编译、双固件冒烟和打包统一使用 `VERSION=dev`，成功后从产物 `meridian-dev-iso` 下载光盘，在解压目录执行 `sha256sum -c SHA256SUMS`。此工作流不创建标签或发布 Release。默认关闭该选项，保留原有构建范围。
+
 - `build/esp/EFI/BOOT/BOOTX64.EFI` 是可启动的 x86-64 EFI 文件；`build/meridian-bios.img` 是含 MBR、二阶段引导器和同一个 PE 内核的 Legacy BIOS 裸磁盘镜像。两者均不依赖其他系统内核或 Windows 运行库。
 - [`build/early.img`](docs/bringup.md#单文件早期镜像) 是独立生成的最小原生静态 ELF，暂时随 PE 交接。默认只在具备写保护与 NX 时建立、复核并回收独立映射。开发选项 `EARLY_RUN=1` 可用独立地址空间在 Ring 3 顺序运行两个内置样本实例，保留并回收各自退出记录，然后进入内核 TTY；不是通用进程或正式 syscall ABI。
 - 可选 `make PROCESS_TASKS=1 all check iso usb`（要求 `EARLY_ELF=1 IPC_ENDPOINTS=1`，不依赖 `EARLY_RUN`）链接[私有进程任务账本](src/kernel/process.h)和控制台回收入口。默认关闭；开启也不自动创建任务，不运行映射中的 ELF。该选项与其他增量组合时仍受 BIOS Live 容量限制。

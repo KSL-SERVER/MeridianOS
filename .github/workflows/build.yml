@@ -2,12 +2,22 @@ name: Build and boot x86-64
 # 仅手动触发（维护者明确要求时在 Actions 运行），不随 push/PR 自动跑，省额度。
 on:
   workflow_dispatch:
+    inputs:
+      dev_iso:
+        description: '双固件冒烟通过后，上传标为 dev 的 Live ISO 和 SHA-256'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   x86-64:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.dev_iso && 'dev' || '' }}
+      CLANG: clang-18
+      CLANGXX: clang++-18
+      LLD_LINK: lld-link-18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -15,15 +25,30 @@ jobs:
       - name: Install C/C++, Rust, linker, NASM, QEMU and firmware
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends curl g++ clang-18 lld-18 nasm qemu-system-x86 ovmf seabios
+          sudo apt-get install -y --no-install-recommends curl g++ clang-18 lld-18 nasm qemu-system-x86 ovmf seabios ${{ inputs.dev_iso && 'xorriso mtools dosfstools' || '' }}
           rustc --version
           rustup target list --installed | grep -Fx x86_64-unknown-uefi
       - name: Fetch and verify pinned tools from the GitHub archive
         run: make tools
       - name: Compile and test software surfaces
-        run: make -j2 CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 all check
+        run: make -j2 all check
       - name: Boot UEFI and Legacy BIOS under QEMU
-        run: make CLANG=clang-18 CLANGXX=clang++-18 LLD_LINK=lld-link-18 smoke
+        run: make smoke
+      - name: Package development ISO
+        if: inputs.dev_iso
+        run: |
+          make iso
+          cd build
+          sha256sum MeridianOS-x86_64.iso > SHA256SUMS
+      - name: Upload development ISO
+        if: inputs.dev_iso
+        uses: actions/upload-artifact@v4
+        with:
+          name: meridian-dev-iso
+          path: |
+            build/MeridianOS-x86_64.iso
+            build/SHA256SUMS
+          if-no-files-found: error
       - name: Upload image, symbols and logs
         if: always()
         uses: actions/upload-artifact@v4
