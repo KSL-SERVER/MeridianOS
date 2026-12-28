@@ -79,7 +79,13 @@ fn target(tail: &[u8], total: usize, shell: bool) -> Result<Target, u32> {
 }
 
 // The caller has consumed '$'. Never put the replacement back in the lexer.
-fn expand<'a>(tail: &mut &[u8], env: &'a [u8]) -> Result<&'a [u8], u32> {
+fn expand<'a>(
+    tail: &mut &[u8], env: &'a [u8], last: Option<&'a [u8]>,
+) -> Result<&'a [u8], u32> {
+    if let (Some(code), [b'?', rest @ ..]) = (last, *tail) {
+        *tail = rest;
+        return Ok(code);
+    }
     if let [b'$', rest @ ..] = *tail {
         *tail = rest;
         return Ok(b"$");
@@ -105,6 +111,7 @@ fn word<'a>(
     tail: &mut &[u8],
     env: &[u8],
     storage: &'a mut [u8],
+    last: Option<&[u8]>,
 ) -> Result<(&'a [u8], &'a mut [u8]), u32> {
     let mut quote = 0;
     let mut used = 0;
@@ -127,7 +134,7 @@ fn word<'a>(
             continue;
         }
         if quote != b'\'' && c == b'$' {
-            for &byte in expand(tail, env)? {
+            for &byte in expand(tail, env, last)? {
                 *storage.get_mut(used).ok_or(LIMIT)? = byte;
                 used += 1;
             }
@@ -148,12 +155,20 @@ fn word<'a>(
     Ok((value, free))
 }
 
-fn parse(mut tail: &[u8], vars: &[Field<'_>], ws: &mut Workspace, shell: bool) -> Result<Plan, u32> {
+fn parse(
+    mut tail: &[u8], vars: &[Field<'_>], ws: &mut Workspace, shell: bool, last: Option<&[u8]>,
+) -> Result<Plan, u32> {
     if tail.iter().any(|&c| c.is_ascii_control() && c != b'\t') {
         return Err(SYNTAX);
     }
     // Validate all variables, even unreferenced ones, with the actual SDK.
     let env = pack::pack(&mut ws.block, &[], vars).map_err(|_| VARIABLES)?;
+    let last = if shell { last } else { None };
+    // Only an original whole comment line is blank. Never strip an
+    // argument, part of a redirect, or a '#' supplied by expansion.
+    if last.is_some() && skip(tail).starts_with(b"#") {
+        tail = &[];
+    }
     let total = tail.len();
     let mut args = [Field::new(&[]); data::START_ARGS_V1];
     let mut count = 0;
@@ -169,7 +184,7 @@ fn parse(mut tail: &[u8], vars: &[Field<'_>], ws: &mut Workspace, shell: bool) -
             break;
         }
         let slot = args.get_mut(count).ok_or(LIMIT)?;
-        let (value, rest) = word(&mut tail, env, free)?;
+        let (value, rest) = word(&mut tail, env, free, last)?;
         *slot = Field::new(value);
         free = rest;
         count += 1;
@@ -195,6 +210,21 @@ pub unsafe fn parse_v1(
     workspace: *mut Workspace,
     shell: bool,
 ) -> Plan {
+    unsafe { parse_with_status_v1(tail, length, vars, envc, workspace, shell, None) }
+}
+
+/// # Safety
+/// Same input and workspace contract as parse_v1. Only the Shell has a
+/// completed command status; the SDK example retains its original grammar.
+pub(super) unsafe fn parse_with_status_v1(
+    tail: *const u8,
+    length: usize,
+    vars: *const Field<'_>,
+    envc: usize,
+    workspace: *mut Workspace,
+    shell: bool,
+    last: Option<&[u8]>,
+) -> Plan {
     let fail = |status| Plan { status, ..Plan::default() };
     if workspace.is_null() {
         return fail(INVALID);
@@ -210,7 +240,7 @@ pub unsafe fn parse_v1(
     // Even a zero-length Rust slice requires a non-null aligned pointer.
     let line = if length == 0 { &[] } else { unsafe { slice::from_raw_parts(tail, length) } };
     let fields = if envc == 0 { &[] } else { unsafe { slice::from_raw_parts(vars, envc) } };
-    match parse(line, fields, unsafe { &mut *workspace }, shell) {
+    match parse(line, fields, unsafe { &mut *workspace }, shell, last) {
         Ok(plan) => {
             unsafe { bytes::meridian_memset_v1((*workspace).words.as_mut_ptr().cast(), 0, MAX) };
             plan

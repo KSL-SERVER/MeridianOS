@@ -21,9 +21,12 @@ _Static_assert(sizeof(struct msh_draft_v1) <= MERIDIAN_START_BYTES_V1 &&
                sizeof(struct msh_scratch_v1) == 2 * MERIDIAN_START_BYTES_V1, "workspace");
 _Static_assert(offsetof(Session, editing) % _Alignof(Session) != 0, "use session tail padding");
 _Static_assert(sizeof(struct meridian_native_entry_v1) == 64, "native entry v1");
-extern struct plan msh_parse_v1(const uint8_t *, size_t, const Field *, size_t,
-                                struct msh_scratch_v1 *);
+extern struct plan msh_parse_status_v1(const uint8_t *, size_t, const Field *, size_t,
+                                       struct msh_scratch_v1 *, uint32_t);
 
+/* Share request construction across builtins so even the combined
+ * foreground, IPC and query profile fits its four executable pages. */
+__attribute__((noinline))
 static Reply call(Session *s, uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 {
     return s->ops.call(s->ops.context, meridian_native_request_v1(op, a, b, c, d));
@@ -652,7 +655,7 @@ static int execute(Session *s)
         fail(s, 2, MSH_LIMIT_V1, 0);
         return COMMAND;
     }
-    struct plan p = msh_parse_v1(s->line, s->used, env, envc, &s->parse);
+    struct plan p = msh_parse_status_v1(s->line, s->used, env, envc, &s->parse, s->last);
     if (p.status) {
         fail(s, 2, p.status == PARSE_LIMIT ? MSH_LIMIT_V1 : MSH_SYNTAX_V1, p.status);
         return COMMAND;
