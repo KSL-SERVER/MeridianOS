@@ -1,6 +1,6 @@
 // D-029: the fixed PE32+ layout of our x64 LLD build only. The offline
-// producer and the installed kernel inspect the same headers. Neither
-// reads section data here; each uses only its own coordinate system.
+// producer and the installed kernel inspect the same headers. The
+// shared locator reads no section data and keeps file offsets and RVAs distinct.
 #![forbid(unsafe_code)]
 
 use meridian_installed_root::SIZE;
@@ -65,4 +65,24 @@ pub fn locate(image: &[u8]) -> Option<(usize, usize, usize)> {
     // raw span; it need not include an optional offline overlay.
     let (offset, slot_rva) = found?;
     Some((offset, slot_rva, file))
+}
+
+// Only the strict offline ROOT request consumes section contents.
+// Reuse the complete slot and PE layout checks before walking the same
+// immutable rows. Match the resident .early profile in src/boot/pe.c,
+// but use file offsets and exclude alignment padding, never an RVA.
+#[cfg(mrd_offline_root)]
+pub(super) fn embedded_early(image: &[u8]) -> Option<&[u8]> {
+    let (_, _, end) = locate(image)?;
+    let image = image.get(..end)?;
+    let pe = dword(image, 60);
+    let table = pe + 24 + word(image, pe + 20);
+    let rows = image.get(table..table + 40 * word(image, pe + 6))?;
+    let mut found = rows.chunks_exact(40).filter(|row| &row[..8] == b".early\0\0");
+    let row = found.next()?;
+    let bytes = dword(row, 8);
+    if found.next().is_some() || bytes > 65536 || dword(row, 16) < bytes ||
+        dword(row, 36) != 0x4000_0040 { return None; }
+    let offset = dword(row, 20);
+    image.get(offset..offset + bytes)
 }

@@ -145,8 +145,8 @@ fn slot(image: &[u8]) -> io::Result<usize> {
         .ok_or_else(|| io::Error::other("expected a deployment PE with one .mrdroot slot"))
 }
 
-// The canonical plan has already bounded the kernel length to 32 MiB.
-fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
+fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SIZE],
+                 #[cfg(mrd_offline_root)] keep: Option<&mut Vec<u8>>) -> io::Result<()> {
     if receipt.bytes != base.bytes { return Err(io::Error::other("sealed PE length differs from plan")); }
     let mut file = regular(path, base.bytes)?;
     if file.metadata()?.mode() & 0o7777 != 0o444 { return Err(io::Error::other("expected read-only PE")); }
@@ -160,9 +160,9 @@ fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SI
     // changing the input or substituting bytes from another PE.
     let original = image[..at].chain(&[0; SIZE][..]).chain(&image[at + SIZE..]);
     if sha256(original)? != base.sha256 { return Err(io::Error::other("base PE SHA-256 check failed")); }
+    #[cfg(mrd_offline_root)] if let Some(out) = keep { check_end(path, &mut file, base.bytes)?; *out = image; }
     Ok(())
 }
-
 fn seal(base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
     let mut image = vec![0; base.bytes as usize];
     regular("kernel.base", base.bytes)?.read_exact(&mut image)?;
@@ -172,7 +172,7 @@ fn seal(base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
     body.copy_from_slice(record);
     let receipt = Artifact { bytes: base.bytes, sha256: sha256(&image[..])? };
     publish(SEALED, ".kernel.sealed.pending", &image,
-            |path| verify_sealed(path, receipt, base, record))?;
+            |path| verify_sealed(path, receipt, base, record, #[cfg(mrd_offline_root)] None))?;
     report("sealed", receipt)
 }
 
@@ -192,8 +192,8 @@ fn run() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).take(5).collect();
     let args = args.as_slice(); // one extra slot rejects trailing arguments
     #[cfg(mrd_offline_root)] let (args, write_root) = system_package::image_option(args);
-    #[cfg(mrd_pinned_programs)]
-    let (args, show_layout) = match args {
+    #[cfg(mrd_offline_root)] let mut root_pe = write_root.then(Vec::new);
+    #[cfg(mrd_pinned_programs)] let (args, show_layout) = match args {
         [cmd, _, _, flag] if cmd == "verify-system" && flag == "--target-layout" => (&args[..3], true),
         _ => (args, false),
     };
@@ -214,12 +214,12 @@ fn run() -> io::Result<()> {
     let expected = plan(&text).ok_or_else(|| io::Error::other("invalid deployment plan syntax"))?;
     let bytes = expected.encode().ok_or_else(|| io::Error::other("invalid version, artifact or volume identity"))?;
     if let Action::Verify(receipt) = action {
-        verify_sealed(SEALED, receipt, expected.kernel, &bytes)?;
+        verify_sealed(SEALED, receipt, expected.kernel, &bytes, #[cfg(mrd_offline_root)] root_pe.as_mut())?;
     } else {
         if matches!(action, Action::Check | Action::Seal) { verify_record(RECORD, &expected)?; }
         verify_artifact("kernel.base", expected.kernel)?;
     }
-    verify_artifact("early.img", expected.early)?;
+    verify_early("early.img", expected.early, #[cfg(mrd_offline_root)] root_pe)?;
     // The build-specific tool has no opaque fallback, even for pack,
     // seal or a receiver using the shorter check / verify spelling.
     if system || cfg!(mrd_pinned_programs) {
@@ -250,4 +250,38 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+// Keep the same plan-bounded PE (at most 32 MiB), not a path. Check EOF
+// and that both names still refer to the handles used for those reads.
+// This is not a substitute for the exclusive receiver directory.
+#[cfg(mrd_offline_root)]
+fn check_end(path: &str, file: &mut File, bytes: u64) -> io::Result<()> {
+    let named = fs::symlink_metadata(path)?;
+    let opened = file.metadata()?;
+    if file.read(&mut [0])? != 0 || !named.is_file() || !opened.is_file() ||
+        named.dev() != opened.dev() || named.ino() != opened.ino() ||
+        opened.nlink() != 1 || opened.len() != bytes || named.len() != bytes {
+        return Err(io::Error::other(format!("{path}: receiver input changed")));
+    }
+    Ok(())
+}
+
+#[cfg(not(mrd_offline_root))]
+use verify_artifact as verify_early;
+
+#[cfg(mrd_offline_root)]
+fn verify_early(path: &str, spec: Artifact, root_pe: Option<Vec<u8>>) -> io::Result<()> {
+    let Some(image) = root_pe else { return verify_artifact(path, spec); };
+    let embedded = install_pe::embedded_early(&image)
+        .filter(|bytes| bytes.len() as u64 == spec.bytes)
+        .ok_or_else(|| io::Error::other("expected one matching read-only .early section"))?;
+    let mut file = regular(path, spec.bytes)?;
+    let mut data = vec![0; embedded.len()];
+    file.read_exact(&mut data)?;
+    check_end(path, &mut file, spec.bytes)?;
+    if sha256(&data[..])? != spec.sha256 || data != embedded {
+        return Err(io::Error::other("early.img does not match the plan and embedded image"));
+    }
+    Ok(())
 }
