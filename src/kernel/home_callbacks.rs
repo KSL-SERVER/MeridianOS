@@ -461,9 +461,12 @@ pub unsafe fn register<A: Authority>() -> bool {
 /// Same BSP and v1 publication rules as the single-device profile.
 /// Install before process publication. The site must come from an
 /// independently approved immutable deployment, never from a job.
+/// In the split profile the deployment supplies an independent immutable
+/// snapshot of the live runtime publication, not the disk's observation.
 /// The optional installed_output consumer does not supply a production registrar.
 #[cfg(os_home_pair)]
-pub unsafe fn register_pair<A: Authority>(site: &'static Site, issuer: A, disk: A::Disk) -> bool {
+pub unsafe fn register_pair<A: Authority>(site: &'static Site, issuer: A, disk: A::Disk,
+    #[cfg(os_home_split_root)] publication: &'static registration::Publication) -> bool {
     let station = A::station();
     station.enter(|active| {
         if active.is_some() { return false; }
@@ -472,7 +475,8 @@ pub unsafe fn register_pair<A: Authority>(site: &'static Site, issuer: A, disk: 
         if slot.is_some() { return false; }
         if issuer.enrolled() && !station.disabled.load(Ordering::Acquire) {
             let events = Events { issuer, serial: 0, frame: None, data: [0; 256], bytes: 0 };
-            *slot = registration::register(site, events, disk);
+            *slot = registration::register(site, events, disk,
+                #[cfg(os_home_split_root)] publication);
         }
         // Keep BUSY until the process ledger replies and both sources
         // revalidate. An early callback disables this station. The ledger

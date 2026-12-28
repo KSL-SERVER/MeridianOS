@@ -5,6 +5,42 @@
 use super::{Action, Device, Fence, Grant, Ledger, Observation, Outcome, Permit, Previous, Provider};
 pub use crate::home_layout::Site;
 
+#[cfg(os_home_split_root)]
+use {super::{Drive, Mount}, core::num::NonZeroU64};
+
+/// Identification of an already published object. These values are
+/// observations, not lease tokens, capabilities or a transport handle.
+#[cfg(os_home_split_root)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PublishedMount {
+    pub mount: Mount,
+    pub drive: Drive,
+    pub incarnation: NonZeroU64,
+}
+
+/// A single coherent snapshot of the live runtime publication. ROOT's
+/// incarnation tracks its original immutable seal, HOME's tracks the
+/// writable mount (not its changing contents or journal sequence).
+#[cfg(os_home_split_root)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Publication {
+    pub view: u64,
+    pub inventory: u64,
+    pub sealed_root: PublishedMount,
+    pub writable_home: PublishedMount,
+}
+
+#[cfg(os_home_split_root)]
+impl Publication {
+    fn matches(&self, site: &Site) -> bool {
+        let f = &site.fence;
+        self.view == f.view && self.inventory == f.inventory &&
+            self.sealed_root.mount == f.root && self.sealed_root.drive == f.system &&
+            Some(self.writable_home.mount) == f.home && self.writable_home.drive == f.data &&
+            self.sealed_root.incarnation != self.writable_home.incarnation
+    }
+}
+
 impl Site {
     fn includes(&self, f: &Fence) -> bool {
         f.lease > self.fence.lease && *f == Fence { lease: f.lease, ..self.fence }
@@ -14,7 +50,10 @@ impl Site {
 /// Only the actual, independently approved device owner can implement
 /// this. Acquire exclusive registration of the original pair, NOT a
 /// media lock. On failure leave no registration. No rediscovery or
-/// handover to a different owner; isolation survives retirement.
+/// handover to a different owner; isolation survives retirement. In the
+/// split profile the runtime publication owner must refuse re-enrolment
+/// of a retired publication across all Resident instances, not just
+/// remember it inside a disposable Control or Station.
 pub trait Resident: Device {
     type Control: Control;
     fn enroll(&mut self) -> Option<Self::Control>;
@@ -32,6 +71,13 @@ pub trait Resident: Device {
 /// of the deployment's Site. Distinct addresses alone prove no authority.
 pub trait Control {
     fn enrolled(&self) -> Option<&Site>;
+    /// Read the publication owner’s *current*, coherent runtime ROOT
+    /// seal and writable HOME mount in this registration's domain.
+    /// Never synthesize it from enrolled(), feature bits or the expected
+    /// snapshot. Retired/replaced objects may not reuse an incarnation.
+    /// No storage reads, writes or lock acquisition in this method.
+    #[cfg(os_home_split_root)]
+    fn publication(&self) -> Option<Publication>;
     fn retain(&mut self) -> bool;
     fn held(&self) -> Option<(&Fence, Permit)>;
     fn release(&mut self, outcome: Outcome);
@@ -40,20 +86,27 @@ pub trait Control {
 
 pub struct Registered<'a, L: Ledger, C: Control> {
     site: &'a Site, ledger: L, control: C,
+    #[cfg(os_home_split_root)]
+    publication: &'a Publication,
     high: u64, active: Option<Permit>, lost: bool, retired: bool,
 }
 
 /// The returned provider cannot be rebound. Its disk and issuer are
 /// inaccessible to the caller. Dropping it or calling retire closes the
 /// registration exactly once, even if enrolment verification failed.
-pub fn register<'a, L: Ledger, D: Resident>(site: &'a Site, ledger: L, mut disk: D)
+pub fn register<'a, L: Ledger, D: Resident>(site: &'a Site, ledger: L, mut disk: D,
+    #[cfg(os_home_split_root)] publication: &'a Publication)
     -> Option<Provider<Registered<'a, L, D::Control>, D>> {
     // The read-side transport rejects reused queue generations too.
     // Do not enrol a writer on a binding the original pair cannot have.
     if !site.valid() || site.fence.system.io_generation == site.fence.data.io_generation {
         return None;
     }
+    #[cfg(os_home_split_root)]
+    if !publication.matches(site) { return None; }
     let mut gate = Registered { site, ledger, control: disk.enroll()?,
+        #[cfg(os_home_split_root)]
+        publication,
         high: site.fence.lease, active: None, lost: false, retired: false };
     if !gate.live() { return None; }
     Some(Provider::new(gate, disk))
@@ -61,8 +114,11 @@ pub fn register<'a, L: Ledger, D: Resident>(site: &'a Site, ledger: L, mut disk:
 
 impl<L: Ledger, C: Control> Registered<'_, L, C> {
     fn linked(&self) -> bool {
-        self.control.enrolled().is_some_and(|other|
-            !core::ptr::eq(other, self.site) && other == self.site)
+        if !self.control.enrolled().is_some_and(|other|
+            !core::ptr::eq(other, self.site) && other == self.site) { return false; }
+        #[cfg(os_home_split_root)]
+        if self.control.publication().as_ref() != Some(self.publication) { return false; }
+        true
     }
 
     fn live(&mut self) -> bool {
@@ -156,6 +212,12 @@ impl<L: Ledger, C: Control> Ledger for Registered<'_, L, C> {
     fn release(&mut self, lease: u64, outcome: Outcome) {
         // The physical pair is already unlocked. Quarantine, if needed,
         // was performed while both sides were still held.
+        #[cfg(os_home_split_root)]
+        if self.active.is_some() {
+            // Observe withdrawal before cleanup, while the exact Open pin
+            // is still present. A negative result must NOT bypass release.
+            self.live();
+        }
         if self.active.take().is_none() { return; }
         self.control.release(outcome);
         self.ledger.release(self.high, outcome);
