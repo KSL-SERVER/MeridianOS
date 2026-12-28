@@ -6,7 +6,7 @@
 - include/meridian/bytes.h：六个带版本后缀的 C ABI 函数和有效缓冲区约定，兼容 C++ 的 C linkage。
 - include/meridian/start_data.h 与 share/meridian/rust/start_data_v1.rs：参数和具名值的只读查询，使用同一字节库。
 - include/meridian/start_pack.h 与 share/meridian/rust/start_pack_v1.rs：从显式字节切片生成同一格式的数据块。
-- include/meridian/native.h 与 share/meridian/rust/native_v1.rs：原生进程 v1 的定宽调用字、返回值、启动头、等待请求构造和结果解码。仅描述数据，不含硬件调用入口、启动代码或可用性承诺，不改变字节库能力掩码。
+- include/meridian/native.h 与 share/meridian/rust/native_v1.rs：原生进程 v1 的定宽调用字、返回值、启动头、等待与消息请求构造和结果解码。仅描述数据，不含硬件调用入口、启动代码或可用性承诺，不改变字节库能力掩码。
 - include/meridian/native_args.h 与 share/meridian/rust/native_args_v1.rs：借用完整的原生 v1 启动记录，顺序读取参数。依赖原字节库，不新增导出符号。
 - include/meridian/decimal.h 与 share/meridian/rust/decimal_v1.rs：带长度的十进制值解析，使用同一字节库。
 - lib/libmeridian_bytes_v1.a：x86-64 ELF64、SysV AMD64 调用约定的静态归档，无运行时依赖。
@@ -20,6 +20,10 @@
 要等待指定子进程，用 C/C++ 的 `meridian_native_wait_request_v1(info, child, deadline, &call)` 或 Rust 的 `info.wait_request(child, deadline)`。传入声明 WAIT 的有效 INFO 回包、非零子 PID 和绝对 tick；0 表示轮询，`UINT64_MAX` 表示无期限。构造成功不代表有权收取。只有成功的 WAIT 回包才能用 `meridian_native_unpack_wait_v1` 或 `Reply::unpack_wait` 取退出原因和退出码。
 
 若从现在起等待正数个 tick，可先用 **TICKS** 回包调用 `meridian_native_deadline_after_ticks_v1(ticks, span, &deadline)` 或 `ticks.deadline_after_ticks(span)`。不是纳秒换算；回包不携带操作号，调用方须确保来源。跨度为零、到达无期限保留值或溢出时均失败，不自动改成轮询或无限等待。重试沿用同一绝对截止。两个构造步骤都只处理数值：C/C++ 失败返回 0 且不改输出，Rust 返回 `None`；失败后不要发送旧请求。
+
+原生 IPC 先由调用方核对 INFO，再用 C/C++ 的 `meridian_native_ipc_request_v1(op, handle, address, bytes, deadline, &call)` 或 Rust 的 `Call::ipc(op, handle, address, bytes, deadline)` 构造调用字。仅接受 SEND（1–64 B）或 RECV（容量恰为 64 B）。本地号和地址非零，地址加长度不能溢出；绝对 tick 原样传递，含 0 和无期限。构造器不检查映射、授权或就绪，不访问缓冲区。调用方须保证调用结束前发送区可读、接收区全部可写。
+
+用原请求和对应回复调用 `meridian_native_unpack_ipc_v1(call, reply, &count)`（`count` 为 `uint32_t`）或 `reply.unpack_ipc(call)`。只返回成功的整条发送长度或收到的 1–64 B 前缀长度，不读取尾部。失败时两步都不改 C/C++ 输出，Rust 返回 `None`；不得继续使用旧值。检查原状态区分 AGAIN、TIMEOUT、CANCELLED、CLOSED 等；解码失败不表示消息未提交，不自动重试。
 
 ## x86-64 静态组件
 

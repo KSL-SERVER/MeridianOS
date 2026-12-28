@@ -65,6 +65,18 @@ impl Call {
     pub const fn new(op: u32, a: u64, b: u64, c: u64, d: u64) -> Self {
         Self { selector: TAG | op as u64, a, b, c, d }
     }
+
+    /// Check INFO separately. Numeric shape only; no invocation, access
+    /// or ownership check. Keep the buffer live through the actual call.
+    #[inline]
+    pub const fn ipc(op: u32, handle: u64, address: u64, bytes: u64, deadline: u64) -> Option<Self> {
+        if handle == 0 || address == 0 || bytes == 0 || bytes > IPC_BYTES as u64 ||
+            (op != SEND && (op != RECV || bytes != IPC_BYTES as u64)) ||
+            address.checked_add(bytes).is_none() {
+            return None;
+        }
+        Some(Self::new(op, handle, address, bytes, deadline))
+    }
 }
 
 #[repr(C)]
@@ -113,6 +125,21 @@ impl Reply {
             return None;
         }
         Some(self.value + span)
+    }
+
+    /// Pair with the original request. Only a complete SEND or the
+    /// actual RECV prefix succeeds. Inspect CLOSED and errors separately.
+    #[inline]
+    pub const fn unpack_ipc(self, call: Call) -> Option<u32> {
+        let op = call.selector as u32;
+        if self.status != OK as u64 || self.value == 0 || self.value > call.c ||
+            (op == SEND && self.value != call.c) {
+            return None;
+        }
+        match Call::ipc(op, call.a, call.b, call.c, call.d) {
+            Some(checked) if checked.selector == call.selector => Some(self.value as u32),
+            _ => None,
+        }
     }
 
     /// From INFO only. Preserve the absolute tick (0 polls; FOREVER waits

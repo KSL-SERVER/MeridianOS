@@ -64,10 +64,11 @@ uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
 #ifdef MRD_INSTALLED_COMMAND_IPC
     if (h->send) {
         const uint64_t data = mrd_args_receipt_v1(args.argc - 1, written);
-        call = meridian_native_request_v1(MERIDIAN_NATIVE_SEND_V1, h->send, (uintptr_t)&data,
-                                          sizeof data, 0);
+        uint32_t sent;
+        if (!meridian_native_ipc_request_v1(MERIDIAN_NATIVE_SEND_V1, h->send, (uintptr_t)&data,
+                                            sizeof data, 0, &call)) return 125;
         r = mrd_args_call_v1(&call);
-        if (r.status || r.value != sizeof data) return 125;
+        if (!meridian_native_unpack_ipc_v1(call, r, &sent)) return 125;
         call = meridian_native_request_v1(MERIDIAN_NATIVE_CLOSE_V1, h->send, 0, 0, 0);
         r = mrd_args_call_v1(&call);
         if (r.status || r.value) return 125;

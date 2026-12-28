@@ -750,6 +750,28 @@ static uint64_t pending_error(Reply r, uint64_t terminal)
     return r.status == terminal ? 0 : r.status;
 }
 
+#ifdef MRD_INSTALLED_COMMAND_IPC
+/* WAIT has settled. Poll once for the receipt and, only after a
+ * reported delivery, once more for CLOSED on the same inbox. */
+static void receipt(Session *s)
+{
+    uint64_t data[MERIDIAN_NATIVE_IPC_BYTES_V1 / sizeof(uint64_t)] = {0};
+    struct meridian_native_call_v1 recv;
+    if (!meridian_native_ipc_request_v1(MERIDIAN_NATIVE_RECV_V1, s->mail_inbox,
+                                        (uintptr_t)data, sizeof data, 0, &recv)) {
+        fail(s, 125, MSH_PROTOCOL_V1, MERIDIAN_NATIVE_INVALID_V1);
+        return;
+    }
+    uint32_t bytes;
+    Reply msg = s->ops.call(s->ops.context, recv);
+    int valid = meridian_native_unpack_ipc_v1(recv, msg, &bytes) &&
+                bytes == sizeof data[0] && data[0] == s->mail_expected;
+    if (!msg.status) msg = s->ops.call(s->ops.context, recv);
+    if ((!s->command.code && !valid) || msg.status != MERIDIAN_NATIVE_CLOSED_V1 || msg.value)
+        fail(s, 125, MSH_PROTOCOL_V1, msg.status);
+}
+#endif
+
 /* Failed spawn unwinds in reverse order. After a successful spawn the
  * child owns its independent references; release our image before waiting,
  * retain the output transaction until the precise child result is consumed. */
@@ -779,13 +801,7 @@ static Stop settle(Session *s)
         /* WAIT succeeded (or was terminally rejected). The detached
          * sender cannot add new data. Never restart SPAWN on cancellation. */
         if (s->mail_expected) {
-            uint64_t data[8] = {0};
-            Reply msg = call(s, MERIDIAN_NATIVE_RECV_V1, s->mail_inbox, (uintptr_t)data, sizeof data, 0);
-            int valid = !msg.status && msg.value == 8 && data[0] == s->mail_expected;
-            if (!msg.status)
-                msg = call(s, MERIDIAN_NATIVE_RECV_V1, s->mail_inbox, (uintptr_t)data, sizeof data, 0);
-            if ((!s->command.code && !valid) || msg.status != MERIDIAN_NATIVE_CLOSED_V1 || msg.value)
-                fail(s, 125, MSH_PROTOCOL_V1, msg.status);
+            receipt(s);
             s->mail_expected = 0;
         }
 #endif

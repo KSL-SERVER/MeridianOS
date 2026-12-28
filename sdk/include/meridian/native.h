@@ -141,6 +141,36 @@ static inline int meridian_native_deadline_after_ticks_v1(struct meridian_native
     return 1;
 }
 
+/* Callers check INFO and supply an active local direction. This checks
+ * only wire shape and address arithmetic, not access or ownership.
+ * Keep the buffer live through the call. Both helpers leave out unchanged
+ * on failure; neither invokes a call, retries, or changes a deadline. */
+static inline int meridian_native_ipc_request_v1(uint32_t operation, uint64_t handle,
+    uint64_t address, uint64_t bytes, uint64_t deadline, struct meridian_native_call_v1 *out)
+{
+    if (!out || !handle || !address || !bytes || bytes > MERIDIAN_NATIVE_IPC_BYTES_V1 ||
+        (operation != MERIDIAN_NATIVE_SEND_V1 &&
+         (operation != MERIDIAN_NATIVE_RECV_V1 || bytes != MERIDIAN_NATIVE_IPC_BYTES_V1)) ||
+        address > UINT64_MAX - bytes) return 0;
+    *out = meridian_native_request_v1(operation, handle, address, bytes, deadline);
+    return 1;
+}
+
+/* Use the original request. SEND is atomic; RECV exposes only this
+ * prefix. CLOSED is a separate status, never a zero-byte success. */
+static inline int meridian_native_unpack_ipc_v1(struct meridian_native_call_v1 call,
+    struct meridian_native_reply_v1 reply, uint32_t *out)
+{
+    const uint32_t op = (uint32_t)call.selector;
+    struct meridian_native_call_v1 checked;
+    if (!out || reply.status != MERIDIAN_NATIVE_OK_V1 || !reply.value || reply.value > call.c ||
+        (op == MERIDIAN_NATIVE_SEND_V1 && reply.value != call.c) ||
+        !meridian_native_ipc_request_v1(op, call.a, call.b, call.c, call.d, &checked) ||
+        call.selector != checked.selector) return 0;
+    *out = (uint32_t)reply.value;
+    return 1;
+}
+
 /* INFO advertises WAIT, not ownership of a child. Preserve the absolute
  * tick, including 0 for poll and FOREVER. Neither helper invokes anything
  * or changes its destination on failure. */
