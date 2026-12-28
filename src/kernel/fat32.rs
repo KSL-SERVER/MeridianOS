@@ -406,11 +406,20 @@ impl State {
         }
         if get(&b, off) == 0 && index+1 < SLOTS { set(&mut b, off+32, &[0]); }
         set(&mut b, off, bytes);
-        self.disk()?.write(cluster_lba(dir)?, &b)?;
-        self.disk()?.flush()
+        let disk = self.disk()?;
+        let lba = cluster_lba(dir)?;
+        disk.write(lba, &b)?;
+        disk.flush()?;
+        // The block driver verifies its write before the flush. Confirm
+        // the whole directory sector again at the publication boundary,
+        // before freeing either chain or attempting a second directory edit.
+        let mut committed = [0; SECTOR];
+        disk.read(lba, &mut committed)?;
+        if !same(&b, &committed) { return Err(Io); }
+        Ok(())
     }
     fn free_chain(&mut self, chain: [u32;2]) -> Result<()> {
-        // Both callers have just flushed the directory entry.
+        // Both callers have just flushed and confirmed the directory entry.
         if chain == [0; 2] { return Ok(()); }
         for c in chain.into_iter().filter(|&c| c != 0) {
             self.set_fat(c, 0)?;
@@ -507,8 +516,8 @@ impl State {
         // an outside link into this tree cannot be silently invalidated.
         self.validate(Some(slot), options.recursive)?;
         // The one directory entry is the commit point. Flush its removal
-        // BEFORE releasing clusters; I/O failure can leave orphans for
-        // offline repair, never reachable files backed by freed clusters.
+        // and confirm BEFORE releasing clusters. I/O failure can leave
+        // orphans for offline repair, not grounds for recycling a chain.
         self.detach(slot)?;
         // A validated zero-cluster file has no chain; detach already flushed.
         if slot.entry.cluster == 0 { return Ok(true); }
