@@ -344,7 +344,9 @@ QEMU 请保留 virtio 的现代和传统接口：固件可走现代接口，内�
 
 串口出现 `DMA v1: AHCI port=0 64-bit coherent direct; no IOMMU isolation` 表示端口 0 已通过识别，控制器支持 64 位 DMA 地址，不表示实际缓冲区高于 4 GiB，也不表示 ATA 使用 64 位 LBA。32 位控制器只使用 4 GiB 以下的连续页。全局和端口中断均关闭，仍由内核轮询。`AHCI: port 0 offline` 表示不能再使用该盘；若同时出现 `AHCI: controller quarantined`，同一控制器的所有端口都已停用。`bus master unconfirmed` 表示无法安全确认硬件已停止，不要继续安装。`AHCI=0` 构建不含 AHCI 驱动及其 DMA 准入路径。
 
-VMware 的 AHCI 控制器或报告型号 `VMware Virtual SATA Hard Drive` 的盘使用保守路径：按单个 512 字节扇区提交 DMA；仅当 IDENTIFY 的 28 位容量与完整容量一致且都能寻址时才选择 DMA28，否则使用 DMA48。没有改变磁盘身份验证、写入限制、刷盘或短传输判定。QEMU 可用同型号字符串验证该路径，但不能替代 VMware 复测。
+VMware 的 AHCI 控制器或报告型号 `VMware Virtual SATA Hard Drive` 的盘，普通读写按单个 512 字节扇区提交。支持 LBA48 时，只有 IDENTIFY 的 28 位容量与完整容量相同且都能寻址才改用 DMA28。仅当控制器为 `15ad:07e0`、型号也匹配且使用 DMA28 时，`disk` 首次建表的只读空盘检查每次最多读取 128 个扇区。启动日志中的 `single-sector scan=128` 表示此组合，`scan=1` 表示空盘检查也逐扇区进行。仅在 QEMU 设置相同型号不会启用批量读取。
+
+扫描覆盖整盘，尾批按剩余扇区数读取。复测时可用两块独立的 256 MiB 空白文件盘，在其中一块的最后一个字节写入非零值。空盘应能在确认后建表，另一块应拒绝操作、在内核日志报告 `AHCI: cannot verify empty disk` 且关机后整盘摘要不变。应在 BIOS 和 UEFI 下分别验证。不要用允许覆盖旧数据的 `install` 代替此测试。
 
 识别到型号却显示「无法读写」时，保留 COM1 的启动日志和执行 `install` 后 COM2 的内核日志；查找 `AHCI:` 中的端口、ATA 指令、LBA、扇区数、实际/预期 DMA 字节数与控制器状态。启动时的首轮磁盘探测在 COM1，向导复核失败一般在 COM2。空白 SATA 目标尚不是语言设置盘，安装前语言可临时切换；确认安装时选择的语言才随有效的安装布局持久化。
 

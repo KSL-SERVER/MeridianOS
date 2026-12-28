@@ -20,7 +20,7 @@ enum {
     TFD = 8, SIG = 9, SSTS = 10, SCTL = 11, SERR = 12, SACT = 13, CI = 14,
     FBS = 16, FBS_EN = 1, PMA = 1 << 17, CLO = 1 << 3,
     ALPE = 1 << 26, ASP = 1 << 27, ICC = 0xfu << 28, ACTIVE = 1 << 28,
-    NO_PARTIAL_SLUMBER = 3 << 8, VMWARE_VENDOR = 0x15ad,
+    NO_PARTIAL_SLUMBER = 3 << 8, VMWARE_VENDOR = 0x15ad, VMWARE_AHCI = 0x07e0,
     ST = 1, FRE = 16, FR = 1 << 14, CR = 1 << 15,
     ENGINES = ST | FRE | CR | FR,
     ATA_SIG = 0x101, BUSY = 0x80, DRQ = 8, DEVICE_FAULT = 0x20, ERR = 1,
@@ -29,7 +29,7 @@ enum {
     PORT_ERRORS = 0x7dc00050,
     IDENTIFY = 0xec, READ_EXT = 0x25, WRITE_EXT = 0x35,
     READ_DMA = 0xc8, WRITE_DMA = 0xca, FLUSH = 0xe7, FLUSH_EXT = 0xea,
-    SECTOR = 512, SCAN_BLOCKS = 1024,
+    SECTOR = 512, SCAN_BLOCKS = 1024, VMWARE_SCAN_BLOCKS = 128,
 };
 
 struct command_header {
@@ -397,15 +397,21 @@ static uint16_t word(const uint8_t *id, unsigned i) {
     return id[2*i] | ((uint16_t)id[2*i + 1] << 8);
 }
 
-/* VMware reports show IDENTIFY worked but the layout probe failed.
- * Minimize transfer size without assuming a particular failure register;
- * the profile narrows DMA requests and grants no write capability. */
-static bool single_sector(const struct port *d, const char *model) {
+static bool vmware_model(const char *model) {
     static const char vmware[] = "VMware Virtual SATA Hard Drive";
-    if (d->disk.pci.vendor_id == VMWARE_VENDOR) return true;
     for (unsigned i = 0; i < sizeof vmware; ++i)
         if (model[i] != vmware[i]) return false;
     return true;
+}
+
+/* Layout probes on VMware need the conservative single-sector path.
+ * Only a full, read-only blank check on the known controller/drive pair
+ * may use larger DMA28 requests. Keep the 8-bit count nonzero there. */
+static unsigned read_limit(const struct port *d, bool scan) {
+    if (!d->single) return d->dma48 ? SCAN_BLOCKS : 256;
+    return scan && !d->dma48 && d->disk.pci.vendor_id == VMWARE_VENDOR &&
+           d->disk.pci.device_id == VMWARE_AHCI && vmware_model(d->disk.model) ?
+           VMWARE_SCAN_BLOCKS : 1;
 }
 
 static bool identify(struct port *d, bool *changed) {
@@ -430,7 +436,7 @@ static bool identify(struct port *d, bool *changed) {
         model[i] = (c >= 32 && c <= 126) ? c : ' ';
     }
     for (unsigned end = 40; end && model[end - 1] == ' '; --end) model[end - 1] = 0;
-    const bool single = single_sector(d, model);
+    const bool single = d->disk.pci.vendor_id == VMWARE_VENDOR || vmware_model(model);
     const uint32_t legacy = word(id, 60) | ((uint32_t)word(id, 61) << 16);
     /* Use the simpler 28-bit task file only if IDENTIFY reports exactly
      * the same complete address range. Never truncate an LBA. */
@@ -517,7 +523,10 @@ static void probe_port(struct port *d) {
     os_log("AHCI: SATA port="); os_log_uint(d->disk.port); os_log(" model=");
     os_log(d->disk.model); os_log(" sectors="); os_log_uint(d->disk.sectors);
     os_log(d->dma48 ? " DMA48" : " DMA28");
-    if (d->single) os_log(" single-sector");
+    if (d->single) {
+        os_log(" single-sector scan=");
+        os_log_uint(read_limit(d, true));
+    }
     os_log(d->disk.supports_flush ? " flush\n" : " no flush\n");
 }
 
@@ -730,9 +739,9 @@ bool os_ahci_same_v1(unsigned index) {
     return os_ahci_recheck_v1(index, &changed);
 }
 
-static bool read_blocks(struct port *d, uint64_t lba, unsigned count) {
+static bool read_blocks(struct port *d, uint64_t lba, unsigned count, bool scan) {
     if (!count || lba >= d->disk.sectors || count > d->disk.sectors - lba ||
-        count > (d->single ? 1 : d->dma48 ? SCAN_BLOCKS : 256)) return false;
+        count > read_limit(d, scan)) return false;
     return issue(d, d->dma48 ? READ_EXT : READ_DMA, lba, count, NULL);
 }
 
@@ -743,7 +752,7 @@ bool os_ahci_read_v1(unsigned index, uint64_t lba, unsigned blocks, void *data) 
     const uint8_t *src = d->payload.cpu;
     const unsigned batch = d->single ? 1 : blocks;
     for (unsigned at = 0; at < blocks; at += batch) {
-        if (!read_blocks(d, lba + at, batch)) return false;
+        if (!read_blocks(d, lba + at, batch, false)) return false;
         for (unsigned i = 0; i < batch * SECTOR; ++i)
             ((uint8_t *)data)[at * SECTOR + i] = src[i];
     }
@@ -764,13 +773,18 @@ bool os_ahci_flush_v1(unsigned index) {
 bool os_ahci_blank_v1(unsigned index) {
     struct port *d = get(index);
     if (!d || !d->flush || !os_ahci_same_v1(index)) return false;
-    const unsigned batch = d->single ? 1 : d->dma48 ? SCAN_BLOCKS : 256;
+    const unsigned batch = read_limit(d, true);
     for (uint64_t at = 0; at < d->disk.sectors; ) {
         const uint64_t left = d->disk.sectors - at;
         const unsigned count = left < batch ? (unsigned)left : batch;
-        if (!read_blocks(d, at, count)) return false;
+        /* Stale zeros from a previous batch must never authorize a write.
+         * Poison only the CPU-owned bytes, before mapping for DMA. */
+        uint64_t *words = d->payload.cpu;
+        const unsigned length = count * (SECTOR / sizeof *words);
+        for (unsigned i = 0; i < length; ++i) words[i] = UINT64_MAX;
+        if (!read_blocks(d, at, count, true)) return false;
         uint64_t bits = 0;
-        for (unsigned i = 0; i < count * (SECTOR / 8); ++i) bits |= ((const uint64_t *)d->payload.cpu)[i];
+        for (unsigned i = 0; i < length; ++i) bits |= words[i];
         if (bits) return false;
         at += count;
     }
