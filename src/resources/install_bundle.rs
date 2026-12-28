@@ -10,11 +10,11 @@ use std::{
     env, fs::{self, File, OpenOptions, Permissions},
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
 };
+#[cfg(not(mrd_offline_root))] use std::process::{Command, Stdio};
 
-// Name the compiled profile, not argv[0]. A strict packaging failure
-// must never direct the operator to the generic envelope tool.
+// The compiled profile, not argv[0], determines the diagnostic name.
 const TOOL: &str = if cfg!(mrd_pinned_programs) {
     "mrd-installed-programs"
 } else {
@@ -87,11 +87,11 @@ fn regular(path: &str, bytes: u64) -> io::Result<File> {
     }
     File::open(path)
 }
-
 fn sha256(mut source: impl Read) -> io::Result<[u8; 32]> {
+    #[cfg(not(mrd_offline_root))]
     let mut child = Command::new("sha256sum").env("LC_ALL", "C")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    // Always close stdin and reap the child, including after an input error.
+    #[cfg(mrd_offline_root)] let mut child = system_package::checksum()?;
     let sent = match child.stdin.take() {
         Some(mut sink) => io::copy(&mut source, &mut sink),
         None => Err(io::Error::other("missing sha256sum input pipe")),
@@ -189,9 +189,9 @@ fn run() -> io::Result<()> {
     let usage = || io::Error::other(format!(
         "usage: {TOOL} manifest < system.plan\n\
          or: {TOOL} (pack|check|check-system|seal|verify BYTES SHA256|verify-system BYTES SHA256) < approved.plan"));
-    // Keep one extra argument so trailing input always fails closed.
     let args: Vec<_> = env::args_os().skip(1).take(5).collect();
-    let args = args.as_slice();
+    let args = args.as_slice(); // one extra slot rejects trailing arguments
+    #[cfg(mrd_offline_root)] let (args, write_root) = system_package::image_option(args);
     #[cfg(mrd_pinned_programs)]
     let (args, show_layout) = match args {
         [cmd, _, _, flag] if cmd == "verify-system" && flag == "--target-layout" => (&args[..3], true),
@@ -223,7 +223,7 @@ fn run() -> io::Result<()> {
     // The build-specific tool has no opaque fallback, even for pack,
     // seal or a receiver using the shorter check / verify spelling.
     if system || cfg!(mrd_pinned_programs) {
-        system_package::check(&expected)?;
+        system_package::check(&expected, #[cfg(mrd_offline_root)] write_root)?;
     } else {
         verify_artifact("system.manifest", expected.manifest)?;
     }

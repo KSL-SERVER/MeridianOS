@@ -62,11 +62,11 @@ fn plan(text: &str) -> Option<Manifest> {
     Some(Manifest { version, kernel, early, files })
 }
 
-// Require a private, exclusive staging tree with no concurrent changes
-// or mount points. Check every literal ancestor first; directory names
-// from enumeration are only compared to the allowlist, never opened.
+// Require an exclusive staging tree, no mount points. Check literal
+// ancestors first; never open names taken from a directory listing.
 fn tree(manifest: &Manifest, installed_copy: Option<Artifact>,
-        #[cfg(mrd_pinned_programs)] canonical: Option<&[u8; SIZE]>) -> io::Result<()> {
+        #[cfg(mrd_pinned_programs)] canonical: Option<&[u8; SIZE]>,
+        #[cfg(mrd_offline_root)] mut bodies: Option<&mut Vec<Vec<u8>>>) -> io::Result<()> {
     #[cfg(mrd_pinned_programs)]
     check_build(manifest)?;
     let owner = fs::metadata(".")?;
@@ -92,9 +92,9 @@ fn tree(manifest: &Manifest, installed_copy: Option<Artifact>,
                 let matches = sha256(&data[..])? == item.sha256;
                 if entry.mode == 0o555 {
                     if !matches || !meridian_elf::deployment_program(&data) {
-                        return Err(io::Error::other(format!("{path}: program build or static ELF mismatch")));
-                    }
+                        return Err(io::Error::other(format!("{path}: program build or static ELF mismatch"))); }
                 } else if !matches { return Err(io::Error::other(format!("{path}: SHA-256 check failed"))); }
+                #[cfg(mrd_offline_root)] if let Some(all) = bodies.as_deref_mut() { all.push(data); }
             }
             #[cfg(not(mrd_pinned_programs))]
             verify_artifact(&path, *item)?;
@@ -126,9 +126,9 @@ fn tree(manifest: &Manifest, installed_copy: Option<Artifact>,
         if sha256(&data[..])? != pins::COMMAND || !meridian_elf::deployment_program(&data) {
             return Err(io::Error::other("mrdargs: program build or static ELF mismatch"));
         }
+        #[cfg(mrd_offline_root)] if let Some(all) = bodies.as_deref_mut() { all.push(data); }
     }
-    #[cfg(mrd_pinned_programs)]
-    let check_copy = |path: &str, item| compare_copy(path, &owner, item, canonical);
+    #[cfg(mrd_pinned_programs)] let check_copy = |path: &str, item| compare_copy(path, &owner, item, canonical);
     if let Some(copy) = installed_copy {
         let path = format!("root{MANIFEST_PATH}");
         check(&path, MANIFEST_MODE, false)?;
@@ -155,7 +155,7 @@ pub fn create() -> io::Result<()> {
     let data = spec.encode().ok_or_else(|| io::Error::other("invalid system build or file declaration"))?;
     verify_artifact("kernel.base", spec.kernel)?;
     verify_artifact("early.img", spec.early)?;
-    tree(&spec, None, #[cfg(mrd_pinned_programs)] None)?;
+    tree(&spec, None, #[cfg(mrd_pinned_programs)] None, #[cfg(mrd_offline_root)] None)?;
     let item = Artifact { bytes: SIZE as u64, sha256: sha256(&data[..])? };
     publish(NAME, ".system.manifest.pending", &data, |path| {
         if read(path)? != data { return Err(io::Error::other("manifest readback mismatch")); }
@@ -164,15 +164,15 @@ pub fn create() -> io::Result<()> {
     report("manifest", item)
 }
 
-pub fn check(expected: &Deployment) -> io::Result<()> {
+pub fn check(expected: &Deployment, #[cfg(mrd_offline_root)] write_root: bool) -> io::Result<()> {
     let data = read(NAME)?;
     let manifest = Manifest::decode(&data, expected, |bytes| sha256(bytes).ok())
         .ok_or_else(|| io::Error::other("system manifest does not match canonical deployment"))?;
-    tree(&manifest, Some(expected.manifest), #[cfg(mrd_pinned_programs)] Some(&data))
+    #[cfg(mrd_offline_root)] if write_root { return produce(expected, &manifest, &data); }
+    tree(&manifest, Some(expected.manifest), #[cfg(mrd_pinned_programs)] Some(&data), #[cfg(mrd_offline_root)] None)
 }
 
-// A description of a NEW target, not more entries in the verified tree.
-// No receiver names, file bytes or deployment identifiers are inputs.
+// Describe the new target without receiver names, content or identities.
 #[cfg(mrd_pinned_programs)]
 pub(super) fn target_layout(separate_home: bool) -> io::Result<Vec<u8>> {
     use std::io::Write;
@@ -245,4 +245,26 @@ fn member(path: &str, owner: &fs::Metadata, mode: u16, bytes: u64) -> io::Result
         return Err(io::Error::other(format!("{path}: member changed while reading")));
     }
     Ok(data)
+}
+
+#[cfg(mrd_offline_root)]
+#[path = "root_image.rs"]
+mod root_image;
+
+#[cfg(mrd_offline_root)]
+pub(super) use root_image::checksum;
+
+#[cfg(mrd_offline_root)]
+pub(super) fn image_option(args: &[std::ffi::OsString]) -> (&[std::ffi::OsString], bool) {
+    match args {
+        [cmd, _, _, flag] if cmd == "verify-system" && flag == "--root-image" => (&args[..3], true),
+        _ => (args, false),
+    }
+}
+
+#[cfg(mrd_offline_root)]
+fn produce(expected: &Deployment, manifest: &Manifest, data: &[u8; SIZE]) -> io::Result<()> {
+    let mut bodies = Vec::new();
+    tree(manifest, Some(expected.manifest), Some(data), Some(&mut bodies))?;
+    root_image::publish(expected.root.fs_uuid, expected.home.is_some(), &bodies, data)
 }

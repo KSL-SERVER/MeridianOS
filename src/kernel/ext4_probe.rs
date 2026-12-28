@@ -862,3 +862,9 @@ compile_error!("reservation storage requires the isolated first setup profile");
 #[cfg(all(os_ext4_first_install, any(not(os_ext4_first_slot), os_ext4_home_output,
                                      os_ext4_login_slot, os_home_provider, os_installed_selection)))]
 compile_error!("initial directory inspection requires the isolated first-account slot");
+
+// The host-only strict receiver reuses the same metadata decoder. It does
+// not register a device, construct a boot view or add a kernel entry point.
+#[cfg(mrd_offline_root)]
+#[path = "../resources/root_readback.rs"]
+pub mod root_readback;
