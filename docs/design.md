@@ -212,7 +212,9 @@ CRC 只检错，不认证来源；文件内容本身没有 CRC，事后身份核
 
 [IRQ v1](../include/os/irq.h) 只面向单核内置设备。每线最多四个所有者，全部同意才可共享；每次分发询问全部来源，设备自行确认中断，中断控制器层过滤伪中断并在调度前完成 EOI。需要延后处理时，每个所有者合并为一个待处理位，由服务循环每轮轮转执行至多一个回调。回调运行期间的新请求留给下一轮；排队中或运行中不能释放。调用方须先停用设备源，凭同一所有者和有效令牌释放，成功前不能卸载代码。这不是驱动隔离，也不自动管理模块引用。
 
-两条引导链都在切换页表前按固件内存图校验 [ACPI 根表与 MADT](https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#multiple-apic-description-table-madt)，只保留标量拓扑，不依赖 Shell 电源模块。当前只接管 PC-AT 兼容、单个启用的 xAPIC 和单个 I/O APIC 的传统虚拟线配置。HAL 核对 CPU 能力、控制器地址、标识和空闲状态，只按不可缓存方式映射 `0xfee00000` 与 `0xfec00000` 两个设备页。初始屏蔽的 ISA 线路与 PIC 共用固定编号 32–47，按固件声明设置极性和触发方式；仅接受同号 GSI 或 IRQ0 到 GSI 2 的重定向。
+两条引导链都在切换页表前按固件内存图校验 [ACPI 根表与 MADT](https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#multiple-apic-description-table-madt)，只保留标量拓扑，不依赖 Shell 电源模块。通用路径只接管 PC-AT 兼容、单个启用的 xAPIC 和单个 I/O APIC 的传统虚拟线配置。HAL 核对 CPU 能力、控制器地址、标识和空闲状态，只按不可缓存方式映射 `0xfee00000` 与 `0xfec00000` 两个设备页。初始屏蔽的 ISA 线路与 PIC 共用固定编号 32–47，按固件声明设置极性和触发方式；仅接受同号 GSI 或 IRQ0 到 GSI 2 的重定向。
+
+VMware Workstation 的 [MADT 兼容路径](../src/arch/x86_64/madt.c)还要求 CPUID 与固件表标识相符。只接受从 0 连续编号的 1–15 个已启用处理器，UID 与本地 ID 相同，每个 UID 恰有一条高有效边沿 LINT1 NMI，唯一 I/O APIC 的声明编号等于处理器数，唯一覆盖为 IRQ0 到 GSI 2。只给经 CPUID、BSP 位与本地寄存器确认的 0 号启动核投递，不启动其他核。仅在对应 EFI 表和 24 引脚版本寄存器 `0x00170020` 下允许硬件 ID 留在 0。接管前复核 ID 和版本稳定、全部引脚已屏蔽且空闲，不改写 ID。虚拟机标识只用于选择配置。
 
 切换时先屏蔽双 PIC 和本地 ExtINT，核对重定向表读回值，并要求 PIT 实际到达本地 APIC 的待决寄存器，再交由 IRQ v1 启用已登记的线路。核验失败则恢复原路由并走 PIC；若不能确认安全恢复，或有效 MADT 明示无传统 PIC，则记录故障并停止。时钟源仍是 PIT，不依赖本地 APIC 计时器。不执行 AML `_PIC`，不切换 x2APIC 模式，也不接管多控制器或多核路由。
 

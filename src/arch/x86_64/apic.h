@@ -16,6 +16,7 @@ enum { APIC_POOL = 0x40, APIC_COUNT = 16 };
 struct os_pc_madt_v1 {
     uint8_t cpu, io_id, pin[ISA_LINES];
     uint16_t active_low, level;
+    bool vmware_efi;
 };
 const struct os_pc_madt_v1 *os_x86_pc_madt_v1(void);
 bool os_x86_legacy_pic_v1(void);

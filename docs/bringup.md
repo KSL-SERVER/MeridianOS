@@ -32,6 +32,8 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
   用监视器 `info pic` 核对两个 PIC 均为 `imr=ff`，I/O APIC 的 pin 2、pin 1 分别投递 32 和日志中的键盘向量。
   PS/2 按需取得 64–79 之一，在无空闲向量或动态改写被拒时可回退 33。若 MADT 不兼容或接管验证失败，
   传统 PC 恢复 PIC，日志为 `IRQ v1: PIC PIT=32 PS/2=33`。
+  VMware Workstation 可在配置多个 vCPU 时只使用启动核。UEFI 若显示 `IOAPIC id=0 VMware EFI MADT id=2`，表示读取到的编号与固件声明不同。
+  须同时看到 `verified in IRR; PIC masked` 和 `IRQ v1: APIC`，再用 `ticks`、`sched`、`ticks` 确认计时推进与线程运行。这不代表已启用 SMP。
   缺少键盘时只登记 PIT，仍可用 COM1 / 115200 8N1。IRQ2 保留给级联，不接受设备登记。
 - 定时：[内核接口](../include/os/timer.h) 的 `os_timer_query_v1` 报告 PIT 分辨率、32 个待派发槽的使用量和是否正在回调。高精度标志未置位。回调由控制台服务线程派发，不在 PIT 中断中执行；分辨率不是最坏响应时间。
 - 安全随机数：`rng` 只读状态，不请求或输出随机字节。默认构建显示 `unseeded (no trusted source)`。仅当部署者明确信任 CPU、固件及虚拟化环境提供的 RDSEED 时才用 `make TRUST_RDSEED=1 all`；后续命令也需传同一选项。未通过检查的 CPU 不应启用。可在受控 QEMU 里用 `-cpu max,+rdseed` 对照 `-cpu max,-rdseed,+rdrand` 核验功能，不把模拟器当成真机熵源证明。

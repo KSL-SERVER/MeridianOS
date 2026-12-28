@@ -24,7 +24,7 @@ _Static_assert(APIC_POOL % 32 == 0 && APIC_COUNT < 32 &&
 
 static const struct os_pc_madt_v1 *route;
 
-static bool controllers_idle(const struct os_pc_madt_v1 *m) {
+static bool controllers_idle(const struct os_pc_madt_v1 *m, unsigned *actual_id) {
     uint32_t version = read_reg(VERSION);
     unsigned max_lvt = (version >> 16) & 0xff;
     if ((read_reg(ID) >> 24) != m->cpu || (version & 0xf0) != 0x10 ||
@@ -42,13 +42,19 @@ static bool controllers_idle(const struct os_pc_madt_v1 *m) {
         if (read_reg(ISR + 16*i) || read_reg(IRR + 16*i)) return false;
     uint32_t io_version = io_read(IO_VERSION);
     unsigned count = ((io_version >> 16) & 0xff) + 1;
-    if ((io_read(IO_ID) >> 24) != m->io_id || (io_version & 0xff) < 0x10 ||
+    const uint32_t id = io_read(IO_ID);
+    // Workstation EFI can leave the sole I/O APIC's ID register at zero.
+    // Never rewrite it. Physical delivery addresses the verified BSP.
+    if ((id >> 24) != m->io_id && !(m->vmware_efi && !id && io_version == 0x00170020))
+        return false;
+    if ((io_version & 0xff) < 0x10 ||
         (io_version & 0xff) == 0xff || count < ISA_LINES || count > 120) return false;
     for (unsigned pin = 0; pin < count; ++pin) {
         // No preexisting unmasked routes, remote IRR or pending delivery.
         if ((io_read(REDIR + 2*pin) & (MASK | STATUS)) != MASK) return false;
     }
-    return true;
+    *actual_id = id >> 24;
+    return io_read(IO_ID) == id && io_read(IO_VERSION) == io_version;
 }
 
 static uint32_t delivery(const struct os_pc_madt_v1 *m, unsigned line, uint32_t vector) {
@@ -88,9 +94,10 @@ bool os_apic_init_v1(void) {
     // Require the conventional IA32_APIC_BASE, BSP and enabled bits only.
     // In particular, never access the MMIO window in x2APIC mode (bit 10).
     uint64_t base;
+    unsigned io_id;
     if (!read_apic_base(m->cpu, &base) || base != (PC_LAPIC_BASE | (1u << 11) | (1u << 8)) ||
         !os_x86_map_mmio_page_v1(PC_LAPIC_BASE) ||
-        !os_x86_map_mmio_page_v1(PC_IOAPIC_BASE) || !controllers_idle(m)) {
+        !os_x86_map_mmio_page_v1(PC_IOAPIC_BASE) || !controllers_idle(m, &io_id)) {
         os_log("APIC: controller unavailable or busy; using PIC\n");
         return false;
     }
@@ -130,7 +137,10 @@ bool os_apic_init_v1(void) {
     if (!ok && !pending(ISA_VECTOR, IRR)) goto restore;
     route = m;
     os_log("APIC: xAPIC id="); os_log_uint(m->cpu);
-    os_log(" IOAPIC id="); os_log_uint(m->io_id);
+    os_log(" IOAPIC id="); os_log_uint(io_id);
+    if (io_id != m->io_id) {
+        os_log(" VMware EFI MADT id="); os_log_uint(m->io_id);
+    }
     os_log(" PIT GSI="); os_log_uint(m->pin[0]);
     os_log(" verified in IRR; PIC masked\n");
     return true;
