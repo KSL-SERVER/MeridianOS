@@ -40,7 +40,7 @@ static const char *problem(uint32_t code)
     case MRD_STORAGE_ABI:       return ": required native operations unavailable\n";
     case MRD_STORAGE_CHANNELS:  return ": missing or invalid service channels\n";
     case MRD_STORAGE_PROVIDER:  return ": verified read-only query binding unavailable\n";
-    case MRD_STORAGE_CLOCK:     return ": no finite monotonic deadline\n";
+    case MRD_STORAGE_CLOCK:     return ": clock invalid or read deadline expired\n";
     case MRD_STORAGE_IO:        return ": observation read failed\n";
     case MRD_STORAGE_CHANGED:   return ": installed view not confirmed\n";
     case MRD_STORAGE_CONTROL:   return ": supervisor channel failure\n";
@@ -141,6 +141,7 @@ static uint32_t observe(const Binding *b, uint64_t sequence, uint64_t end, uint6
     while (left) {
         Reply r = call(MERIDIAN_NATIVE_READ_V1, b->reader, (uintptr_t)p, left, end);
         if (r.status == MERIDIAN_NATIVE_CANCELLED_V1 && !r.value) return MRD_STORAGE_CANCELLED;
+        if (r.status == MERIDIAN_NATIVE_TIMEOUT_V1 && !r.value) return MRD_STORAGE_CLOCK;
         /* A queued stop can close the installed reader after the last
          * poll. Only the original, independently bound receive handle
          * delivering the complete stop makes this a normal shutdown. */
