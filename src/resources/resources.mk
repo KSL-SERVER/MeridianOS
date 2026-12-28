@@ -385,7 +385,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
                        $(if $(filter 1,$(INSTALLED_COMMAND_TRACE)),src/kernel/installed_command_trace.rs) \
                        $(if $(filter 1,$(INSTALLED_OUTPUT)),src/kernel/installed_output.rs src/kernel/installed_output.h) \
                        $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),src/kernel/installed_mount_trace.rs) \
-                       src/kernel/installed_children.rs src/kernel/installed_child_io.rs \
+                       src/kernel/installed_children.rs src/kernel/installed_child_io.rs src/kernel/installed_loan_wait.rs \
                        src/kernel/installed_storage_ipc.rs src/kernel/installed_authority.rs \
                        src/kernel/installed_providers.rs src/kernel/installed_supervisor.rs \
                        src/kernel/init_values.rs src/resources/installed_pins.rs $(RES_RULES) \

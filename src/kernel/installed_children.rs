@@ -257,7 +257,7 @@ pub(super) fn spawn(g: &mut Guard, m: &Member, n: usize) -> wire::Reply {
     let Some(serial) = w.seq.checked_add(1) else { return err(wire::LIMIT); };
     w.seq = serial;
     let ticket = Ticket { serial, init: m.identity, n };
-    if n == 2 && m.ready == 3 { w.io.before_login(ticket,w.jobs[0].as_ref()); }
+    w.io.before_loan(ticket,m,&w.jobs);
     w.ticket = Some(ticket);
     let rc = unsafe { crate::os_thread_park_v1(queue(), u64::MAX) };
     let w = &mut g.store().first.workers;
@@ -387,9 +387,9 @@ fn launch() {
         let Some(t) = g.store().first.workers.ticket else { return; };
         if !g.supervisor || g.store().first.workers.result.is_some() { return; }
         let valid = demand(g.store(),t).is_some();
-        if valid && t.n == 2 {
+        if valid && matches!(t.n,1 | 2) {
             let w = &mut g.store().first.workers;
-            if w.io.defer(t,w.jobs[0].as_ref()) { return; }
+            if w.io.defer(t,&w.jobs) { return; }
         }
         (t,valid)
     };

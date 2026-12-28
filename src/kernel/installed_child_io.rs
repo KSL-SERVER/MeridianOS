@@ -8,6 +8,8 @@ use crate::installed_mount_trace as trace;
 
 #[path = "installed_storage_ipc.rs"]
 mod ipc;
+#[path = "installed_loan_wait.rs"]
+mod loan;
 fn failed() -> ! { invariant() }
 
 const BIND: u32 = 0;
@@ -141,49 +143,43 @@ impl Exchange {
     }
 }
 
-// The login image loan can span many scheduler turns. At admission,
-// remember only the already queued mount observation, not its data or
-// authority. Its STOP poll and final clock are part of the same budget.
-struct Drain { ticket: u64, read: u64, generation: u64, end: u64, left: u8 }
-
 pub(super) struct State {
-    drain: Option<Drain>,
+    drain: loan::Wait,
     seq: u64, selected: Option<usize>, slots: [Option<Exchange>; 4],
     attempted: [bool; 2], bound: [bool; 2], login: Option<ipc::Pipes>,
 }
 impl State {
     pub(super) const EMPTY: Self = Self {
-        drain: None, seq: 0, selected: None, slots: [None;4], attempted: [false;2], bound: [false;2], login: None,
+        drain: loan::Wait::EMPTY, seq: 0, selected: None, slots: [None;4], attempted: [false;2], bound: [false;2], login: None,
     };
-    pub(super) fn before_login(&mut self, t: Ticket, mount: Option<&Grant>) {
-        self.drain = None;
-        let (Some(x), Some(m)) = (&self.slots[1], mount) else { return; };
-        let o = &x.offer;
-        if t.n == 2 && self.bound[0] && x.reply.is_none() && !x.sleeping &&
-           x.n == 0 && x.caller == 1 && x.capacity == 184 && o.bytes == x.capacity &&
-           o.op == wire::READ && o.role == 1 && o.handle == m.reader && o.serial != 0 &&
-           o.reserved == 0 && o.data == [0;8] &&
-           o.deadline == x.deadline && !matches!(x.deadline,0 | u64::MAX) &&
-           o.generation == m.worker.generation && o.current == m.worker.into() {
-            self.drain = Some(Drain { ticket: t.serial, read: o.serial,
-                generation: o.generation, end: x.deadline, left: 4 });
-        }
+    pub(super) fn before_loan(&mut self, t: Ticket, m: &Member, jobs: &[Option<Grant>;3]) {
+        self.drain = loan::Wait::begin(t.serial,t.n,m.ready,|n,bytes| {
+            let job = jobs.get(n)?.as_ref()?;
+            let x = self.slots.get(n+1)?.as_ref()?;
+            let o = &x.offer;
+            if job.init != t.init || job.role != role(n) ||
+               m.children.get(n) != Some(&job.worker.owner.pid) ||
+               self.bound.get(n) != Some(&true) || x.reply.is_some() || x.sleeping ||
+               x.n != n || x.caller != n+1 || x.capacity != bytes || o.bytes != bytes ||
+               o.op != wire::READ || o.role != n as u32+1 || o.handle != job.reader ||
+               o.reserved != 0 || o.data != [0;8] || o.deadline != x.deadline ||
+               o.generation != job.worker.generation || o.current != job.worker.into() {
+                return None;
+            }
+            Some(loan::Read { serial: o.serial, generation: o.generation, end: x.deadline })
+        });
     }
-    // Called only after demand(). Each deferral spends one ordinary FIFO
-    // pass, even when an older request wins. No new request can renew it.
-    pub(super) fn defer(&mut self, t: Ticket, mount: Option<&Grant>) -> bool {
-        let Some(d) = &mut self.drain else { return false; };
-        let now = unsafe { os_ticks() };
-        if t.n != 2 || t.serial != d.ticket || d.left == 0 || now >= d.end ||
-           d.end - now > u64::from(unsafe { os_process_tick_hz_v1 }) ||
-           !mount.is_some_and(|m| m.worker.generation == d.generation) {
-            self.drain = None;
-            return false;
-        }
-        d.left -= 1;
-        true
+    pub(super) fn defer(&mut self, t: Ticket, jobs: &[Option<Grant>;3]) -> bool {
+        self.drain.defer(t.serial,t.n,|| unsafe { (os_ticks(),os_process_tick_hz_v1) },
+            |n,serial| {
+                if let Some(id) = serial {
+                    let x = self.slots.get(n+1)?.as_ref()?;
+                    if x.offer.serial != id || x.reply.is_some() || x.sleeping { return None; }
+                }
+                Some(jobs.get(n)?.as_ref()?.worker.generation)
+            })
     }
-    pub(super) fn end_loan_wait(&mut self) { self.drain = None; }
+    pub(super) fn end_loan_wait(&mut self) { self.drain = loan::Wait::EMPTY; }
     pub(super) fn reserve(&mut self, n: usize, grant: &Grant) -> Result<(),u32> {
         if n == 2 {
             self.login = Some(ipc::Pipes::new(grant.init.owner.principal,grant.worker.owner.principal)?);
@@ -208,7 +204,7 @@ impl State {
     }
     pub(super) fn detach(&mut self,n: usize) {
         if self.slots.get(n+1).is_none_or(Option::is_some) { invariant(); }
-        if n == 0 { self.drain = None; }
+        self.drain.retire(n);
         self.rollback(n);
     }
     fn selected(&self) -> Option<Exchange> { *self.slots.get(self.selected?)? }
@@ -364,17 +360,15 @@ fn complete_poll(s: &mut Store, x: Exchange, delivered: bool) {
         let Some(slot) = w.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
         slot.reply = Some(err(DENIED));
     }
-    if x.caller == 1 {
-        if let Some(d) = &w.drain {
-            let answer = w.slots[1].as_ref().and_then(|a| a.reply);
-            let keep = if x.offer.serial == d.read {
-                answer.is_some_and(|r| r.status == 0 && r.value == 184)
-            } else {
-                x.offer.op == wire::RECV && x.deadline == 0 &&
-                    answer.is_some_and(|r| r.status == u64::from(wire::AGAIN) && r.value == 0)
-            };
-            if !delivered || !keep { w.drain = None; }
-        }
+    if x.n < 2 && x.caller == x.n+1 {
+        let reply = w.slots.get(x.caller).and_then(Option::as_ref).and_then(|a| a.reply);
+        let result = match (delivered,x.offer.op,reply) {
+            (true,wire::READ,Some(r)) if r.status == 0 => loan::Completion::Read(r.value),
+            (true,wire::RECV,Some(r)) if x.deadline == 0 &&
+                r.status == u64::from(wire::AGAIN) && r.value == 0 => loan::Completion::EmptyStop,
+            _ => loan::Completion::Failed,
+        };
+        w.drain.finish(x.n,x.offer.serial,x.offer.generation,result);
     }
     // Only bounded, empty READY/STOP receives can stay parked.
     // No SEND can race the arm: this is the only console, under one hold.
@@ -441,7 +435,7 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
             else { invariant(); };
         if done.offer.serial != serial { invariant(); }
         if rc != crate::PARK_WAKE {
-            if caller == 1 { g.store().first.workers.io.drain = None; }
+            if caller != 0 { g.store().first.workers.io.drain.retire(n); }
             return err(wire::CANCELLED);
         }
         let r = done.reply.unwrap_or_else(|| err(DENIED));
@@ -469,12 +463,13 @@ pub(in super::super) fn parent_io(g: &mut Guard, n: usize, plan: &Plan,
     exchange(g,n,0,plan,data)
 }
 
-// Invoked after the same worker has passed the gate's live check. A
-// TICKS from init, deviced or logind cannot close the observation.
+// The gate has already checked this worker. Each TICKS completes
+// only its own observation, never the other storage worker's.
 pub(crate) fn sampled(g: &mut Guard) {
     let task = g.task;
     let w = &mut g.store().first.workers;
-    if w.jobs[0].is_some_and(|m| m.worker.owner.task == task) { w.io.drain = None; }
+    if let Some(n) = w.jobs.iter().take(2).position(|j|
+        j.is_some_and(|m| m.worker.owner.task == task)) { w.io.drain.retire(n); }
 }
 
 pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Reply {
@@ -482,9 +477,9 @@ pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Rep
     let n = number(r.worker);
     let Some(grant) = live(g.store(),n) else { return err(DENIED); };
     let Some(space) = mapped(g.store(),grant) else { return err(DENIED); };
-    if n == 0 && !(plan.operation == wire::RECV && plan.subject == grant.local.recv &&
+    if n < 2 && !(plan.operation == wire::RECV && plan.subject == grant.local.recv &&
                    plan.bytes == 64 && plan.deadline == 0) {
-        g.store().first.workers.io.drain = None;
+        g.store().first.workers.io.drain.retire(n);
     }
     let mut data = [0;8];
     match plan.operation {
