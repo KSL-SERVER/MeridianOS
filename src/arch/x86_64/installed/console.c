@@ -7,6 +7,7 @@
 #include "../../../kernel/protected_console.h"
 #include <os/arch.h>
 #include <os/installed_root.h>
+#include <os/log.h>
 #include <os/memory.h>
 #include <os/module_services.h>
 #include <os/pci.h>
@@ -245,6 +246,18 @@ static bool retire(void) {
         }
     }
     return false;
+}
+
+void os_x86_installed_console_retire_v1(void) {
+    if (!dev.active || dev.lost || !os_scheduler_service_context_v1() ||
+        !os_preempt_disable_v1()) return;
+    /* Already isolated: the last transition scrubbed and stopped input.
+     * Close custody without probing or painting inactive hardware. */
+    if (dev.phase == OS_CONSOLE_ISOLATE) dev.lost = true;
+    else (void)retire();
+    dev.active = false;
+    dev.terminal = 0;
+    if (!os_preempt_enable_v1()) os_panic("installed console retirement guard");
 }
 
 static bool current(uint64_t terminal) {

@@ -4,6 +4,9 @@
 #include <os/log.h>
 #include <os/memory.h>
 #include <os_build_version.h>
+#if OS_INSTALLED_PS2
+#include "../../arch/x86_64/installed/console.h"
+#endif
 #if OS_INSTALLED_PAIR_REVIEW || OS_INSTALLED_PAIR_WATCH || OS_INSTALLED_PAIR_ENTRY || OS_INSTALLED_PAIR_SYSTEM
 #include "pair.h"
 #endif
@@ -173,9 +176,6 @@ extern void os_installed_mount_failure_v1(void);
 
 #if OS_INSTALLED_AUTHORITY
 #include "../../kernel/installed_authority.h"
-#if OS_INSTALLED_PS2
-#include "../../arch/x86_64/installed/console.h"
-#endif
 #if OS_PROTECTED_CONSOLE
 #include "../../kernel/protected_console.h"
 #endif
@@ -362,6 +362,15 @@ static bool locate(const struct os_boot_info *info, const struct os_installed_ex
 
 _Noreturn void os_arch_halt(void);
 
+#if OS_INSTALLED_PS2
+static _Noreturn void installed_halt(void) {
+    os_x86_installed_console_retire_v1();
+    os_arch_halt();
+}
+#else
+#define installed_halt os_arch_halt
+#endif
+
 // Linked instead of the maintenance entry. Neither firmware nor the
 // presence of a plausible record can select the other boot path.
 _Noreturn void os_kernel_main(const struct os_boot_info *info) {
@@ -392,7 +401,7 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
 #else
         if (locate(info, &expected)) {
             inspect_programs();
-            os_arch_halt();
+            installed_halt();
         }
 #endif
 #else
@@ -401,5 +410,5 @@ _Noreturn void os_kernel_main(const struct os_boot_info *info) {
         // Never fall through to a maintenance root or shell.
         os_log("INSTALLED: root not bound; stopped\n");
     }
-    os_arch_halt();
+    installed_halt();
 }

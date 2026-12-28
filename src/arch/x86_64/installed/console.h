@@ -8,6 +8,10 @@
  * input, output, IRQ or address. Before any root publication attempt. */
 bool os_x86_installed_console_v1(const struct os_boot_info *info);
 
+/* Final installed boot exit, after service drain. Does not return
+ * the scanout or input IRQs to another owner. */
+void os_x86_installed_console_retire_v1(void);
+
 /* Resident owner for this boot; no take-back except fatal shutdown. */
 bool os_log_handoff_scanout_v1(const struct os_surface *owner);
 bool os_log_scanout_owned_v1(const struct os_surface *owner);
