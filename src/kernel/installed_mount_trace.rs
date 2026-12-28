@@ -93,6 +93,7 @@ pub(crate) fn admit(bind: bool, now: u64, end: u64) {
     if !open() || STEP.load(Relaxed) != 0 || bind != (OP.load(Relaxed) == 1) { return; }
     #[cfg(os_installed_mount_periodic_trace)]
     if OP.load(Relaxed) == PERIODIC {
+        LAST.store(now,Relaxed);
         END.store(end,Relaxed);
         STEP.store(ADMISSION,Relaxed);
         return;
@@ -109,8 +110,6 @@ pub(crate) fn admit(bind: bool, now: u64, end: u64) {
 pub(crate) enum Turn { Untracked, Waiting, Missing, At(u64), Uncertain }
 
 pub(crate) fn queued() -> Turn {
-    #[cfg(os_installed_mount_periodic_trace)]
-    if OP.load(Relaxed) == PERIODIC { return Turn::Untracked; }
     if !open() || STEP.load(Relaxed) != ADMISSION { return Turn::Untracked; }
     STEP.store(SLOT,Relaxed);
     Turn::Waiting
@@ -166,7 +165,7 @@ pub(crate) fn checking() {
     if !open() { return; }
     match STEP.load(Relaxed) {
         #[cfg(os_installed_mount_periodic_trace)]
-        ADMISSION if OP.load(Relaxed) == PERIODIC => STEP.store(FIRST,Relaxed),
+        ADMISSION | SLOT if OP.load(Relaxed) == PERIODIC => STEP.store(FIRST,Relaxed),
         PARK => STEP.store(FIRST,Relaxed),
         SAMPLE => STEP.store(SECOND,Relaxed),
         _ => (),
@@ -178,7 +177,7 @@ pub(crate) fn checked(now: u64, turn: Turn) {
     match STEP.load(Relaxed) {
         FIRST => {
             #[cfg(os_installed_mount_periodic_trace)]
-            if OP.load(Relaxed) == PERIODIC {
+            if OP.load(Relaxed) == PERIODIC && ROUTE.load(Relaxed) == 0 {
                 if passed { STEP.store(APPROVE,Relaxed); }
                 return;
             }
@@ -223,7 +222,11 @@ pub(crate) fn returned(status: u64) {
     #[cfg(os_installed_mount_periodic_trace)]
     if OP.load(Relaxed) == PERIODIC {
         if status == u64::from(crate::native_values::wire::TIMEOUT) { seal(1); }
-        else { STEP.store(0,Relaxed); END.store(0,Relaxed); }
+        else {
+            clear_times();
+            for field in [&ROUTE,&PRE,&POST,&TO_TURN,&TO_CHECK] { field.store(0,Relaxed); }
+            STEP.store(0,Relaxed);
+        }
         return;
     }
     if status == 0 { STEP.store(REPLY,Relaxed); }
@@ -251,6 +254,14 @@ pub extern "C" fn os_installed_mount_failure_v1() {
                 os_log(c"INSTALLED QA: periodic mount timeout ".as_ptr());
                 os_log_uint(u64::from(step));
                 os_log_char(b'\n' as c_char);
+                if POST.load(Relaxed) != 0 {
+                    os_log(c"INSTALLED QA: periodic mount split".as_ptr());
+                    for field in [&ROUTE,&TO_TURN,&TO_CHECK] {
+                        os_log_char(b' ' as c_char);
+                        os_log_uint(u64::from(field.load(Relaxed)));
+                    }
+                    os_log_char(b'\n' as c_char);
+                }
             }
         }
         OP.store(0,Relaxed);
