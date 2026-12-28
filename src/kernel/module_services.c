@@ -2010,7 +2010,12 @@ struct installed_ext4_v1 {
     struct os_ext4_module_v1 base;
     os_installed_check_v1 check;
     os_installed_visit_v1 visit;
+    os_installed_inspect_home_v1 inspect_home;
 };
+
+_Static_assert(offsetof(struct installed_ext4_v1, inspect_home) ==
+    sizeof(struct os_ext4_module_v1) + sizeof(os_installed_check_v1) + sizeof(os_installed_visit_v1),
+    "installed ext4 v1 prefix");
 
 /* The deployed VFS owns these dependency table references only while
  * active. A client leases its ordinary, bounded read-only prefix. */
@@ -2024,8 +2029,12 @@ static bool installed_start(void *ctx, const struct os_module_iface_v1 *const *d
     (void)ctx;
     if (count != COUNT(installed_deps) || !probe_storage || deps[0] != &probe_storage->abi ||
         !probe_storage->geometry || !probe_storage->inventory) return false;
-    mounted_ext4 = (const struct installed_ext4_v1 *)deps[1];
-    return mounted_ext4->base.inspect && mounted_ext4->visit;
+    if (!deps[1] || deps[1]->version != OS_MODULE_ABI_V1 ||
+        deps[1]->size < sizeof(struct installed_ext4_v1)) return false;
+    const struct installed_ext4_v1 *v = (const struct installed_ext4_v1 *)deps[1];
+    if (!v->base.inspect || !v->inspect_home || !v->check || !v->visit) return false;
+    mounted_ext4 = v;
+    return true;
 }
 
 extern int32_t os_vfs_open_installed_v1(uint64_t, uint32_t, const char *, uint32_t, struct os_vfs_opened_v1 *);
@@ -2081,6 +2090,34 @@ static int32_t visit_path(const char *key, uint32_t length, const struct os_inst
     return io.status;
 }
 
+struct home_probe {
+    const uint8_t *expected;
+    struct probe_result result;
+};
+
+static void visit_installed_home(const struct os_partition_view_v1 *view, void *context) {
+    struct home_probe *p = context;
+    p->result.status = os_ext4_probe_installed_home_v1(view, p->expected, &p->result.report);
+}
+
+static enum os_partuuid_status_v1 inspect_installed_home(const char *key, uint32_t length,
+    const uint8_t expected[16], enum os_ext4_status_v1 *status, struct os_ext4_report_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_ext4_report_v1)) return OS_PARTUUID_INVALID;
+    *out = (struct os_ext4_report_v1){0};
+    if (!status || (uintptr_t)status % _Alignof(enum os_ext4_status_v1)) return OS_PARTUUID_INVALID;
+    *status = OS_EXT4_IO;
+    if (!expected) return OS_PARTUUID_INVALID;
+    if (!probe_storage || !os_scheduler_service_context_v1()) return OS_PARTUUID_INCOMPLETE;
+    struct home_probe tmp = {.expected = expected, .result = {.status = OS_EXT4_IO}};
+    const enum os_partuuid_status_v1 rc =
+        probe_storage->inspect(key, length, visit_installed_home, &tmp);
+    if (rc == OS_PARTUUID_OK) {
+        *status = tmp.result.status;
+        if (tmp.result.status == OS_EXT4_OK) *out = tmp.result.report;
+    }
+    return rc;
+}
+
 struct system_check {
     const uint8_t *record;
     const char *error;
@@ -2113,7 +2150,7 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
     };
     static const struct installed_ext4_v1 volumes = {
         .base = {.abi = ABI(installed_ext4_v1), .inspect = inspect_ext4},
-        .check = check_system, .visit = visit_path,
+        .check = check_system, .visit = visit_path, .inspect_home = inspect_installed_home,
     };
 #if OS_INSTALLED_FIRST && OS_NATIVE_STREAMS
     // Dedicated, optional stream prefix only. No maintenance query,
@@ -2144,8 +2181,8 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
     struct os_installed_candidates_v1 result;
     if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1, volumes.base.abi.size, &fs) == OS_MODULE_OK) {
         const struct storage_module_v1 *d = (const struct storage_module_v1 *)blk.iface;
-        const struct os_ext4_module_v1 *v = (const struct os_ext4_module_v1 *)fs.iface;
-        error = os_installed_select_v1(expected, d->inventory, v->inspect, &result);
+        const struct installed_ext4_v1 *v = (const struct installed_ext4_v1 *)fs.iface;
+        error = os_installed_select_v2(expected, d->inventory, v->base.inspect, v->inspect_home, &result);
         if (os_module_release_v1(fs.token) != OS_MODULE_OK) error = "ext4 release failed";
     }
     if (os_module_release_v1(blk.token) != OS_MODULE_OK) error = "storage release failed";
@@ -2185,7 +2222,8 @@ const char *os_storage_check_system_v1(const uint8_t record[OS_INSTALLED_RECORD_
         if (os_module_acquire_v1(OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1,
                                  sizeof(struct installed_ext4_v1), &fs) == OS_MODULE_OK) {
             const struct installed_ext4_v1 *v = (const struct installed_ext4_v1 *)fs.iface;
-            error = os_installed_confirm_v1(record, selected, d->inventory, v->base.inspect, v->check);
+            error = os_installed_confirm_v2(record, selected, d->inventory, v->base.inspect,
+                                            v->inspect_home, v->check);
             if (os_module_release_v1(fs.token) != OS_MODULE_OK) error = "ext4 release failed";
         }
     }
@@ -2205,8 +2243,9 @@ const char *os_storage_publish_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES
         return "deployed VFS unavailable";
     const char *error = "deployed VFS providers unavailable";
     if (ref.iface == &installed_vfs.abi && mounted_ext4 && probe_storage) {
-        error = os_installed_publish_v1(record, selected, probe_storage->inventory,
-                                        mounted_ext4->base.inspect, mounted_read_only, mounted_ext4->visit);
+        error = os_installed_publish_v2(record, selected, probe_storage->inventory,
+                                        mounted_ext4->base.inspect, mounted_ext4->inspect_home,
+                                        mounted_read_only, mounted_ext4->visit);
     }
     if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
         installed_stop(NULL);

@@ -49,14 +49,14 @@ fn confirm(source: &mut Volume<'_>, seal: &Seal) -> Check<()> {
 // The underlying /home mountpoint must actually exist. Layout B cannot
 // hide a populated directory. /root belongs to ROOT in either layout;
 // validate its own metadata but never grant a public lookup inside it.
-fn anchors(source: &mut Volume<'_>, uuid: Guid, role: u32) -> Check<()> {
+fn anchors(source: &mut Volume<'_>, uuid: Guid, role: u32) -> Check<(Super, Inode)> {
     let (sb, gd, root) = begin(source, Some(uuid))?;
     if (root.uid, root.gid, root.mode) != (0, 0, 0o755) { return Err(NotPublic); }
     let base = Route::root(root.block);
     let mut ids = [0; ENTRIES];
     if role == HOME {
         lookup_dir(source, &sb, &gd, &base, &root, &mut ids, None, None, true)?;
-        return Ok(());
+        return Ok((sb, root));
     }
     let mut home_block = None;
     for (name, mode) in [(b"home", 0o755), (b"root", 0o700)] {
@@ -72,7 +72,30 @@ fn anchors(source: &mut Volume<'_>, uuid: Guid, role: u32) -> Check<()> {
         lookup_dir(source, &sb, &gd, &route, &child, &mut ids, None, None, true)?;
         if name == b"home" && role == ROOT_B && ids[2] != 0 { return Err(Unsupported); }
     }
-    Ok(())
+    Ok((sb, root))
+}
+
+/// # Safety
+/// The deployment adapter lends a read-only view, a disjoint expected
+/// HOME UUID and writable report for this call. This is only a probe,
+/// never a seal or a replacement for PREPARE and CONFIRM.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_probe_installed_home_v1(
+    view: *const View, expected: *const Guid, out: *mut Report,
+) -> Status {
+    if out.is_null() || !out.is_aligned() { return Invalid; }
+    out.write_bytes(0, 1);
+    let Some(uuid) = expected.as_ref() else { return Invalid; };
+    match volume(view).and_then(|mut source| {
+        // Share the exact HOME-root policy, including a canonical empty
+        // directory, with the later sealed mount. No ordinary lookup retry.
+        let (sb, root) = anchors(&mut source, *uuid, HOME)?;
+        recheck(&mut source, &sb)?;
+        Ok(Report { uuid: sb.uuid, blocks: sb.blocks, uid: root.uid, gid: root.gid, mode: root.mode })
+    }) {
+        Ok(report) => { out.write(report); Status::Ok }
+        Err(status) => status,
+    }
 }
 
 #[repr(C)]

@@ -152,6 +152,31 @@ const char *os_installed_publish_v1(const uint8_t record[OS_INSTALLED_RECORD_BYT
     enum os_partuuid_status_v1 (*inspect)(const char *, uint32_t,
         enum os_ext4_status_v1 *, struct os_ext4_report_v1 *),
     bool (*read_only)(const struct os_installed_location_v1 *), os_installed_visit_v1 visit);
+
+/* Private v2 callbacks, only in the deployment catalog. Keep the v1
+ * single-probe ABI separate. The second provider accepts ONLY the B HOME
+ * candidate and its preassigned FS UUID; neither is inferred from disk.
+ * Require both callbacks, including during mounted revalidation. */
+typedef enum os_partuuid_status_v1 (*os_installed_inspect_root_v1)(const char *, uint32_t,
+    enum os_ext4_status_v1 *, struct os_ext4_report_v1 *);
+typedef enum os_partuuid_status_v1 (*os_installed_inspect_home_v1)(const char *, uint32_t,
+    const uint8_t expected[16], enum os_ext4_status_v1 *, struct os_ext4_report_v1 *);
+enum os_ext4_status_v1 os_ext4_probe_installed_home_v1(const struct os_partition_view_v1 *view,
+    const uint8_t expected[16], struct os_ext4_report_v1 *out);
+const char *os_installed_select_v2(const struct os_installed_expect_v1 *expected,
+    bool (*inventory)(struct os_installed_inventory_v1 *),
+    os_installed_inspect_root_v1 inspect, os_installed_inspect_home_v1 home,
+    struct os_installed_candidates_v1 *out);
+const char *os_installed_confirm_v2(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+    const struct os_installed_candidates_v1 *selected,
+    bool (*inventory)(struct os_installed_inventory_v1 *),
+    os_installed_inspect_root_v1 inspect, os_installed_inspect_home_v1 home,
+    os_installed_check_v1 check);
+const char *os_installed_publish_v2(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
+    const struct os_installed_candidates_v1 *selected,
+    bool (*inventory)(struct os_installed_inventory_v1 *),
+    os_installed_inspect_root_v1 inspect, os_installed_inspect_home_v1 home,
+    bool (*read_only)(const struct os_installed_location_v1 *), os_installed_visit_v1 visit);
 void os_installed_stop_v1(void);
 
 #endif

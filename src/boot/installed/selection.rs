@@ -95,6 +95,27 @@ const _: () = assert!(
 type Observe = unsafe extern "C" fn(*mut Inventory) -> bool;
 type Inspect = unsafe extern "C" fn(*const c_char, u32, *mut u32, *mut Report) -> u32;
 
+// Keep the previous callback ABI intact. A v2 provider cannot fall back
+// to a regular probe if the independently bound HOME visitor is missing.
+type InspectHome = unsafe extern "C" fn(*const c_char, u32, *const Guid, *mut u32, *mut Report) -> u32;
+
+#[derive(Clone, Copy)]
+enum Probe { Regular(Inspect), Home(InspectHome) }
+
+#[derive(Clone, Copy)]
+struct Probes { root: Probe, home: Probe }
+
+impl Probes {
+    fn v1(inspect: Option<Inspect>) -> Option<Self> {
+        let root = Probe::Regular(inspect?);
+        Some(Self { root, home: root })
+    }
+
+    fn v2(inspect: Option<Inspect>, home: Option<InspectHome>) -> Option<Self> {
+        Some(Self { root: Probe::Regular(inspect?), home: Probe::Home(home?) })
+    }
+}
+
 fn key(uuid: &Guid) -> [u8; 36] {
     let mut out = [b'-'; 36];
     let mut digits = uuid.iter().flat_map(|b| [b >> 4, b & 15]);
@@ -108,7 +129,7 @@ fn key(uuid: &Guid) -> [u8; 36] {
     out
 }
 
-fn locate(expected: &Identity, scan: &Inventory, inspect: Inspect) -> Option<Location> {
+fn locate(expected: &Identity, scan: &Inventory, probe: Probe) -> Option<Location> {
     let mut matches = scan.rows.get(..scan.shown as usize)?.iter().filter(|p| p.id == expected.partuuid);
     let p = *matches.next()?;
     if matches.next().is_some() || p.ordinal > scan.count || p.number == 0 { return None; }
@@ -124,9 +145,15 @@ fn locate(expected: &Identity, scan: &Inventory, inspect: Inspect) -> Option<Loc
     let text = key(&expected.partuuid);
     let mut fs = Report::default();
     let mut status = u32::MAX;
-    let rc = unsafe { inspect(text.as_ptr().cast(), 36, &mut status, &mut fs) };
+    let rc = unsafe {
+        match probe {
+            Probe::Regular(f) => f(text.as_ptr().cast(), 36, &mut status, &mut fs),
+            Probe::Home(f) => f(text.as_ptr().cast(), 36, &expected.fs_uuid, &mut status, &mut fs),
+        }
+    };
     if rc != 0 || status != 0 || fs.uuid != expected.fs_uuid ||
         fs.blocks == 0 || u64::from(fs.blocks) > p.sectors / 8 { return None; }
+    if matches!(probe, Probe::Home(_)) && (fs.uid, fs.gid, fs.mode) != (0, 0, 0o755) { return None; }
     Some(Location { disk, disk_uuid, partition: p, fs_uuid: fs.uuid })
 }
 
@@ -138,6 +165,21 @@ fn locate(expected: &Identity, scan: &Inventory, inspect: Inspect) -> Option<Loc
 pub unsafe extern "C" fn os_installed_select_v1(
     expected: *const Expected, inventory: Option<Observe>, inspect: Option<Inspect>, out: *mut Candidates,
 ) -> *const c_char {
+    unsafe { select(expected, inventory, Probes::v1(inspect), out) }
+}
+
+/// # Safety
+/// As for v1, with a separate synchronous HOME provider. Both are required.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_select_v2(
+    expected: *const Expected, inventory: Option<Observe>, inspect: Option<Inspect>,
+    home: Option<InspectHome>, out: *mut Candidates,
+) -> *const c_char {
+    unsafe { select(expected, inventory, Probes::v2(inspect, home), out) }
+}
+
+unsafe fn select(expected: *const Expected, inventory: Option<Observe>,
+                 inspect: Option<Probes>, out: *mut Candidates) -> *const c_char {
     if out.is_null() || !out.is_aligned() { return c"invalid selection output".as_ptr(); }
     unsafe { out.write(Candidates::default()); }
     if expected.is_null() || !expected.is_aligned() { return c"missing expectations".as_ptr(); }
@@ -150,12 +192,12 @@ pub unsafe extern "C" fn os_installed_select_v1(
         before.total != before.shown || before.shown > 16 {
         return c"incomplete volume inventory".as_ptr();
     }
-    let Some(root) = locate(&expected.root, &before, inspect) else {
+    let Some(root) = locate(&expected.root, &before, inspect.root) else {
         return c"root IDs not confirmed".as_ptr();
     };
     let home = match expected.layout {
         1 => Location::default(),
-        2 => match locate(&expected.home, &before, inspect) {
+        2 => match locate(&expected.home, &before, inspect.home) {
             Some(v) if v.partition.id != root.partition.id && v.fs_uuid != root.fs_uuid => v,
             _ => return c"HOME IDs not confirmed".as_ptr(),
         },
@@ -171,14 +213,14 @@ pub unsafe extern "C" fn os_installed_select_v1(
 
 type SystemCheck = unsafe extern "C" fn(*const c_char, u32, *const [u8; SIZE]) -> *const c_char;
 
-fn matches_selection(scan: &Inventory, inspect: Inspect, item: &Deployment, selected: &Candidates) -> bool {
+fn matches_selection(scan: &Inventory, inspect: Probes, item: &Deployment, selected: &Candidates) -> bool {
     if !(1..=4).contains(&scan.count) || scan.total != scan.shown || scan.shown > 16 ||
-        locate(&item.root.into(), scan, inspect).as_ref() != Some(&selected.root) {
+        locate(&item.root.into(), scan, inspect.root).as_ref() != Some(&selected.root) {
         return false;
     }
     match item.home {
         None => selected.home == Location::default(),
-        Some(volume) => locate(&volume.into(), scan, inspect).as_ref() == Some(&selected.home),
+        Some(volume) => locate(&volume.into(), scan, inspect.home).as_ref() == Some(&selected.home),
     }
 }
 
@@ -190,6 +232,22 @@ fn matches_selection(scan: &Inventory, inspect: Inspect, item: &Deployment, sele
 pub unsafe extern "C" fn os_installed_confirm_v1(
     record: *const [u8; SIZE], selected: *const Candidates,
     inventory: Option<Observe>, inspect: Option<Inspect>, check: Option<SystemCheck>,
+) -> *const c_char {
+    unsafe { confirm(record, selected, inventory, Probes::v1(inspect), check) }
+}
+
+/// # Safety
+/// As for v1. Recheck both roles with the same providers on either side.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_confirm_v2(
+    record: *const [u8; SIZE], selected: *const Candidates, inventory: Option<Observe>,
+    inspect: Option<Inspect>, home: Option<InspectHome>, check: Option<SystemCheck>,
+) -> *const c_char {
+    unsafe { confirm(record, selected, inventory, Probes::v2(inspect, home), check) }
+}
+
+unsafe fn confirm(record: *const [u8; SIZE], selected: *const Candidates,
+                  inventory: Option<Observe>, inspect: Option<Probes>, check: Option<SystemCheck>,
 ) -> *const c_char {
     if record.is_null() || selected.is_null() || !selected.is_aligned() {
         return c"missing system inputs".as_ptr();

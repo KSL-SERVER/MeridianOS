@@ -1,7 +1,7 @@
 // One deployment, one BSP, one namespace generation. Only ordinary, public
 // read-only snapshots enter OS_MOD_VFS. There is no boot or execution grant.
 use super::{installed_io::*, key, matches_selection, Candidates, Deployment, Inspect,
-            Inventory, Location, Observe, SIZE};
+            InspectHome, Inventory, Location, Observe, Probes, SIZE};
 use core::{cell::UnsafeCell, ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicBool, Ordering}};
 
 #[path = "installed_programs.rs"]
@@ -21,7 +21,7 @@ struct Mounted {
     selected: Candidates,
     inventory: Inventory,
     observe: Observe,
-    inspect: Inspect,
+    inspect: Probes,
     read_only: ReadOnly,
     visit: Visit,
 }
@@ -157,6 +157,23 @@ impl Mounted {
 pub unsafe extern "C" fn os_installed_publish_v1(
     record: *const [u8; SIZE], selected: *const Candidates, observe: Option<Observe>,
     inspect: Option<Inspect>, read_only: Option<ReadOnly>, visit: Option<Visit>,
+) -> *const c_char {
+    unsafe { publish(record, selected, observe, Probes::v1(inspect), read_only, visit) }
+}
+
+/// # Safety
+/// As for v1. The independent HOME provider has the same lifetime as
+/// the root provider, including every subsequent mounted recheck.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_publish_v2(
+    record: *const [u8; SIZE], selected: *const Candidates, observe: Option<Observe>,
+    inspect: Option<Inspect>, home: Option<InspectHome>, read_only: Option<ReadOnly>, visit: Option<Visit>,
+) -> *const c_char {
+    unsafe { publish(record, selected, observe, Probes::v2(inspect, home), read_only, visit) }
+}
+
+unsafe fn publish(record: *const [u8; SIZE], selected: *const Candidates, observe: Option<Observe>,
+                  inspect: Option<Probes>, read_only: Option<ReadOnly>, visit: Option<Visit>,
 ) -> *const c_char {
     exclusive(c"root publication busy".as_ptr(), |state| {
         if state.attempted { return c"root publication already attempted".as_ptr(); }
