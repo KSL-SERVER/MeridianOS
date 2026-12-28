@@ -448,25 +448,29 @@ $(MRD_INSTALL)/kernel.base:
 	@echo 'installed-root-base requires EARLY_ELF=1 EARLY_RUN=0' >&2; exit 1
 endif
 
+# rustc also records absolute source names in host library metadata.
+# Remap both sides of these offline links only. The existing configuration
+# stamp tracks both edges of REPRODUCIBLE, including standalone tool builds.
+override MRD_TOOL_MAP := $(if $(filter 1,$(REPRODUCIBLE)),--remap-path-prefix "$$(pwd -P)=/MeridianOS")
 $(MRD_INSTALL)/libmeridian_installed_root.rlib: src/resources/installed_root.rs src/resources/system_manifest.rs \
-                                              rust-toolchain.toml $(RES_RULES)
+                                              rust-toolchain.toml $(SHELL_CONFIG) $(RES_RULES)
 	@mkdir -p '$(@D)'
-	$(RUSTC) --edition=2021 --crate-type=rlib --crate-name meridian_installed_root \
+	$(RUSTC) $(MRD_TOOL_MAP) --edition=2021 --crate-type=rlib --crate-name meridian_installed_root \
 	    --cfg mrd_system_manifest_v1 -D warnings $< -o $@
 
 $(MRD_INSTALL)/mrd-installed-root: src/resources/install_bundle.rs src/resources/install_pe.rs \
                                    src/resources/system_package.rs \
                                    $(MRD_INSTALL)/libmeridian_installed_root.rlib $(RES_RULES)
-	$(RUSTC) --edition=2021 -D warnings --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib $< -o $@
+	$(RUSTC) $(MRD_TOOL_MAP) --edition=2021 -D warnings --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib $< -o $@
 
 # A build-specific, strict counterpart to the generic envelope tool.
 # Keep the offline codec unchanged; no candidate path supplies a build pin.
 ifeq ($(EARLY_ELF)$(EARLY_RUN)$(EXT4_PROBE)$(SHELL_LOCALE),1011)
 installed-root-programs: $(MRD_INSTALL)/mrd-installed-programs
 $(MRD_INSTALL)/libmeridian_elf.rlib: src/arch/x86_64/early_elf.rs src/kernel/early_plan.rs \
-                                     rust-toolchain.toml $(RES_RULES)
+                                     rust-toolchain.toml $(SHELL_CONFIG) $(RES_RULES)
 	@mkdir -p '$(@D)'
-	$(RUSTC) --edition=2021 --crate-type=rlib --crate-name meridian_elf \
+	$(RUSTC) $(MRD_TOOL_MAP) --edition=2021 --crate-type=rlib --crate-name meridian_elf \
 	    --cfg mrd_pinned_programs -D warnings $< -o $@
 
 $(MRD_INSTALL)/mrd-installed-programs: src/resources/install_bundle.rs src/resources/install_pe.rs \
@@ -481,7 +485,7 @@ $(MRD_INSTALL)/mrd-installed-programs: src/resources/install_bundle.rs src/resou
 	$(call mrd_pin,LICENSE,LICENSE) \
 	$(call mrd_pin,TTY,$(RES_FILE)) \
 	version=$$(cut -d '"' -f2 < '$(VERSION_HEADER)'); export MERIDIAN_DEPLOYED_VERSION="$$version"; \
-	$(RUSTC) --edition=2021 -D warnings --cfg mrd_pinned_programs $(MRD_COMMAND_RUST) \
+	$(RUSTC) $(MRD_TOOL_MAP) --edition=2021 -D warnings --cfg mrd_pinned_programs $(MRD_COMMAND_RUST) \
 	    --extern meridian_installed_root=$(MRD_INSTALL)/libmeridian_installed_root.rlib \
 	    --extern meridian_elf=$(MRD_INSTALL)/libmeridian_elf.rlib $< -o $@
 else
