@@ -6,7 +6,7 @@
 - include/meridian/bytes.h：六个带版本后缀的 C ABI 函数和有效缓冲区约定，兼容 C++ 的 C linkage。
 - include/meridian/start_data.h 与 share/meridian/rust/start_data_v1.rs：参数和具名值的只读查询，使用同一字节库。
 - include/meridian/start_pack.h 与 share/meridian/rust/start_pack_v1.rs：从显式字节切片生成同一格式的数据块。
-- include/meridian/native.h 与 share/meridian/rust/native_v1.rs：原生进程 v1 的定宽调用字、返回值、启动头和等待结果解码。仅描述数据，不含硬件调用入口、启动代码或可用性承诺，不改变字节库能力掩码。
+- include/meridian/native.h 与 share/meridian/rust/native_v1.rs：原生进程 v1 的定宽调用字、返回值、启动头、等待请求构造和结果解码。仅描述数据，不含硬件调用入口、启动代码或可用性承诺，不改变字节库能力掩码。
 - include/meridian/decimal.h 与 share/meridian/rust/decimal_v1.rs：带长度的十进制值解析，使用同一字节库。
 - lib/libmeridian_bytes_v1.a：x86-64 ELF64、SysV AMD64 调用约定的静态归档，无运行时依赖。
 - share/meridian/rust/bytes_v1.rs：同一 C ABI 的 Rust 声明，不需要 Cargo 依赖，不自行决定链接器或宿主 sysroot。
@@ -15,6 +15,10 @@
 原生进程 HOSTNAME（操作号 11、INFO 位 11）是独立部署构建的可选查询，不属于字节库。旧 SDK 忽略未知位；未声明、旧内核返回 UNKNOWN、没有值或任一分片失败都按不可用处理。参数仅首项为 0–7 的序号；同一有效会话内按序收齐八个小端字，每字 8 B，才检查整个 64 B 结果。只接受 1–63 B 小写 ASCII 字母、数字或连字符，不能以连字符开头或结尾，余下字节必须全零。不截断、不跨查询拼接。只表示本次只读根启动时核对的主机名。
 
 原生进程 `MONOTONIC_NS`（操作号 12、INFO 位 12）是独立部署的可选只读查询。用 INFO 回包和选择器调用 C/C++ 的 `meridian_native_monotonic_ns_request_v1` 或 Rust 的 `Reply::monotonic_ns_request` 只构造调用字，不发起调用；缺位、INFO 无效或选择器错误时不生成请求。声明支持不保证已有样本；旧内核或关闭档直接调用为 UNKNOWN，未初始化为 UNAVAILABLE。用 `a=0` 取本次启动计数对应的单调纳秒（可为零，饱和于 `UINT64_MAX-1`），`a=1` 取单拍周期向上取整的纳秒数（非零），其余参数为零。按原选择器用 C/C++ 的 `meridian_native_unpack_monotonic_ns_v1` 或 Rust 的 `Reply::unpack_monotonic_ns` 解码；失败不产生样本。纳秒不代表硬件精度；不得用取整周期或名义 `tick_hz` 拼凑读数，也不把纳秒用作 TICKS 截止值。
+
+要等待指定子进程，用 C/C++ 的 `meridian_native_wait_request_v1(info, child, deadline, &call)` 或 Rust 的 `info.wait_request(child, deadline)`。传入声明 WAIT 的有效 INFO 回包、非零子 PID 和绝对 tick；0 表示轮询，`UINT64_MAX` 表示无期限。构造成功不代表有权收取。只有成功的 WAIT 回包才能用 `meridian_native_unpack_wait_v1` 或 `Reply::unpack_wait` 取退出原因和退出码。
+
+若从现在起等待正数个 tick，可先用 **TICKS** 回包调用 `meridian_native_deadline_after_ticks_v1(ticks, span, &deadline)` 或 `ticks.deadline_after_ticks(span)`。不是纳秒换算；回包不携带操作号，调用方须确保来源。跨度为零、到达无期限保留值或溢出时均失败，不自动改成轮询或无限等待。重试沿用同一绝对截止。两个构造步骤都只处理数值：C/C++ 失败返回 0 且不改输出，Rust 返回 `None`；失败后不要发送旧请求。
 
 ## x86-64 静态组件
 

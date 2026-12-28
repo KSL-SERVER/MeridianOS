@@ -130,6 +130,30 @@ static inline int meridian_native_unpack_monotonic_ns_v1(uint64_t selector,
     return 1;
 }
 
+/* From a TICKS reply, not MONOTONIC_NS. Compute a finite deadline once
+ * and reuse it on retries. Never turn overflow into polling or FOREVER. */
+static inline int meridian_native_deadline_after_ticks_v1(struct meridian_native_reply_v1 ticks,
+    uint64_t span, uint64_t *out)
+{
+    if (!out || ticks.status != MERIDIAN_NATIVE_OK_V1 || !span ||
+        span >= MERIDIAN_NATIVE_FOREVER_V1 - ticks.value) return 0;
+    *out = ticks.value + span;
+    return 1;
+}
+
+/* INFO advertises WAIT, not ownership of a child. Preserve the absolute
+ * tick, including 0 for poll and FOREVER. Neither helper invokes anything
+ * or changes its destination on failure. */
+static inline int meridian_native_wait_request_v1(struct meridian_native_reply_v1 info,
+    uint64_t child, uint64_t deadline, struct meridian_native_call_v1 *out)
+{
+    const uint64_t required = UINT64_C(15) | (UINT64_C(1) << MERIDIAN_NATIVE_WAIT_V1);
+    if (!out || info.status != MERIDIAN_NATIVE_OK_V1 || (info.value & required) != required ||
+        !child) return 0;
+    *out = meridian_native_request_v1(MERIDIAN_NATIVE_WAIT_V1, child, deadline, 0, 0);
+    return 1;
+}
+
 /* Decode a successful WAIT only. The output is unchanged on any error. */
 struct meridian_native_exit_v1 { uint32_t reason, code; };
 static inline int meridian_native_unpack_wait_v1(struct meridian_native_reply_v1 reply,

@@ -105,6 +105,27 @@ impl Reply {
         }
     }
 
+    /// Use only on TICKS, not MONOTONIC_NS. Reuse the finite deadline
+    /// on retries. Never turn overflow into polling or FOREVER.
+    #[inline]
+    pub const fn deadline_after_ticks(self, span: u64) -> Option<u64> {
+        if self.status != OK as u64 || span == 0 || span >= FOREVER - self.value {
+            return None;
+        }
+        Some(self.value + span)
+    }
+
+    /// From INFO only. Preserve the absolute tick (0 polls; FOREVER waits
+    /// without a deadline). No invocation or proof of child ownership.
+    #[inline]
+    pub const fn wait_request(self, child: u64, deadline: u64) -> Option<Call> {
+        let required = 15 | (1 << WAIT);
+        if self.status != OK as u64 || self.value & required != required || child == 0 {
+            return None;
+        }
+        Some(Call::new(WAIT, child, deadline, 0, 0))
+    }
+
     /// Use only for the result of WAIT. Inspect status separately on failure.
     pub const fn unpack_wait(self) -> Option<Exit> {
         let reason = (self.value >> 32) as u32;
