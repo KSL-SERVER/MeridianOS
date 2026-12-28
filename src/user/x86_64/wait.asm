@@ -7,6 +7,12 @@ default rel
 %ifndef WAIT_IPC
     %define WAIT_IPC 0
 %endif
+%ifndef WAIT_IPC_EXIT
+    %define WAIT_IPC_EXIT 0
+%endif
+%if WAIT_IPC_EXIT && !WAIT_IPC
+    %error "WAIT_IPC_EXIT needs WAIT_IPC"
+%endif
 
 db 0x7f, 'ELF', 2, 1, 1, 0
 dq 0
@@ -92,11 +98,31 @@ entry:
     je failed
     mov r13, rdx                 ; only the successful SPAWN provides this PID
 %if WAIT_IPC
+%if WAIT_IPC_EXIT
+    mov rdi, rsp
+    mov ecx, 8
+    mov rax, -1
+    rep stosq                    ; failed RECV must not modify any of the 64 bytes
+%else
     mov qword [rsp + 16], -1     ; a short receive must preserve the tail
+%endif
     mov rdi, rbx
     mov rsi, rsp
     mov edx, 64
     mov r10, r14
+%if WAIT_IPC_EXIT
+    mov rax, V1 | 10
+    syscall                      ; no SEND: wait for the child's implicit close
+    cmp rax, 13                  ; CLOSED, not timeout, cancellation or zero bytes
+    jne failed
+    test rdx, rdx
+    jnz failed
+    mov rdi, rsp
+    mov ecx, 8
+    mov rax, -1
+    repe scasq
+    jne failed
+%else
     call_ok 10                   ; one bounded RECV on our own stack
     cmp rdx, 16
     jne failed
@@ -107,6 +133,7 @@ entry:
     jne failed
     cmp qword [rsp + 16], -1
     jne failed
+%endif
     close_local
 %endif
     mov rdi, r13
@@ -140,6 +167,10 @@ inherit: times 5 dq 0            ; no inherited resource
 %elifdef PROGRAM_child
 %if WAIT_IPC
     mov rbx, [rdi + 48]          ; child's own newly granted sender
+%if WAIT_IPC_EXIT
+    test rbx, rbx                ; keep this direction live until EXIT
+    jz failed
+%endif
     cmp qword [rdi + 56], 0
     jne failed
     xor ebp, ebp
@@ -166,7 +197,7 @@ work:
     jnz work
     jmp failed
 complete:
-%if WAIT_IPC
+%if WAIT_IPC && !WAIT_IPC_EXIT
     test ebp, ebp
     jnz reported
     inc ebp

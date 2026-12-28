@@ -601,6 +601,16 @@ SHELL_FLAGS += -DOS_NATIVE_WAIT_IPC=1
 else ifneq ($(NATIVE_WAIT_IPC),0)
 $(error NATIVE_WAIT_IPC must be 0 or 1)
 endif
+# Same fixed channel and roles, but only exit cleanup closes the child side.
+NATIVE_WAIT_IPC_EXIT ?= 0
+ifeq ($(NATIVE_WAIT_IPC_EXIT),1)
+ifneq ($(NATIVE_WAIT_IPC),1)
+$(error NATIVE_WAIT_IPC_EXIT=1 requires NATIVE_WAIT_IPC=1)
+endif
+SHELL_FLAGS += -DOS_NATIVE_WAIT_IPC_EXIT=1
+else ifneq ($(NATIVE_WAIT_IPC_EXIT),0)
+$(error NATIVE_WAIT_IPC_EXIT must be 0 or 1)
+endif
 # Opt-in, private bridge. No boot caller, user execution or module registration.
 SERVICE_TASKS ?= 0
 ifeq ($(SERVICE_TASKS),1)
@@ -1262,7 +1272,8 @@ $(BUILD)/native-clock.elf: src/user/x86_64/clock.asm Makefile
 
 $(BUILD)/native-parent.elf $(BUILD)/native-child.elf: $(BUILD)/native-%.elf: src/user/x86_64/wait.asm Makefile $(SHELL_CONFIG)
 	@mkdir -p $(@D)
-	$(NASM) -f bin -Wall -Werror -DPROGRAM_$*=1 -DWAIT_IPC=$(NATIVE_WAIT_IPC) $< -o $@
+	$(NASM) -f bin -Wall -Werror -DPROGRAM_$*=1 -DWAIT_IPC=$(NATIVE_WAIT_IPC) \
+	    -DWAIT_IPC_EXIT=$(NATIVE_WAIT_IPC_EXIT) $< -o $@
 
 $(BUILD)/obj/src/boot/early.asm.obj: src/boot/early.asm $(EARLY_IMAGE) Makefile
 	@mkdir -p $(@D)

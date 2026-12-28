@@ -131,6 +131,12 @@ x86-64 采用独立的 `SYSCALL` 约定，不复用早期样本中断。RAX 高 
 2. **数据和顺序。** 父方 SPAWN 后以同一个 300 tick 绝对期限先 RECV 再 WAIT。子方核对 PID，至少计时 8 tick，一次 SEND 16 B（本进程 PID 的小端 u64 及 8 B ASCII `Meridian`），随后 CLOSE。上述字节只是数据，不作为凭证。父方在自己的栈上提供 64 B 输出，核对实际长度、所创建子项的 PID、文本及未改动的相邻 8 B，再 CLOSE。收发都走实际硬件调用和[映射消息事务](native-process.md#映射消息事务)，没有用启动记录或监督者代传消息。子方继续计时至少 8 tick 才退出，父方按无通道档检查完整退出码和第二次等待。
 3. **组合验收。** Legacy、UEFI 各查 `NATIVE: wait parent=`。须满足不同非零父子 PID、`calls=9`、`child-calls>=9`、`sent=16`、`received=16`、`closes=2`、`recv-wakes>=1`、`wakes>=1`、`repeated=1`、`result=1`、`reason=257` 和 `exit=code=(child & 0xffffffff) | 0x80000000`；无错误、超时、迟到及孤儿。sent 和 received 是成功传输的字节总数，closes 只统计显式成功关闭，自动清理不计。recv-wakes 只计通道等待真实唤醒，wakes 仍只计进程等待；若任一为零，不能以退出码正确代替相应阻塞证据。若同时开时钟诊断，另按原时钟条件检查。此组合只覆盖该授权父子，不能代表一般应用、根卷服务、标准流或 Shell 已接入。
 
+#### 对端退出诊断
+
+在上述受控父子消息档**另加** `NATIVE_WAIT_IPC_EXIT=1`，默认关闭。仍使用同一内建父子准入和一次委派，不改变调度、调用权限或截止时间。子进程核对发送句柄非零，计时至少 8 tick 后正常 EXIT，不发送消息、不显式关闭。父进程按原 300 tick 绝对截止执行一次 RECV，要求返回 CLOSED（13）、零值、64 B 接收区逐字节不变，随后关闭自己的接收端，再核对同一子项的正常退出、完整退出码与重复 WAIT 拒绝。额外的唤醒计数来自原核心，不能由程序自报。
+
+双固件按本档的构建记录核对 `NATIVE: wait parent=`：父子 PID 不同且非零，`calls=9`、`child-calls>=5`、`sent=0`、`received=0`、`closes=1`、`recv-wakes=1`、`wakes=0`、`repeated=1`、`result=1`、`reason=257`，`exit=code=(child & 0xffffffff) | 0x80000000`，无错误、超时、迟到和孤儿。只有 RECV 应实际阻塞并被唤醒，脱栈清理后再 WAIT 已可立即收取。若父方未先阻塞、直接见到 CLOSED，不能算通过；本档也不能替代原消息档的传输、阻塞 WAIT 及普通会话或真实服务验收。
+
 #### 同一子进程的抢占证据
 
 `NATIVE_WAIT_DIAG=1` 的 `NATIVE: wait parent=` 行另列本次 WAIT 收取的子进程计数，适用于有、无通道两档。子项脱栈、成功释放映射并由直接父项首次收取时，内核才把正常退出子项的既有统计留在父记录内。监督者只可在父项也脱栈、正常退出且退出值与子项一致后、回收父项前，用父 PID 查看；其他情况返回全零。没有新增公共调用、子 PID 查询、句柄或调度动作。
