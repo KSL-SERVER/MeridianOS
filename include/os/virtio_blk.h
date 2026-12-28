@@ -18,6 +18,10 @@ uint32_t os_disk_list_v1(struct os_install_disk_v1 *disks, uint32_t limit);
 const char *os_disk_model_v1(const struct os_install_disk_v1 *disk);
 enum os_block_geometry_status_v1 os_disk_geometry_v1(uint32_t ordinal,
                                                      struct os_block_geometry_v1 *out);
+#if OS_DISK_INFO
+enum os_block_geometry_status_v1 os_disk_endpoint_v1(uint32_t ordinal,
+                                                     struct os_block_endpoint_v1 *out);
+#endif
 
 /* Diagnostic only (VIRTIO_STATE_DIAG=1). Match one PCI enumeration record against
  * cached driver evidence. Call from the serialized BSP maintenance context.

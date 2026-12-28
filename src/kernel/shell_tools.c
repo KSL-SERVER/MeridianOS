@@ -1031,39 +1031,23 @@ static bool disk_info(struct os_shell *s,const char *line) {
         put(s,"Disk info: Live only.\n");return true;
     }
     const unsigned ordinal=(unsigned)(line[10]-'0');
-    struct os_block_geometry_v1 g={0};
-    const enum os_block_geometry_status_v1 status=os_storage_geometry_v1(ordinal,&g);
+    struct os_block_endpoint_v1 endpoint;
+    const enum os_block_geometry_status_v1 status=os_storage_endpoint_v1(ordinal,&endpoint);
     if (status==OS_BLOCK_GEOMETRY_INCOMPLETE) {
         put(s,"Disk info: incomplete boot inventory; no report.\n");return true;
     }
     if (status==OS_BLOCK_GEOMETRY_BUSY) {
         put(s,"Disk info: cache busy; no report.\n");return true;
     }
-    if (status!=OS_BLOCK_GEOMETRY_OK && status!=OS_BLOCK_GEOMETRY_UNSUPPORTED &&
-        status!=OS_BLOCK_GEOMETRY_NO_SLOT) {
-        put(s,"Disk info: cache unavailable; no report.\n");return true;
-    }
-    struct os_install_disk_v1 list[OS_INSTALL_DISK_LIMIT];
-    const unsigned count=os_disk_list_v1(list,OS_INSTALL_DISK_LIMIT);
-    if (count>OS_INSTALL_DISK_LIMIT) {
-        put(s,"Disk info: incomplete boot inventory; no report.\n");return true;
-    }
-    if (status==OS_BLOCK_GEOMETRY_NO_SLOT && ordinal>count) {
-        put(s,count?"Disk info: no such boot slot.\n":"Disk info: no disks in the boot inventory.\n");
+    if (status==OS_BLOCK_GEOMETRY_NO_SLOT) {
+        put(s,endpoint.count?"Disk info: no such boot slot.\n":"Disk info: no disks in the boot inventory.\n");
         return true;
     }
-    if (ordinal>count || status==OS_BLOCK_GEOMETRY_NO_SLOT) {
-        put(s,"Disk info: cache mismatch; no report.\n");return true;
+    if (status!=OS_BLOCK_GEOMETRY_OK && status!=OS_BLOCK_GEOMETRY_UNSUPPORTED) {
+        put(s,"Disk info: cache unavailable; no report.\n");return true;
     }
-    const struct os_install_disk_v1 *d=&list[ordinal-1];
-    if (d->ordinal!=ordinal || (status==OS_BLOCK_GEOMETRY_OK &&
-        (g.ordinal!=ordinal || g.reported_units!=d->sectors || g.bus!=d->bus ||
-         g.device!=d->device || g.function!=d->function ||
-         !((d->type==OS_INSTALL_DISK_AHCI && g.source==OS_BLOCK_FROM_ATA_IDENTIFY_V1 && g.port==d->port) ||
-           (d->type==OS_INSTALL_DISK_VIRTIO && g.source==OS_BLOCK_FROM_VIRTIO_LEGACY_V1))))) {
-        put(s,"Disk info: cache mismatch; no report.\n");return true;
-    }
-    if (status!=OS_BLOCK_GEOMETRY_OK) g=(struct os_block_geometry_v1){0};
+    const struct os_install_disk_v1 *d=&endpoint.disk;
+    const struct os_block_geometry_v1 g=endpoint.geometry;
     put(s,"Disk ");decimal(s,ordinal);
     put(s," [boot cache; not rechecked] ");
     put(s,d->type==OS_INSTALL_DISK_AHCI?"SATA/AHCI":d->type==OS_INSTALL_DISK_VIRTIO?"Virtio legacy":
@@ -1071,6 +1055,9 @@ static bool disk_info(struct os_shell *s,const char *line) {
     put(s," PCI ");number(s,d->bus,16,2);put(s,":");number(s,d->device,16,2);
     put(s,".");number(s,d->function,16,1);
     if (d->type==OS_INSTALL_DISK_AHCI) {put(s," port ");decimal(s,d->port);}
+    put(s," parent=");
+    if (endpoint.controller_path.kind==OS_PCI_BRIDGE_V1) print_bdf(&endpoint.controller_path.parent,s);
+    else put(s,endpoint.controller_path.kind==OS_PCI_ROOT_V1?"root":"unknown");
     put(s,"\nSource: ");
     put(s,g.source==OS_BLOCK_FROM_ATA_IDENTIFY_V1?"ATA IDENTIFY":g.source==OS_BLOCK_FROM_VIRTIO_LEGACY_V1?
           "legacy Virtio configuration":"not verified");

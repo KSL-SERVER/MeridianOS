@@ -92,7 +92,16 @@ struct storage_module_v1 {
 #if OS_INSTALLED_SELECTION
     bool (*inventory)(struct os_installed_inventory_v1 *);
 #endif
+#if OS_DISK_INFO
+    enum os_block_geometry_status_v1 (*endpoint)(uint32_t, struct os_block_endpoint_v1 *);
+#endif
 };
+
+#if OS_DISK_INFO
+#define STORAGE_PRE_ENDPOINT_BYTES offsetof(struct storage_module_v1, endpoint)
+#else
+#define STORAGE_PRE_ENDPOINT_BYTES sizeof(struct storage_module_v1)
+#endif
 
 static const struct storage_module_v1 storage = {
     ABI(storage_module_v1),
@@ -115,6 +124,9 @@ static const struct storage_module_v1 storage = {
     .inspect = os_disk_visit_partition_v1,
 #endif
     .geometry = os_disk_geometry_v1,
+#if OS_DISK_INFO
+    .endpoint = os_disk_endpoint_v1,
+#endif
 #if OS_FAT32_DIR_DIAG
     .fat32_root_diag = os_disk_fat32_root_diag_v1,
 #endif
@@ -155,6 +167,37 @@ enum os_block_geometry_status_v1 os_storage_geometry_v1(uint32_t ordinal,
     return status;
 }
 
+#if OS_DISK_INFO
+_Static_assert(sizeof(struct os_block_endpoint_v1) == 144 &&
+               offsetof(struct os_block_endpoint_v1, controller_path) == 128, "block endpoint v1 ABI");
+
+enum os_block_geometry_status_v1 os_storage_endpoint_v1(uint32_t ordinal,
+                                                        struct os_block_endpoint_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_block_endpoint_v1))
+        return OS_BLOCK_GEOMETRY_INVALID;
+    *out = (struct os_block_endpoint_v1){0};
+    if (!ordinal) return OS_BLOCK_GEOMETRY_INVALID;
+    struct os_module_ref_v1 ref;
+    const int rc = os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
+                                        offsetof(struct storage_module_v1, endpoint) +
+                                        sizeof(storage.endpoint), &ref);
+    if (rc != OS_MODULE_OK)
+        return rc == OS_MODULE_BUSY || rc == OS_MODULE_CAPACITY ?
+               OS_BLOCK_GEOMETRY_BUSY : OS_BLOCK_GEOMETRY_UNAVAILABLE;
+    const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
+    const enum os_block_geometry_status_v1 status =
+        blk->endpoint ? blk->endpoint(ordinal, out) : OS_BLOCK_GEOMETRY_UNAVAILABLE;
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK) {
+        *out = (struct os_block_endpoint_v1){0};
+        return OS_BLOCK_GEOMETRY_BUSY;
+    }
+    if (status != OS_BLOCK_GEOMETRY_OK && status != OS_BLOCK_GEOMETRY_UNSUPPORTED &&
+        status != OS_BLOCK_GEOMETRY_NO_SLOT)
+        *out = (struct os_block_endpoint_v1){0};
+    return status;
+}
+#endif
+
 #if OS_FAT32_DIR_DIAG
 _Static_assert(sizeof(struct os_fat32_diag_entry_v1) == 602 &&
                offsetof(struct os_fat32_diag_entry_v1, name) == 16 &&
@@ -169,7 +212,7 @@ enum os_fat32_diag_status_v1 os_storage_fat32_root_diag_v1(
     if (!key || len != 36 || !serial) return OS_FAT32_DIAG_INVALID;
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
-                             sizeof(struct storage_module_v1), &ref) != OS_MODULE_OK)
+                             STORAGE_PRE_ENDPOINT_BYTES, &ref) != OS_MODULE_OK)
         return OS_FAT32_DIAG_UNAVAILABLE;
     const struct storage_module_v1 *blk = (const struct storage_module_v1 *)ref.iface;
     const enum os_fat32_diag_status_v1 status = blk->fat32_root_diag ?
@@ -2024,7 +2067,7 @@ _Static_assert(offsetof(struct installed_ext4_v1, inspect_home) ==
 /* The deployed VFS owns these dependency table references only while
  * active. A client leases its ordinary, bounded read-only prefix. */
 static const struct os_module_dep_v1 installed_deps[] = {
-    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, sizeof(struct storage_module_v1)},
+    {OS_MOD_STORAGE, OS_MODULE_ABI_V1, STORAGE_PRE_ENDPOINT_BYTES},
     {OS_MOD_EXT4_PROBE, OS_MODULE_ABI_V1, sizeof(struct installed_ext4_v1)},
 };
 static const struct installed_ext4_v1 *mounted_ext4;
@@ -2263,7 +2306,7 @@ const char *os_storage_check_system_v1(const uint8_t record[OS_INSTALLED_RECORD_
         !os_scheduler_service_context_v1()) return "system check unavailable";
     struct os_module_ref_v1 blk, fs;
     if (os_module_acquire_v1(OS_MOD_STORAGE, OS_MODULE_ABI_V1,
-                             sizeof(struct storage_module_v1), &blk) != OS_MODULE_OK)
+                             STORAGE_PRE_ENDPOINT_BYTES, &blk) != OS_MODULE_OK)
         return "storage unavailable";
     const struct storage_module_v1 *d = (const struct storage_module_v1 *)blk.iface;
     const char *error = "read-only system media required";

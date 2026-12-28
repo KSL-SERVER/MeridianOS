@@ -44,4 +44,20 @@ struct os_block_geometry_v1 {
 enum os_block_geometry_status_v1 os_storage_geometry_v1(uint32_t ordinal,
                                                         struct os_block_geometry_v1 *out);
 
+#if OS_DISK_INFO
+#include <os/install.h>
+#include <os/pci.h>
+/* Serialized boot cache only. OK/UNSUPPORTED include row and path;
+ * UNSUPPORTED has no geometry. NO_SLOT returns only inventory count.
+ * Other failures clear the result. Not an access capability. */
+struct os_block_endpoint_v1 {
+    struct os_install_disk_v1 disk;
+    struct os_block_geometry_v1 geometry;
+    struct os_pci_path_v1 controller_path;
+    uint32_t count;
+};
+enum os_block_geometry_status_v1 os_storage_endpoint_v1(uint32_t ordinal,
+                                                        struct os_block_endpoint_v1 *out);
+#endif
+
 #endif

@@ -1539,7 +1539,7 @@ endif
 ifeq ($(EXT4_RSC_CHECK),1)
 $(LIVE)/resource-data.obj: private CFLAGS += -DOS_EXT4_RSC_CHECK=1
 endif
-ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(EXT4_RSC_CHECK) $(EXT4_JOURNAL_CHECK)),)
+ifneq ($(filter 1,$(FAT32_DIR_DIAG) $(MBR_CHAIN_DIAG) $(GPT_COPY_DIAG) $(EXT4_DIR_DIAG) $(EXT4_RSC_CHECK) $(EXT4_JOURNAL_CHECK) $(DISK_INFO)),)
 # Optional diagnostic tails belong only to Live, not its embedded system.
 ifeq ($(EXT4_DIR_DIAG),1)
 # The directory and resource checks must still fit together in BIOS Live.

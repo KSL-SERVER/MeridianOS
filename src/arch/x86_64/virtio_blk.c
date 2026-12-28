@@ -1224,6 +1224,47 @@ enum os_block_geometry_status_v1 os_disk_geometry_v1(uint32_t ordinal,
     return status;
 }
 
+#if OS_DISK_INFO
+enum os_block_geometry_status_v1 os_disk_endpoint_v1(uint32_t ordinal,
+                                                     struct os_block_endpoint_v1 *out) {
+    if (!out || (uintptr_t)out % _Alignof(struct os_block_endpoint_v1))
+        return OS_BLOCK_GEOMETRY_INVALID;
+    *out = (struct os_block_endpoint_v1){0};
+    enum os_block_geometry_status_v1 status = geometry_slot(ordinal, found);
+    if (status == OS_BLOCK_GEOMETRY_NO_SLOT) out->count = found;
+    if (status != OS_BLOCK_GEOMETRY_OK) return status;
+#if OS_SHELL_INSTALLER
+    if (transaction) return OS_BLOCK_GEOMETRY_BUSY;
+#endif
+    if (editing) return OS_BLOCK_GEOMETRY_BUSY;
+    struct os_install_disk_v1 list[OS_INSTALL_DISK_LIMIT];
+    uint32_t count = os_disk_list_v1(list, OS_INSTALL_DISK_LIMIT);
+    if (count != found || ordinal > count || count > OS_INSTALL_DISK_LIMIT)
+        return OS_BLOCK_GEOMETRY_UNAVAILABLE;
+    const struct os_install_disk_v1 *row = &list[ordinal-1];
+    const struct drive *d = &drives[ordinal-1];
+    struct os_block_geometry_v1 g = {0};
+    status = os_disk_geometry_v1(ordinal, &g);
+    if (status != OS_BLOCK_GEOMETRY_OK && status != OS_BLOCK_GEOMETRY_UNSUPPORTED)
+        return status;
+    if (row->ordinal != ordinal || row->identity != d->identity ||
+        row->sectors != d->reported_sectors || row->type != d->type ||
+        row->bus != d->pci.bus || row->device != d->pci.device ||
+        row->function != d->pci.function || row->port != d->port ||
+        (status == OS_BLOCK_GEOMETRY_OK &&
+         (g.ordinal != ordinal || g.reported_units != row->sectors ||
+          g.bus != row->bus || g.device != row->device || g.function != row->function ||
+          g.vendor_id != d->pci.vendor_id || g.device_id != d->pci.device_id ||
+          !((row->type == OS_INSTALL_DISK_AHCI && g.source == OS_BLOCK_FROM_ATA_IDENTIFY_V1 &&
+             g.port == row->port) ||
+            (row->type == OS_INSTALL_DISK_VIRTIO && g.source == OS_BLOCK_FROM_VIRTIO_LEGACY_V1)))))
+        return OS_BLOCK_GEOMETRY_UNAVAILABLE;
+    *out = (struct os_block_endpoint_v1){.disk = *row, .geometry = g,
+        .controller_path = os_pci_parent_v1(&d->pci), .count = count};
+    return status;
+}
+#endif
+
 #if OS_SHELL_INSTALLER
 static bool os_target_available(void) {
     if (found != 1 || transaction) return false;
