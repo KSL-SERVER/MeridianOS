@@ -187,6 +187,29 @@ static void print_pci_tree(const struct os_pci_function *f, void *context) {
     put(s, "\n");
 }
 
+#if OS_MODULE_STOP_DIAG && !defined(OS_SHELL_HOST_TEST)
+/* The module registry is separate from device/queue state. A snapshot
+ * never borrows a storage interface or runs any start/stop operation. */
+static void print_storage_module(struct os_shell *s) {
+    struct os_module_stop_snapshot_v1 snap;
+    const int rc = os_module_stop_snapshot_v1(OS_MOD_STORAGE, &snap);
+    const char *state = NULL;
+    if (rc == OS_MODULE_OK && snap.id == OS_MOD_STORAGE &&
+        snap.ref_count <= OS_MODULE_MAX_REFS && snap.dependent_count <= OS_MODULE_STOP_DEPENDENTS_V1) {
+        switch (snap.stop_status) {
+        case OS_MODULE_NOT_ACTIVE: state = "registered-inactive"; break;
+        case OS_MODULE_PINNED_ERROR: state = "pinned"; break;
+        case OS_MODULE_BUSY: state = "in-use"; break;
+        case OS_MODULE_OK: state = "no-registry-blocker"; break;
+        }
+    }
+    put(s, "storage-module: ");
+    if (!state) { put(s, "unknown\n"); return; }
+    put(s, state); put(s, " refs="); decimal(s, snap.ref_count);
+    put(s, " dependants="); decimal(s, snap.dependent_count); put(s, "\n");
+}
+#endif
+
 static void print_pci_caps(const struct os_pci_function *f, void *context) {
     struct os_shell *s = context;
     struct os_pci_caps_v1 caps;
@@ -1260,6 +1283,9 @@ bool os_shell_tools_command_v1(struct os_shell *s, const char *line) {
 #else
         const size_t count = os_pci_walk(print_pci_tree, s);
         put(s, "PCI functions="); decimal(s, count); put(s, "\n");
+#endif
+#if OS_MODULE_STOP_DIAG
+        print_storage_module(s);
 #endif
     } else if (equal(line, "pci caps") || equal(line, "pci ext")) {
         const size_t count = os_pci_walk(line[4] == 'e' ? print_pcie_caps : print_pci_caps, s);

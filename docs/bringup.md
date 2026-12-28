@@ -97,6 +97,8 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
   独立启用 `make AHCI_STATE_DIAG=1`（默认关闭，需 `AHCI=1 SHELL_TOOLS=1`）可在 AHCI PCI 行查看缓存的控制器调查/隔离、DMA 跳过和 ATA 端口状态。只显示现有记录的端口；`none-recorded` 并不证明物理无盘，ATAPI 等设备也可能不在此清单。端口 `unconfirmed` 是未记录到可接受的 IDENTIFY，`online` 是已有 IDENTIFY 且未停用，`stopped` 是曾确认后来停用。`online-no-flush` 仅说明未记录到 FLUSH 能力，并不代表盘是只读。输出不发 PCI/ATA 命令、不读取新 MMIO 或磁盘、不披露序列，不是实时活性、访问许可或容量/安装判定。
 
+  独立启用 `make MODULE_STOP_DIAG=1` 时，`pci tree` 末尾附固定存储模块的台账快照，区分已登记未激活、固定或必需（`pinned`）、有借用或直接依赖（`in-use`），并显示两类有界计数。记录缺失或查询忙时显示 `unknown`。这是模块台账，不是某块盘的在线状态；即使无台账阻塞，也不表示设备可以安全退役。不借用存储接口、不访问设备、不试停或释放任何资源。
+
   `BAR0 PIO=[0xd000,0xd020)` 表示独占 32 个端口，不含上界；`BAR5 MMIO=[…)` 按映射页显示。范围表示内核仍保留该窗口，不代表设备可用或硬件的完整 BAR 大小。
   `PIO window rejected`、`AHCI: MMIO window rejected` 或 `AHCI: port window rejected` 表示地址、身份、占用或映射检查未通过，不要绕过检查访问该设备。
 - QEMU Q35 主桥通过[地址与内存图复核](design.md#内存中断与设备)时，启动日志显示 `PCIe: segment=0 ECAM=... admitted=N`。
