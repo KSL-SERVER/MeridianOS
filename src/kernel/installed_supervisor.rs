@@ -178,7 +178,35 @@ pub extern "C" fn os_process_boot_stop_v1() -> bool {
     console(false, |b| b.status == READY) && supervise(true) == STOPPING
 }
 
+// The first failed hold can mask an independent missing provider.
+// Only static table-presence labels may leave the guard, never service
+// output, an identity, a lease or any provider data. No readiness claim.
+fn failed_tables(b: &Book) -> Option<&'static core::ffi::CStr> {
+    if !b.frozen || !b.installed || !b.attempted || b.group.is_some() ||
+        b.jobs.iter().any(Option::is_some) || !matches!(b.status, NO_CONSOLE | NO_CREDENTIALS) {
+        return None;
+    }
+    match (b.terminal.is_some(), b.credentials.is_some()) {
+        // A credential failure cannot precede the terminal hold.
+        (false, _) if b.status == NO_CREDENTIALS => None,
+        (false, false) => Some(c"INSTALLED: registered provider tables: none\n"),
+        (true, false) => Some(c"INSTALLED: registered provider tables: terminal\n"),
+        (false, true) => Some(c"INSTALLED: registered provider tables: credentials\n"),
+        (true, true) => Some(c"INSTALLED: registered provider tables: terminal credentials\n"),
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn os_process_boot_revoke_v1() {
-    console((), |b| { b.frozen = true; b.attempted = true; b.retire(); });
+    let report = console(None, |b| {
+        let report = failed_tables(b);
+        b.frozen = true;
+        b.attempted = true;
+        b.retire();
+        report
+    });
+    if let Some(line) = report {
+        extern "C" { fn os_log(text: *const core::ffi::c_char); }
+        unsafe { os_log(line.as_ptr()); }
+    }
 }
