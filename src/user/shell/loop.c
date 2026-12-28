@@ -144,6 +144,8 @@ uint32_t msh_start_output_v1(Session *s, const struct msh_ops_v1 *ops,
 }
 #endif
 
+/* Share the error path so additional reply checks need no extra code page. */
+__attribute__((noinline))
 static void fail(Session *s, uint32_t code, uint32_t problem, uint64_t detail)
 {
     s->command.code = code;
@@ -254,6 +256,13 @@ static int literal_builtin(const Session *s)
     return 1;
 }
 
+/* D-028 v1: only a defined nonzero status with no payload describes
+ * an operation error. Check both full register values before reporting it. */
+static int valid_error(Reply r)
+{
+    return r.status && r.status <= MERIDIAN_NATIVE_RETRY_V1 && !r.value;
+}
+
 static void write_output(Session *s, size_t n)
 {
     const uint64_t out = s->writer ? s->writer : s->streams.output;
@@ -264,7 +273,8 @@ static void write_output(Session *s, size_t n)
         Reply r = call(s, MERIDIAN_NATIVE_WRITE_V1, out, (uintptr_t)(buf + pos),
                        size, MERIDIAN_NATIVE_FOREVER_V1);
         if (r.status || !r.value || r.value > size) {
-            fail(s, 1, r.status ? MSH_WRITE_V1 : MSH_PROTOCOL_V1, r.status);
+            if (valid_error(r)) fail(s, 1, MSH_WRITE_V1, r.status);
+            else fail(s, 125, MSH_PROTOCOL_V1, 0);
             return;
         }
         pos += r.value;
@@ -366,7 +376,7 @@ static void uptime(Session *s, struct target t)
     return;
 
 bad_reply:
-    if (!r.status || r.value || r.status > MERIDIAN_NATIVE_RETRY_V1) {
+    if (!valid_error(r)) {
         fail(s, 125, MSH_PROTOCOL_V1, 0);
         return;
     }
@@ -593,7 +603,7 @@ static void finish(Session *s)
 static uint64_t pending_error(Reply r, uint64_t terminal)
 {
     if (!r.status) return 0;
-    if (r.value || r.status > MERIDIAN_NATIVE_RETRY_V1) return MERIDIAN_NATIVE_INVALID_V1;
+    if (!valid_error(r)) return MERIDIAN_NATIVE_INVALID_V1;
     return r.status == terminal ? 0 : r.status;
 }
 
@@ -690,7 +700,7 @@ Stop msh_run_v1(Session *s, uint32_t read_budget)
                        1, MERIDIAN_NATIVE_FOREVER_V1);
         if (r.status || r.value > 1)
             return (Stop){MSH_INPUT_V1, s->last,
-                          r.status ? r.status : MERIDIAN_NATIVE_INVALID_V1};
+                          valid_error(r) ? r.status : MERIDIAN_NATIVE_INVALID_V1};
         if (!r.value) {
             s->eof = 1;
             if (!s->used && !s->overflow) break;
