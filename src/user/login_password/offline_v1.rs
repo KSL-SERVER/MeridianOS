@@ -14,6 +14,9 @@ use meridian_slot::ordered::{
     audit::Source, Binding as Lease, Error, Exclusive, Step,
 };
 
+#[path = "revision_v1.rs"]
+pub mod revision_v1;
+
 fn mounted(m: Mount, id: Lease) -> bool {
     m.view_generation.get() == id.view && m.mount_generation.get() == id.mount
         && m.volume.partuuid == id.partuuid && m.volume.fs_uuid == id.fs_uuid
