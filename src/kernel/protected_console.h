@@ -85,6 +85,15 @@ uint32_t os_console_capture_v1(const struct os_console_lease_v1 *, uint64_t requ
                               uint64_t deadline, uint8_t name[24]);
 bool os_console_submit_v1(const struct os_console_lease_v1 *, uint64_t request);
 
+/* INSTALLED_TRUST_RDSEED only. The trusted credential owner supplies a
+ * stable private copy of the exact submitted binding (no session yet)
+ * and a disjoint, resident, exclusive 16-byte kernel slot. Permanent
+ * console only, no guard. Never a user pointer, callback, worker or log.
+ * At most one draw for this request. Failure clears the slot and forbids
+ * use. Revalidate before consumption; cancel on any failure and wipe on
+ * every exit. Neither a successful draw nor a claim authenticates. */
+bool os_console_login_random_v1(const struct os_console_binding_v1 *, uint8_t out[16]);
+
 /* Login owner only. claim: post-redemption, leader and pty still zero.
  * commit: same reservation, now with actual leader and new LINE_ECHO
  * pair. Both are console-only. bound validates the exact current phase;

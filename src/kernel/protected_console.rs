@@ -99,7 +99,12 @@ fn service(id: Identity, digest: [u8; 32]) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Phase { Off, Held, Idle, Name, Secret, Ready, Captured, Submitted, Claimed, Pty, Detached, Lost }
+enum Phase {
+    Off, Held, Idle, Name, Secret, Ready, Captured, Submitted, Claimed, Pty, Detached, Lost,
+    #[cfg(os_installed_login_random)] Drawing,
+    #[cfg(os_installed_login_random)] Generating,
+    #[cfg(os_installed_login_random)] Drawn,
+}
 use Phase::*;
 
 // Never copy this storage to another phase, the process ledger, a PTY
@@ -381,11 +386,75 @@ pub extern "C" fn os_console_submit_v1(lease: Option<&Lease>, request: u64) -> b
     }).is_some()
 }
 
+#[cfg(os_installed_login_random)]
+mod login_random {
+    use super::*;
+
+    extern "C" {
+        fn os_process_boot_login_live_v1(init: &Identity, worker: &Identity, terminal: u64) -> bool;
+        fn os_installed_borrow_login_random_v1(binding: &Binding, out: *mut u8) -> bool;
+    }
+
+    // Never hold the console borrow over process checks, module calls
+    // or the actual generator. Only the same approved pending request can
+    // spend the reservation, even if generation or release then fails.
+    #[no_mangle]
+    pub extern "C" fn os_console_consume_draw_v1(binding: Option<&Binding>) -> bool {
+        supervisor(|s| {
+            if s.phase != Drawing || binding? != &s.binding || !s.owner() || !s.approved() {
+                return None;
+            }
+            s.phase = Generating;
+            Some(())
+        }).is_some()
+    }
+
+    #[no_mangle]
+    pub extern "C" fn os_console_login_random_v1(binding: Option<&Binding>,
+                                                 out: Option<&mut [u8; 16]>) -> bool {
+        let Some(out) = out else { return false; };
+        unsafe { ptr::write_volatile(out, [0; 16]); }
+        let Some(b) = binding else { return false; };
+        let l = &b.lease;
+        let live = || unsafe {
+            os_scheduler_service_context_v1() &&
+                os_process_boot_login_live_v1(&l.init, &l.logind, l.terminal)
+        };
+        if !live() || supervisor(|s| {
+            if s.phase != Submitted || b != &s.binding || !s.owner() || !s.approved() {
+                return None;
+            }
+            s.phase = Drawing;
+            Some(())
+        }).is_none() { return false; }
+
+        let mut staged = [0; 16];
+        let ok = unsafe { os_installed_borrow_login_random_v1(b, staged.as_mut_ptr()) } &&
+            staged != [0; 16] && staged != [0xff; 16] && live();
+        let delivered = supervisor(|s| {
+            if b != &s.binding || !s.owner() || !matches!(s.phase, Drawing | Generating) {
+                return None;
+            }
+            if !ok || s.phase != Generating { s.retire(Idle); return None; }
+            if !s.approved() { return None; }
+            *out = staged;
+            s.phase = Drawn;
+            Some(())
+        }).is_some();
+        unsafe { ptr::write_volatile(&mut staged, [0; 16]); }
+        delivered
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn os_console_claim_v1(binding: Option<&Binding>) -> bool {
     guarded(|s| {
         let b = *binding?;
-        if !s.owner() || !s.approved() || s.phase != Submitted || b.session <= s.last_session ||
+        #[cfg(os_installed_login_random)]
+        let required = Drawn;
+        #[cfg(not(os_installed_login_random))]
+        let required = Submitted;
+        if !s.owner() || !s.approved() || s.phase != required || b.session <= s.last_session ||
             b != (Binding { session: b.session, ..s.binding }) { return None; }
         s.last_session = b.session;
         s.binding = b;

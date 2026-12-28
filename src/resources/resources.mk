@@ -146,6 +146,16 @@ endif
 else ifneq ($(INSTALLED_LOGIN_FILES),0)
 $(error INSTALLED_LOGIN_FILES must be 0 or 1)
 endif
+# Trust for this isolated deployment is independent of the maintenance
+# catalog. Neither the medium nor the CPU can select it on its own.
+INSTALLED_TRUST_RDSEED ?= 0
+ifeq ($(INSTALLED_TRUST_RDSEED),1)
+ifneq ($(INSTALLED_LOGIN_FILES)$(PROTECTED_CONSOLE),11)
+$(error INSTALLED_TRUST_RDSEED=1 requires INSTALLED_LOGIN_FILES=1 and PROTECTED_CONSOLE=1)
+endif
+else ifneq ($(INSTALLED_TRUST_RDSEED),0)
+$(error INSTALLED_TRUST_RDSEED must be 0 or 1)
+endif
 .PHONY: installed-root-tool installed-root-base installed-root-programs
 installed-root-tool: $(MRD_INSTALL)/mrd-installed-root
 installed-root-base: $(MRD_INSTALL)/kernel.base
@@ -387,6 +397,15 @@ $(MRD_BOOT)/space.obj: src/kernel/user_space.rs src/kernel/init_values.rs \
 endif
 endif
 MRD_BOOT_HASH := $(addprefix $(BUILD)/obj/src/vendor/bearssl/,dec32be.c.obj enc32be.c.obj sha2small.c.obj notice.S.obj)
+ifeq ($(INSTALLED_TRUST_RDSEED),1)
+# Use the existing HAL, policy and licensed library once. The C and
+# Rust consumers are already rebuilt on both profile edges.
+MRD_BOOT_HASH += $(addprefix $(BUILD)/obj/src/vendor/bearssl/,hmac.c.obj hmac_drbg.c.obj) \
+    $(addprefix $(BUILD)/obj/src/,arch/x86_64/entropy.c.obj kernel/random_drbg.c.obj kernel/random.rs.obj)
+$(MRD_BOOT)/modules.obj: private CFLAGS += -DOS_INSTALLED_TRUST_RDSEED=1
+$(MRD_BOOT)/process.obj: private MRD_INIT_RUST += --cfg os_installed_login_random
+$(MRD_BOOT)/protected-console.obj: private RUST_KERNEL_FLAGS += --cfg os_installed_login_random
+endif
 DEPS += $(MRD_BOOT_C:.obj=.d) $(MRD_BOOT_HASH:.obj=.d)
 $(MRD_BOOT)/main.obj: src/boot/installed/main.c $(VERSION_HEADER) $(if $(filter 1,$(EXT4_PROBE)),mrd-program-force)
 $(MRD_BOOT)/reader.obj: src/boot/installed/reader.c $(VERSION_HEADER)

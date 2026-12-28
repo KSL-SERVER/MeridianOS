@@ -72,6 +72,30 @@ pub unsafe extern "C" fn os_process_boot_credentials_v1(c: Credentials) -> bool 
     })
 }
 
+// A file preflight is not sufficient. Recheck the actual ready group
+// outside the console borrow: the ledger itself calls the terminal and
+// credential owners. Neither a submitted request nor a seed grants READY.
+#[cfg(os_installed_login_random)]
+#[no_mangle]
+pub extern "C" fn os_process_boot_login_live_v1(init: Option<&Identity>, worker: Option<&Identity>,
+                                                 terminal: u64) -> bool {
+    let (Some(init), Some(worker)) = (init, worker) else { return false; };
+    let Some(mut guard) = Guard::enter() else { return false; };
+    if !guard.supervisor || terminal == 0 ||
+       !unsafe { os_installed_storage_committed_v1(init.epoch) } { return false; }
+    let Some(l) = ready_login(guard.store()) else { return false; };
+    if *init != l.init || *worker != l.worker { return false; }
+    access(false, |b| {
+        if !b.installed || b.status != READY || !b.job(2).is_some_and(|j|
+            j.committed && j.grant.init == l.init && j.grant.worker == l.worker) { return false; }
+        b.group.as_ref().is_some_and(|g| {
+            let s = &g.security.scope;
+            s.terminal == terminal && s.root == l.root && s.home == l.home &&
+                s.input == l.input && s.output == l.output && s.error == l.error
+        })
+    })
+}
+
 // Terminal and credential owners are separate: a hold alone cannot
 // authenticate. Drop rolls back even during partial startup; the last
 // user of a logind binding is detached before its terminal is released.

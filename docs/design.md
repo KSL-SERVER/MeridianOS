@@ -200,7 +200,7 @@ CRC 只检错，不认证来源；文件内容本身没有 CRC，事后身份核
 
 #### 静态随机数服务
 
-`OS_MOD_RANDOM` 仅在 `TRUST_RDSEED=1` 时编入。信任由部署者选择，不能从 CPUID、时间或开机事件推断。默认不发布接口。启用后 [x86-64 HAL](../src/arch/x86_64/entropy.c) 先确认存在基本叶 7 及其子叶 0 的 EBX 位 18，再使用 64 位 RDSEED，每字至多尝试 32 次，只收 CF=1 的值。没有回退到 RDRAND 或其他替代源。参见 [Intel DRNG 指南](https://www.intel.com/content/www/us/en/developer/articles/guide/intel-digital-random-number-generator-drng-software-implementation-guide.html)。
+维护档的 `OS_MOD_RANDOM` 仅在 `TRUST_RDSEED=1` 时编入。[部署档的请求专用表](installed-system.md#受保护请求的一次随机取样)另行显式选用，不开放通用取数。信任由部署者选择，不能从 CPUID、时间或开机事件推断。默认不发布接口。启用后 [x86-64 HAL](../src/arch/x86_64/entropy.c) 先确认存在基本叶 7 及其子叶 0 的 EBX 位 18，再使用 64 位 RDSEED，每字至多尝试 32 次，只收 CF=1 的值。没有回退到 RDRAND 或其他替代源。参见 [Intel DRNG 指南](https://www.intel.com/content/www/us/en/developer/articles/guide/intel-digital-random-number-generator-drng-software-implementation-guide.html)。
 
 [内核策略](../src/kernel/random.rs) 首次取 32 字节熵输入和 16 字节 nonce，此后每完成 256 次请求，下一次输出前须以 32 字节重播种。每批另取一个比较字，不作种子。批内遇零、全一或重复字，或连续两批比较字相同，均拒绝本批。这只排除部分明显异常，不测量熵，也不能检测虚拟机克隆或快照回滚。生成器采用 [BearSSL 0.6](../src/vendor/bearssl/README.md) 的 HMAC_DRBG/SHA-256，使用 [SP 800-90A Rev. 1](https://csrc.nist.gov/pubs/sp/800/90/a/r1/final) 中无附加输入的路径；不声称经过认证。
 

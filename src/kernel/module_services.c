@@ -2140,6 +2140,50 @@ static const char *check_system(const char *key, uint32_t length,
     return result.error;
 }
 
+#if OS_INSTALLED_TRUST_RDSEED
+#if !OS_INSTALLED_FIRST || !OS_NATIVE_STREAMS || defined(OS_LIVE_MEDIA)
+#error "installed login randomness requires the protected deployment catalog"
+#endif
+#include "protected_console.h"
+#include "random.h"
+
+/* Private ID and table, not OS_MOD_RANDOM. Even a borrowed table cannot
+ * serve a generic fill, a worker or another request. Never log samples. */
+enum { LOGIN_RANDOM = 0x4d524e47 };
+struct login_random_v1 {
+    struct os_module_iface_v1 abi;
+    bool (*draw)(const struct os_console_binding_v1 *, uint8_t [16]);
+};
+extern bool os_console_consume_draw_v1(const struct os_console_binding_v1 *);
+
+static bool login_random_init(void *arg, const struct os_module_iface_v1 *const *deps, size_t count) {
+    (void)arg; (void)deps; (void)count;
+    return os_random_start_v1() == OS_RANDOM_READY;
+}
+
+static void login_random_fini(void *arg) {
+    (void)arg;
+    os_random_stop_v1();
+}
+
+static bool login_draw(const struct os_console_binding_v1 *binding, uint8_t out[16]) {
+    return os_console_consume_draw_v1(binding) && os_random_fill_v1(out, 16);
+}
+
+static const struct login_random_v1 login_random = { ABI(login_random_v1), login_draw };
+
+/* Only the console owns this unpublished staging slot. Its final guard
+ * revalidates the request after release and erases the slot on all paths. */
+bool os_installed_borrow_login_random_v1(const struct os_console_binding_v1 *binding, uint8_t out[16]) {
+    struct os_module_ref_v1 ref;
+    if (!binding || !out || !os_scheduler_service_context_v1() ||
+        os_module_acquire_v1(LOGIN_RANDOM, OS_MODULE_ABI_V1, sizeof login_random, &ref) != OS_MODULE_OK)
+        return false;
+    bool ok = ref.iface == &login_random.abi && login_random.draw(binding, out);
+    return os_module_release_v1(ref.token) == OS_MODULE_OK && ok;
+}
+#endif
+
 const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expected,
                                      struct os_installed_candidates_v1 *out) {
     if (!out || (uintptr_t)out % _Alignof(struct os_installed_candidates_v1)) return "invalid selection output";
@@ -2168,6 +2212,9 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
     static const struct os_module_desc_v1 catalog[] = {
 #if OS_INSTALLED_FIRST && OS_NATIVE_STREAMS
         DESC(OS_MOD_PTY, 0, 0, 0, terminal, os_pty_init_v1, os_pty_fini_v1, 0),
+#endif
+#if OS_INSTALLED_TRUST_RDSEED
+        DESC(LOGIN_RANDOM, 0, 0, 0, login_random, login_random_init, login_random_fini, 0),
 #endif
         DESC(OS_MOD_STORAGE, OS_MODULE_REQUIRED, 0, 0, devices, 0, 0, 0),
         DESC(OS_MOD_EXT4_PROBE, OS_MODULE_REQUIRED, probe_deps, COUNT(probe_deps),
