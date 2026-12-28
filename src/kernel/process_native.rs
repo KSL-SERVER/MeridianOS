@@ -186,6 +186,8 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     let command = r.command;
     let plan = unsafe { os_native_decode_v1(call) };
     if plan.status != wire::OK { return error(plan.status); }
+    #[cfg(os_installed_sleep)]
+    if plan.operation == wire::SLEEP_UNTIL && !command { return error(wire::UNAVAILABLE); }
     #[cfg(os_installed_monotonic)]
     if plan.operation == wire::MONOTONIC_NS && !monotonic_app(r) { return error(wire::UNAVAILABLE); }
     #[cfg(os_installed_hostname)]
@@ -218,6 +220,8 @@ fn dispatch(call: wire::Call, _gate: bool) -> wire::Reply {
     {
         use crate::native_sessions::pty::installed::command as program;
         if command && !program::active(&mut g) { return error(wire::DENIED); }
+        #[cfg(os_installed_sleep)]
+        if plan.operation == wire::SLEEP_UNTIL { return program::sleep(&mut g, plan.deadline); }
         #[cfg(os_installed_command_ipc)]
         if shell || command {
             use crate::native_sessions::pty::installed::ipc;

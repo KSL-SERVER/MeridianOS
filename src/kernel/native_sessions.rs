@@ -111,7 +111,12 @@ impl Ledger {
         self.installed.revoke(id);
         let mut changed = false;
         for slot in &mut self.slots {
-            if slot.original.session == id { *slot = EMPTY; changed = true; }
+            if slot.original.session == id {
+                #[cfg(os_installed_sleep)]
+                pty::installed::command::wake_sleep(slot.own.task);
+                *slot = EMPTY;
+                changed = true;
+            }
         }
         changed
     }

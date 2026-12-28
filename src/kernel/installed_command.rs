@@ -115,6 +115,34 @@ pub(crate) fn active(g: &mut Guard) -> bool {
         unsafe { os_user_space_command_live_v1(space, m.own.task, m.streams) }
 }
 
+// A separate queue identity: no PTY, IPC or process-WAIT wake can end
+// the sleep. The scheduler binds this key to the actual current task.
+#[cfg(os_installed_sleep)]
+static SLEEP_QUEUE: u8 = 13;
+
+#[cfg(os_installed_sleep)]
+pub(in crate::native_sessions) fn wake_sleep(task: u64) {
+    if task != 0 {
+        unsafe { crate::os_thread_wake_v1(task, ptr::addr_of!(SLEEP_QUEUE).cast(), true); }
+    }
+}
+
+#[cfg(os_installed_sleep)]
+pub(crate) fn sleep(g: &mut Guard, deadline: u64) -> wire::Reply {
+    // The dispatcher already verified the installed command role, actual
+    // active binding and hardware gate. Park holds the same guard but no
+    // ledger borrows. Expiry at entry or while parked is normal success.
+    let reason = unsafe { crate::os_thread_park_v1(ptr::addr_of!(SLEEP_QUEUE).cast(), deadline) };
+    let status = if !active(g) { wire::DENIED } else {
+        match reason {
+            crate::PARK_TIMEOUT => wire::OK,
+            crate::PARK_CANCEL => wire::CANCELLED,
+            _ => wire::IO,
+        }
+    };
+    wire::Reply { status: u64::from(status), value: 0 }
+}
+
 fn leader(g: &mut Guard) -> Option<(Member, Space)> {
     let m = super::super::current(g)?.member;
     let space = mapping(g, m.own, false)?;

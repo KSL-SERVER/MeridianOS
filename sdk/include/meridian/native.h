@@ -34,6 +34,9 @@ enum {
     /* Optional INFO bit 12. Selector in a, all other words zero.
      * Never use the result as a tick deadline or as wall time. */
     MERIDIAN_NATIVE_MONOTONIC_NS_V1 = 12,
+    /* Optional INFO bit 13. Finite absolute TICKS deadline in a, all
+     * other words zero. Waits only the calling task, no handle or target. */
+    MERIDIAN_NATIVE_SLEEP_UNTIL_V1 = 13,
 };
 
 enum {

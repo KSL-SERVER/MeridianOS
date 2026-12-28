@@ -25,6 +25,8 @@
 
 用原请求和对应回复调用 `meridian_native_unpack_ipc_v1(call, reply, &count)`（`count` 为 `uint32_t`）或 `reply.unpack_ipc(call)`。只返回成功的整条发送长度或收到的 1–64 B 前缀长度，不读取尾部。失败时两步都不改 C/C++ 输出，Rust 返回 `None`；不得继续使用旧值。检查原状态区分 AGAIN、TIMEOUT、CANCELLED、CLOSED 等；解码失败不表示消息未提交，不自动重试。
 
+可选 `SLEEP_UNTIL`（操作/INFO 位 13）只停泊受许可的当前前台子项。核对 INFO 位后，用原请求构造器（C/C++ `meridian_native_request_v1` 或 Rust `Call::new`）传有限的绝对 TICKS，余三项为零。可用 `deadline_after_ticks` 先从 TICKS 和正数跨度得到此值。零或过去时间立即成功，`UINT64_MAX` 非法，不用纳秒；成功回包为状态 0、值 0。没有任何句柄参数、跨任务操作或自动重试，不声明 INFO 位时不要发起。参见 [D-028](../docs/native-process.md#可选的前台子项自身睡眠)。
+
 ## x86-64 静态组件
 
 把下文三个示例分别保存为 `buffer.c`、`buffer.cpp`、`buffer.rs`。将 `SDK` 设为复制后目录的绝对路径。下列命令合并三个调用者；只用一种语言时，略去另两条编译命令和对应的链接输入。

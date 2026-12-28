@@ -239,6 +239,10 @@ pub(crate) fn operations(g: &mut Guard) -> u64 {
     if v.guard.bound().is_some_and(|r| process_native::monotonic_app(r)) {
         mask |= 1 << wire::MONOTONIC_NS;
     }
+    #[cfg(os_installed_sleep)]
+    if v.guard.bound().is_some_and(|r| r.command) {
+        mask |= 1 << wire::SLEEP_UNTIL;
+    }
     // Both ordinary and command-enabled installed leaders use this
     // INFO path. Support does not imply that a label was published.
     #[cfg(os_installed_hostname)]

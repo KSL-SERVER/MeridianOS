@@ -28,6 +28,9 @@ pub const MONOTONIC_NS: u32 = 12;
 pub const MONOTONIC_NOW: u64 = 0;         // ns since counter start
 pub const MONOTONIC_PERIOD_CEIL: u64 = 1; // ceil(ns/tick), not accuracy
 
+/// Optional INFO bit 13. Finite TICKS deadline in a, remaining words zero.
+pub const SLEEP_UNTIL: u32 = 13;
+
 pub const OK: u32 = 0;
 pub const VERSION: u32 = 1;
 pub const UNKNOWN: u32 = 2;

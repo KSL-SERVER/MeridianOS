@@ -49,6 +49,15 @@ override MRD_DEPLOYED_SHELL := $(BUILD)/native-mrdsh-command/mrdsh
 else ifneq ($(INSTALLED_COMMAND),0)
 $(error INSTALLED_COMMAND must be 0 or 1)
 endif
+# Same-task finite sleep for an already approved fixed foreground child.
+INSTALLED_SLEEP ?= 0
+ifeq ($(INSTALLED_SLEEP),1)
+ifneq ($(INSTALLED_COMMAND),1)
+$(error INSTALLED_SLEEP=1 requires INSTALLED_COMMAND=1)
+endif
+else ifneq ($(INSTALLED_SLEEP),0)
+$(error INSTALLED_SLEEP must be 0 or 1)
+endif
 INSTALLED_OUTPUT ?= 0
 ifeq ($(INSTALLED_OUTPUT),1)
 ifneq ($(INSTALLED_COMMAND)$(INSTALLED_AUTHORITY),11)
@@ -346,12 +355,13 @@ MRD_INIT_RUST := $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone
                  $(if $(filter 1,$(NATIVE_HANDLES)),--cfg os_native_handles) \
                  $(if $(filter 1,$(NATIVE_WAIT_IPC)),--cfg os_native_wait_ipc) \
                  $(if $(filter 1,$(NATIVE_STREAMS)),--cfg os_native_streams)
-ifneq ($(filter 1,$(INSTALLED_HOSTNAME) $(INSTALLED_MONOTONIC)),)
+ifneq ($(filter 1,$(INSTALLED_HOSTNAME) $(INSTALLED_MONOTONIC) $(INSTALLED_SLEEP)),)
 # Only the deployment codec and dispatcher share these options. Give
 # each combination its own object so in-place profile changes are safe.
 override MRD_QUERY_FLAGS := $(if $(filter 1,$(INSTALLED_HOSTNAME)),--cfg os_installed_hostname) \
-    $(if $(filter 1,$(INSTALLED_MONOTONIC)),--cfg os_installed_monotonic)
-override MRD_QUERY_ABI := $(MRD_BOOT)/$(if $(filter 1,$(INSTALLED_HOSTNAME)),hostname-)$(if $(filter 1,$(INSTALLED_MONOTONIC)),monotonic-)abi.obj
+    $(if $(filter 1,$(INSTALLED_MONOTONIC)),--cfg os_installed_monotonic) \
+    $(if $(filter 1,$(INSTALLED_SLEEP)),--cfg os_installed_sleep)
+override MRD_QUERY_ABI := $(MRD_BOOT)/$(if $(filter 1,$(INSTALLED_HOSTNAME)),hostname-)$(if $(filter 1,$(INSTALLED_MONOTONIC)),monotonic-)$(if $(filter 1,$(INSTALLED_SLEEP)),sleep-)abi.obj
 MRD_BOOT_REPLACED += $(BUILD)/obj/src/kernel/native_abi.rs.obj
 MRD_BOOT_SYSTEM += $(MRD_QUERY_ABI)
 $(MRD_BOOT)/process.obj: private MRD_INIT_RUST += $(MRD_QUERY_FLAGS)

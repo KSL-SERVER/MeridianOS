@@ -37,6 +37,12 @@ fn decode(call: Call) -> Result<Plan, u32> {
         EXIT => {
             if a > u32::MAX as u64 || b | c | d != 0 { return Err(INVALID); }
         }
+        #[cfg(os_installed_sleep)]
+        SLEEP_UNTIL => {
+            if a == FOREVER || b | c | d != 0 { return Err(INVALID); }
+            plan.deadline = a;
+            plan.subject = 0;
+        }
         WAIT => {
             if a == 0 || c | d != 0 { return Err(INVALID); }
             plan.deadline = b;
@@ -98,6 +104,8 @@ pub extern "C" fn os_native_reply_valid_v1(call: Call, reply: Reply) -> bool {
                                                   call.a == (HOSTNAME_BYTES / 8 - 1) as u64),
         WAIT => reply.unpack_wait().is_some(),
         CLOSE => value == 0,
+        #[cfg(os_installed_sleep)]
+        SLEEP_UNTIL => value == 0,
         READ => value <= call.c, // zero denotes EOF
         WRITE | RECV => (1..=call.c).contains(&value),
         SEND => value == call.c,
