@@ -80,7 +80,7 @@ fn check(data: &[u8], uuid: Guid, members: &[Member<'_>],
     } else { (LogState::Idle, 0) };
     #[cfg(not(mrd_offline_login))]
     let (state, spare) = (LogState::Idle, 0u32);
-    let limit = if spare == 0 { 20 } else { 22 };
+    let limit = if spare == 0 { ROOT_MAX } else { 22 };
     if members.len() > limit { return Err(Invalid); }
     let sb = super_for(first, BLOCKS * 8, false, state)?;
     if (sb.blocks, sb.inodes, sb.uuid) != (BLOCKS, INODES, uuid) { return Err(Identity); }
@@ -102,7 +102,7 @@ fn check(data: &[u8], uuid: Guid, members: &[Member<'_>],
     #[cfg(mrd_offline_login)]
     if spare != 0 && (11..sb.inodes).filter(|&bit| !allocated(ib, bit))
         .take(spare as usize).count() != spare as usize { return Err(TooSmall); }
-    const MAX: usize = if cfg!(mrd_offline_login) { 22 } else { 20 };
+    const MAX: usize = if cfg!(mrd_offline_login) && ROOT_MAX < 22 { 22 } else { ROOT_MAX };
     let mut seen = [0u32; MAX];
     let mut extents = [0u8; (BLOCKS / 8) as usize];
     let mut accounted = sb.table_end;
@@ -175,11 +175,34 @@ fn check(data: &[u8], uuid: Guid, members: &[Member<'_>],
 }
 
 pub fn matches(data: &[u8], uuid: [u8; 16], members: &[Member<'_>]) -> bool {
+    #[cfg(mrd_offline_dirs)]
+    if !target_shape(members) { return false; }
     check(data, uuid, members, #[cfg(mrd_offline_login)] None).is_ok()
 }
 
 // A separate read-only HOME is its own volume. No receiver member or
 // automatic directory belongs there, not even another /home.
 pub fn empty_home(data: &[u8], uuid: [u8; 16]) -> bool {
-    matches(data, uuid, &[Member { path: "/", mode: 0o755, body: None }])
+    #[cfg(not(mrd_offline_dirs))]
+    return matches(data, uuid, &[Member { path: "/", mode: 0o755, body: None }]);
+    #[cfg(mrd_offline_dirs)]
+    check(data, uuid, &[Member { path: "/", mode: 0o755, body: None }],
+        #[cfg(mrd_offline_login)] None).is_ok()
+}
+
+#[cfg(mrd_offline_dirs)]
+pub const SYSTEM_DIRS: [&str; 6] = ["/usr/bin", "/usr/lib", "/var", "/mnt", "/media", "/opt"];
+#[cfg(mrd_offline_dirs)]
+const ROOT_MAX: usize = 20 + SYSTEM_DIRS.len();
+#[cfg(not(mrd_offline_dirs))]
+const ROOT_MAX: usize = 20;
+
+// This build has exactly one target shape, never an optional subset.
+// The parent-first walk and exact child counts in check() also prove
+// that none of these final six directories can contain hidden entries.
+#[cfg(mrd_offline_dirs)]
+fn target_shape(members: &[Member<'_>]) -> bool {
+    let Some(base) = members.len().checked_sub(SYSTEM_DIRS.len()) else { return false };
+    matches!(base, 19 | 20) && members[base..].iter().zip(SYSTEM_DIRS)
+        .all(|(m, path)| m.path == path && m.mode == 0o755 && m.body.is_none())
 }

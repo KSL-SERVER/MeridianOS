@@ -178,7 +178,12 @@ pub(super) fn target_layout(separate_home: bool) -> io::Result<Vec<u8>> {
     use std::io::Write;
     let mut rows = Vec::new();
     let roots = LAYOUT.len() + 3 + usize::from(cfg!(os_installed_command));
+    #[cfg(not(mrd_offline_dirs))]
     writeln!(rows, "MRD-TARGET-LAYOUT\t1\tHOME={}\tROOT={roots}", u8::from(separate_home))?;
+    #[cfg(mrd_offline_dirs)] {
+        writeln!(rows, "MRD-TARGET-LAYOUT\t2\tHOME={}\tROOT={}", u8::from(separate_home),
+            roots + meridian_root_probe::root_readback::SYSTEM_DIRS.len())?;
+    }
     // Never make the complete A layout a prefix of B.
     if separate_home { rows.extend_from_slice(b"HOME\tdir\t0755\t.\n"); }
     let mut root = |path: &'static str, mode: u16, directory: bool| {
@@ -197,6 +202,8 @@ pub(super) fn target_layout(separate_home: bool) -> io::Result<Vec<u8>> {
     root("/bin/mrdargs", 0o555, false)?;
     root("/home", 0o755, true)?;
     root("/root", 0o700, true)?;
+    #[cfg(mrd_offline_dirs)]
+    for path in meridian_root_probe::root_readback::SYSTEM_DIRS { root(path, 0o755, true)?; }
     Ok(rows)
 }
 

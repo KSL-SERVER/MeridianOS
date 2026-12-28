@@ -350,7 +350,17 @@ pub(super) fn publish(root: Volume, home: Option<Volume>, files: &[Vec<u8>],
     require(disk.is_some() || home.is_none(), "a separate HOME requires a full B carrier")?;
     let carrier = disk.map(|(ids, pe)| Carrier::new(ids, root, home, pe)).transpose()?;
     let entries = layout(files, canonical)?;
+    #[cfg(mrd_offline_dirs)]
+    let entries = with_system_dirs(entries);
     materialize(root.fs_uuid, &entries, carrier.as_ref())
+}
+
+// These are empty directories on a new ROOT only. They are never
+// members of the receiver, MRDSYS, a login sample or a separate HOME.
+#[cfg(mrd_offline_dirs)]
+fn with_system_dirs(mut entries: Vec<Member<'_>>) -> Vec<Member<'_>> {
+    entries.extend(root_readback::SYSTEM_DIRS.map(|path| Member { path, mode: 0o755, body: None }));
+    entries
 }
 
 fn layout<'a>(files: &'a [Vec<u8>], canonical: &'a [u8; SIZE]) -> io::Result<Vec<Member<'a>>> {
