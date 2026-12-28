@@ -493,7 +493,7 @@ make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 \
 
 **仅靠这组开关不能取得来宾样本。** 构建和静态格式检查通过不等于取得独立部署核准。当前 `main` 的[部署入口](../src/boot/installed/main.c)未接入 `os_process_boot_credentials_v1`；即使另行核准交付，缺少[独占终端或受信认证后端](#部署授权与监督)时仍无法发布 init，不能据此测试挂载服务首读。
 
-[观测器](../src/kernel/installed_mount_trace.rs)仅跟踪挂载服务的 160 B 绑定和随后第一条 184 B 观察，各有独立期限。不跟踪 READY、周期读、设备服务或登录；不授予权限，也不注册凭据来源。只有 init 失败且已排空时，才可能追加一行 `INSTALLED QA: first mount`，后接八个十进制字段：
+[观测器](../src/kernel/installed_mount_trace.rs)默认只跟踪挂载服务的 160 B 绑定和随后第一条 184 B 观察，各有独立期限。首读观测器不跟踪 READY、周期读、设备服务或登录；不授予权限，也不注册凭据来源。只有 init 失败且已排空时，才可能追加一行 `INSTALLED QA: first mount`，后接八个十进制字段：
 
 | 字段 | 含义 |
 |---|---|
@@ -512,7 +512,7 @@ make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 \
 
 ##### 判断超时发生在哪次读取
 
-先区分构建和轮次。[旧双固件记录](https://github.com/SDCOM-0415/MeridianOS-archive/blob/9ca3e8a0ee89117e565ce655e7b32cdad5e1ffbe/stage3/92ca1df3ca5c62110c02259aabcbc8b4d4882227/login-runtime-preview/IO-SPAN.md)的 `later 52` 出自未合入树 `66cba57`：两项存储服务已通过首次交换，挂载服务的**周期 READ** 在第一次 pending 复核时到期。旧十列的 `op=4` 指这次后续读取，`io` 是时长桶，不是上表的通知分类。[另一轮 Legacy](https://github.com/SDCOM-0415/MeridianOS-archive/blob/924086caac14d650dc4a037efbe57f6e7e4ac754/stage3/ea20b2188cb8bc793cb8447d9075864759831905/login-runtime-preview/ULTRA-LEGACY-INPUT-GATE.md) 的 `81 62 0 53` 则是首条 READ 在第二次 pending 复核时到期。不能把旧阶段码或列号套用到当前八字段；当前观测器在首读成功且下一次 TICKS 正常后关闭，捕获不到 `later 52`。
+先区分构建和轮次。[旧双固件记录](https://github.com/SDCOM-0415/MeridianOS-archive/blob/9ca3e8a0ee89117e565ce655e7b32cdad5e1ffbe/stage3/92ca1df3ca5c62110c02259aabcbc8b4d4882227/login-runtime-preview/IO-SPAN.md)的 `later 52` 出自未合入树 `66cba57`：两项存储服务已通过首次交换，挂载服务的**周期 READ** 在第一次 pending 复核时到期。旧十列的 `op=4` 指这次后续读取，`io` 是时长桶，不是上表的通知分类。[另一轮 Legacy](https://github.com/SDCOM-0415/MeridianOS-archive/blob/924086caac14d650dc4a037efbe57f6e7e4ac754/stage3/ea20b2188cb8bc793cb8447d9075864759831905/login-runtime-preview/ULTRA-LEGACY-INPUT-GATE.md) 的 `81 62 0 53` 则是首条 READ 在第二次 pending 复核时到期。不能把旧阶段码或列号套用到当前八字段；首读观测器在首读成功且下一次 TICKS 正常后关闭，不能用首读行判断 `later 52`。
 
 对同一获准构建、同一启动，先核对根卷布局、五个程序及 init 发布。[启动拒绝](https://github.com/SDCOM-0415/MeridianOS-archive/blob/b7559399bbaa1360e8d57e632a9452306a23ff86/stage3/4f962fad0e1fb45389f66591985109b15aaf685e/installed-service-admission/REPORT.md)中的 `init not published` 表示未进入服务循环，不能归为挂载超时。实际发布 init、按序启动并授权 mountd 后，才可按以下顺序判读失败行（[宿主时序对照与源码推导](https://github.com/SDCOM-0415/MeridianOS-archive/blob/05ff5932687ade6748695489e24282b2c2640350/stage3/c5b4e1b4ffb6e1016bae0a74c603a7f40354c278/mount-first-read-timing/HOST.md)不是来宾实测）：
 
@@ -524,6 +524,14 @@ make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 \
 | `op=2, cause=1, io≠0`，`step=7` 或 `8` | 采样已返回。前者在第二次 pending 到期，后者在代理的第二次 READ 时钟检查到期。采样返回本身不保证成功。 |
 
 同轮保留 `first mount` 原行、实际出现的 `mount split`、init 退出原因和退出码。`init` 退出码 9 只表示未确认就绪；[存储服务](../src/user/storage_services/service.c)退出码 6 也可能来自时钟复核。定位周期读另需同代的角色、阶段、是否已就绪和该次采样边界；缺少这些观测时只报未定位，不把首读的分段外推给后续读取。
+
+##### 周期读取的超时边界
+
+`INSTALLED_MOUNT_PERIODIC_TRACE=1` 默认关闭，须同时启用 `INSTALLED_MOUNT_TRACE=1`；该配置必须单独核准并生成自己的工具与封装，不能复用首读档的交付凭据。保留原有首读输出。只有首读成功且紧跟的 TICKS 正常返回，才把之后同一挂载服务的 READ 另外观察；这不证明 init 已收到就绪。
+
+只有这次周期 READ 实际返回 TIMEOUT，且 init 失败并排空后，才输出一次 `INSTALLED QA: periodic mount timeout <step>`。1 是入队前，4/5 是采样前的首轮 pending/代理复核，7/8 是采样返回后的第二轮 pending/代理复核，0 表示不能分类。采样返回不一定成功；这行既不表示设备曾收到读盘通知，也不能归因磁盘延迟或调度耗时。它不覆盖 READ 回复后用户态的时钟失败，没有标记不等于通过。
+
+新档不读取额外时钟、不新增磁盘 I/O 或重试，不记录数据、对象标识或时间；原逻辑仍决定进程及请求行为。额外条件和标记仍可能扰动临界时序。仅使用已发布且核准的同次启动、同代服务证据进行判断。
 
 #### 登录映像借用与挂载周期观察
 

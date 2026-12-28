@@ -14,6 +14,13 @@ const SECOND: u8 = 7;
 const APPLY: u8 = 8;
 const REPLY: u8 = 9;
 
+#[cfg(os_installed_mount_periodic_trace)]
+const PERIODIC: u8 = 3;
+#[cfg(os_installed_mount_periodic_trace)]
+const AFTER_FIRST_READ: u8 = PERIODIC;
+#[cfg(not(os_installed_mount_periodic_trace))]
+const AFTER_FIRST_READ: u8 = 0;
+
 static OP: AtomicU8 = AtomicU8::new(1); // BIND, first READ, then off
 static STEP: AtomicU8 = AtomicU8::new(0);
 static FAILURE: AtomicU8 = AtomicU8::new(0);
@@ -61,6 +68,8 @@ fn open() -> bool { OP.load(Relaxed) != 0 && FAILURE.load(Relaxed) == 0 }
 // and its return clock cannot be evidence about observation number one.
 pub(crate) fn clock(now: u64) {
     if !open() { return; }
+    #[cfg(os_installed_mount_periodic_trace)]
+    if OP.load(Relaxed) == PERIODIC { return; }
     if STEP.load(Relaxed) == REPLY {
         if now < LAST.load(Relaxed) || now >= END.load(Relaxed) { seal(3); return; }
         let bind = OP.load(Relaxed) == 1;
@@ -71,7 +80,7 @@ pub(crate) fn clock(now: u64) {
         POST.store(0,Relaxed);
         TO_TURN.store(0,Relaxed);
         TO_CHECK.store(0,Relaxed);
-        OP.store(if bind { 2 } else { 0 },Relaxed);
+        OP.store(if bind { 2 } else { AFTER_FIRST_READ },Relaxed);
         return;
     }
     if STEP.load(Relaxed) == 0 {
@@ -82,6 +91,12 @@ pub(crate) fn clock(now: u64) {
 
 pub(crate) fn admit(bind: bool, now: u64, end: u64) {
     if !open() || STEP.load(Relaxed) != 0 || bind != (OP.load(Relaxed) == 1) { return; }
+    #[cfg(os_installed_mount_periodic_trace)]
+    if OP.load(Relaxed) == PERIODIC {
+        END.store(end,Relaxed);
+        STEP.store(ADMISSION,Relaxed);
+        return;
+    }
     let spent = if CLOCKED.load(Relaxed) { bucket(LAST.load(Relaxed),now) } else { 0 };
     SPENT.store(spent,Relaxed);
     LAST.store(now,Relaxed);
@@ -94,6 +109,8 @@ pub(crate) fn admit(bind: bool, now: u64, end: u64) {
 pub(crate) enum Turn { Untracked, Waiting, Missing, At(u64), Uncertain }
 
 pub(crate) fn queued() -> Turn {
+    #[cfg(os_installed_mount_periodic_trace)]
+    if OP.load(Relaxed) == PERIODIC { return Turn::Untracked; }
     if !open() || STEP.load(Relaxed) != ADMISSION { return Turn::Untracked; }
     STEP.store(SLOT,Relaxed);
     Turn::Waiting
@@ -148,6 +165,8 @@ pub(crate) fn another() {
 pub(crate) fn checking() {
     if !open() { return; }
     match STEP.load(Relaxed) {
+        #[cfg(os_installed_mount_periodic_trace)]
+        ADMISSION if OP.load(Relaxed) == PERIODIC => STEP.store(FIRST,Relaxed),
         PARK => STEP.store(FIRST,Relaxed),
         SAMPLE => STEP.store(SECOND,Relaxed),
         _ => (),
@@ -158,6 +177,11 @@ pub(crate) fn checked(now: u64, turn: Turn) {
     let passed = now < END.load(Relaxed);
     match STEP.load(Relaxed) {
         FIRST => {
+            #[cfg(os_installed_mount_periodic_trace)]
+            if OP.load(Relaxed) == PERIODIC {
+                if passed { STEP.store(APPROVE,Relaxed); }
+                return;
+            }
             let parked = WHEN.load(Relaxed);
             POST.store(bucket(parked,now),Relaxed);
             let (to_turn, to_check) = match turn {
@@ -185,8 +209,23 @@ pub extern "C" fn os_installed_mount_sample_v1(notice: u8, valid: bool) {
         STEP.store(SAMPLE,Relaxed);
     }
 }
+// Called only after the broker's synchronous periodic sample returns.
+#[cfg(os_installed_mount_periodic_trace)]
+#[no_mangle]
+pub extern "C" fn os_installed_mount_periodic_sampled_v1() {
+    if OP.load(Relaxed) == PERIODIC && open() && STEP.load(Relaxed) == APPROVE {
+        STEP.store(SAMPLE,Relaxed);
+    }
+}
+
 pub(crate) fn returned(status: u64) {
     if !open() || STEP.load(Relaxed) == 0 { return; }
+    #[cfg(os_installed_mount_periodic_trace)]
+    if OP.load(Relaxed) == PERIODIC {
+        if status == u64::from(crate::native_values::wire::TIMEOUT) { seal(1); }
+        else { STEP.store(0,Relaxed); END.store(0,Relaxed); }
+        return;
+    }
     if status == 0 { STEP.store(REPLY,Relaxed); }
     else { seal(if status == u64::from(crate::native_values::wire::TIMEOUT) { 1 } else { 2 }); }
 }
@@ -201,6 +240,23 @@ pub extern "C" fn os_installed_mount_failure_v1() {
         fn os_log_char(c: c_char);
     }
     if OP.load(Relaxed) == 0 || STEP.load(Relaxed) == 0 { clear_times(); return; }
+    #[cfg(os_installed_mount_periodic_trace)]
+    if OP.load(Relaxed) == PERIODIC {
+        if FAILURE.load(Relaxed) == 1 {
+            let step = match STEP.load(Relaxed) {
+                step @ (ADMISSION | FIRST | APPROVE | SECOND | APPLY) => step,
+                _ => 0,
+            };
+            unsafe {
+                os_log(c"INSTALLED QA: periodic mount timeout ".as_ptr());
+                os_log_uint(u64::from(step));
+                os_log_char(b'\n' as c_char);
+            }
+        }
+        OP.store(0,Relaxed);
+        clear_times();
+        return;
+    }
     if open() { seal(4); }
     unsafe {
         os_log(c"INSTALLED QA: first mount".as_ptr());

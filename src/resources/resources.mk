@@ -138,6 +138,16 @@ endif
 else ifneq ($(INSTALLED_MOUNT_TRACE),0)
 $(error INSTALLED_MOUNT_TRACE must be 0 or 1)
 endif
+# Separate opt-in: periodic READ timeout stage only, no device window.
+INSTALLED_MOUNT_PERIODIC_TRACE ?= 0
+ifeq ($(INSTALLED_MOUNT_PERIODIC_TRACE),1)
+ifneq ($(INSTALLED_MOUNT_TRACE),1)
+$(error INSTALLED_MOUNT_PERIODIC_TRACE=1 requires INSTALLED_MOUNT_TRACE=1)
+endif
+else ifneq ($(INSTALLED_MOUNT_PERIODIC_TRACE),0)
+$(error INSTALLED_MOUNT_PERIODIC_TRACE must be 0 or 1)
+endif
+
 INSTALLED_LOGIN_FILES ?= 0
 ifeq ($(INSTALLED_LOGIN_FILES),1)
 ifneq ($(INSTALLED_AUTHORITY),1)
@@ -388,6 +398,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
 	$(RUSTC) $(MRD_INIT_RUST) $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg os_installed_login_files) $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 1,$(INSTALLED_COMMAND_TRACE)),--cfg os_installed_command_trace) \
 	    $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),--cfg os_installed_mount_trace) \
+	    $(if $(filter 1,$(INSTALLED_MOUNT_PERIODIC_TRACE)),--cfg os_installed_mount_periodic_trace) \
 	    $(if $(filter 1,$(NATIVE_WAIT_DIAG)),--cfg os_native_wait_diag) \
 	    $(if $(filter 1,$(NATIVE_SESSIONS)),--cfg os_native_sessions) $< -o $@
 $(MRD_BOOT)/space.obj: src/kernel/user_space.rs src/kernel/init_values.rs \
@@ -433,6 +444,7 @@ $(MRD_BOOT)/reader.rs.obj: src/boot/installed/reader.rs src/boot/installed/selec
 	    $(if $(filter 1,$(INSTALLED_AUTHORITY)),--cfg os_installed_authority) \
 	    $(if $(filter 111,$(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS)),--cfg os_installed_broker) \
 	    $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),--cfg os_installed_mount_trace) \
+	    $(if $(filter 1,$(INSTALLED_MOUNT_PERIODIC_TRACE)),--cfg os_installed_mount_periodic_trace) \
 	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) $< -o $@
 
 ifeq ($(EXT4_PROBE)$(NATIVE_GATE)$(SERVICE_TASKS),111)

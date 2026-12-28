@@ -369,7 +369,7 @@ impl Registry {
             }
         };
 
-        // Only BIND and the first mount observation, not READY or later reads.
+        // The Virtio notification window covers only BIND and the first READ.
         #[cfg(os_installed_mount_trace)]
         let watch = request.role == MOUNT && matches!(request.op,BIND | READ) && fetch == Some(1);
         #[cfg(os_installed_mount_trace)]
@@ -378,6 +378,11 @@ impl Registry {
         #[cfg(os_installed_mount_trace)]
         if watch {
             unsafe { os_installed_mount_sample_v1(os_installed_mount_window_v1(false),sample.is_some()); }
+        }
+        #[cfg(os_installed_mount_periodic_trace)]
+        if request.role == MOUNT && request.op == READ && fetch.is_some_and(|seq| seq > 1) {
+            extern "C" { fn os_installed_mount_periodic_sampled_v1(); }
+            unsafe { os_installed_mount_periodic_sampled_v1(); }
         }
         let lost = sample.is_none() && fetch.is_some();
         let _hold = Hold::take();
