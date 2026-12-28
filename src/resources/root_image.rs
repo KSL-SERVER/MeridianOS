@@ -1,11 +1,11 @@
 // Publish only one new, private Linux host file. No device selection.
 // All names and permissions are built in: the verified plan contributes
-// the filesystem UUID, but never formatter arguments, paths or programs.
+// the filesystem UUIDs, but never formatter arguments, paths or programs.
 #[cfg(not(target_os = "linux"))]
 compile_error!("the offline root image receiver requires a Linux host");
 
-use super::uefi_image::{self, Carrier};
-use meridian_installed_root::system_manifest::{LAYOUT, MANIFEST_MODE, MANIFEST_PATH, SIZE};
+use super::uefi_image::{Carrier, Parameters};
+use meridian_installed_root::{Volume, system_manifest::{LAYOUT, MANIFEST_MODE, MANIFEST_PATH, SIZE}};
 use meridian_root_probe::root_readback::{self, Member, IMAGE_BYTES};
 use std::{
     fs::{self, File, Metadata, OpenOptions, Permissions},
@@ -19,6 +19,24 @@ const DISK: &str = "uefi.raw";
 const RAW: &str = ".root.ext4.work/carrier";
 const STAGE: &str = ".root.ext4.work";
 const TEMP: &str = ".root.ext4.work/volume";
+const HOME: &str = ".root.ext4.work/home";
+
+// The second filesystem cannot be populated from the system file list.
+#[derive(Clone, Copy)]
+enum Contents<'a> { Root(&'a [Member<'a>]), EmptyHome }
+
+impl Contents<'_> {
+    fn path(self) -> &'static str {
+        match self { Self::Root(_) => TEMP, Self::EmptyHome => HOME }
+    }
+
+    fn matches(self, data: &[u8], uuid: [u8; 16]) -> bool {
+        match self {
+            Self::Root(entries) => root_readback::matches(data, uuid, entries),
+            Self::EmptyHome => root_readback::empty_home(data, uuid),
+        }
+    }
+}
 
 fn require(ok: bool, message: &'static str) -> io::Result<()> {
     if ok { Ok(()) } else { Err(io::Error::other(message)) }
@@ -84,10 +102,11 @@ fn tool(name: &str) -> io::Result<Command> {
     Ok(cmd)
 }
 
-fn run(original: &Metadata, name: &str, args: &[&str], input: Option<&[u8]>) -> io::Result<()> {
+fn run(source: Contents<'_>, original: &Metadata, name: &str, args: &[&str], input: Option<&[u8]>) -> io::Result<()> {
     let mode = if name == "e2fsck" { 0o400 } else { 0o600 };
-    check_file(TEMP, original, mode, IMAGE_BYTES)?;
-    let mut child = tool(name)?.current_dir(STAGE).args(args).arg("volume")
+    check_file(source.path(), original, mode, IMAGE_BYTES)?;
+    let file = std::path::Path::new(source.path()).file_name().ok_or_else(|| io::Error::other("missing volume name"))?;
+    let mut child = tool(name)?.current_dir(STAGE).args(args).arg(file)
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     let sent = match (input, child.stdin.take()) {
@@ -98,7 +117,7 @@ fn run(original: &Metadata, name: &str, args: &[&str], input: Option<&[u8]>) -> 
     let status = child.wait()?;
     sent?;
     if !status.success() { return Err(io::Error::other(format!("{name}: root image rejected"))); }
-    check_file(TEMP, original, mode, IMAGE_BYTES)
+    check_file(source.path(), original, mode, IMAGE_BYTES)
 }
 
 // Minimal in-memory ustar stream for mke2fs -d -. Numeric IDs are zero;
@@ -138,34 +157,45 @@ fn archive(entries: &[Member<'_>]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn format(file: &File, original: &Metadata, uuid: [u8; 16], entries: &[Member<'_>]) -> io::Result<()> {
+fn format(file: &File, original: &Metadata, uuid: [u8; 16], source: Contents<'_>) -> io::Result<()> {
     let mut id = String::new();
     for (i, v) in uuid.iter().enumerate() {
         if matches!(i, 4 | 6 | 8 | 10) { id.push('-'); }
         id.push_str(&format!("{v:02x}"));
     }
     file.set_len(IMAGE_BYTES as u64)?;
-    run(original, "mke2fs", &["-q", "-t", "ext4", "-b", "4096", "-I", "256", "-N", "4096",
+    let mut args = vec!["-q", "-t", "ext4", "-b", "4096", "-I", "256", "-N", "4096",
         "-E", "root_owner=0:0,root_perms=0755,lazy_itable_init=0,nodiscard",
-        "-O", "none,filetype,extent,64bit,extra_isize,metadata_csum", "-U", &id, "-d", "-"],
-        Some(&archive(entries)?))?;
-    run(original, "debugfs", &["-w", "-R", "rmdir /lost+found"], None)?;
-    run(original, "debugfs", &["-w", "-R", "mkdir /home"], None)?;
+        "-O", "none,filetype,extent,64bit,extra_isize,metadata_csum", "-U", id.as_str()];
+    let input = match source {
+        Contents::Root(entries) => { args.extend(["-d", "-"]); Some(archive(entries)?) }
+        Contents::EmptyHome => None,
+    };
+    run(source, original, "mke2fs", &args, input.as_deref())?;
+    run(source, original, "debugfs", &["-w", "-R", "rmdir /lost+found"], None)?;
+    if matches!(source, Contents::Root(_)) {
+        run(source, original, "debugfs", &["-w", "-R", "mkdir /home"], None)?;
+    }
     file.set_permissions(Permissions::from_mode(0o400))?;
     file.sync_all()?;
-    run(original, "e2fsck", &["-fn"], None)
+    run(source, original, "e2fsck", &["-fn"], None)
 }
 
-fn readback(original: &Metadata, uuid: [u8; 16], entries: &[Member<'_>]) -> io::Result<Vec<u8>> {
-    let mut file = File::open(TEMP)?;
-    require(same_file(&file.metadata()?, original), "root image readback identity mismatch")?;
+fn prepare(owner: &Metadata, slot: &mut Option<Metadata>, uuid: [u8; 16], source: Contents<'_>) -> io::Result<Vec<u8>> {
+    let path = source.path();
+    let file = create(path, owner, slot)?;
+    let original = slot.as_ref().ok_or_else(|| io::Error::other("missing volume"))?;
+    format(&file, original, uuid, source)?;
+    drop(file);
+    let mut file = File::open(path)?;
+    require(same_file(&file.metadata()?, original), "filesystem readback identity mismatch")?;
     let mut data = Vec::new();
     data.try_reserve_exact(IMAGE_BYTES).map_err(io::Error::other)?;
     data.resize(IMAGE_BYTES, 0);
     file.read_exact(&mut data)?;
-    require(file.read(&mut [0])? == 0 && root_readback::matches(&data, uuid, entries),
-        "root image does not match the checked files and deployment profile")?;
-    check_file(TEMP, original, 0o400, IMAGE_BYTES)?;
+    require(file.read(&mut [0])? == 0 && source.matches(&data, uuid),
+        "filesystem does not match its expected contents and deployment profile")?;
+    check_file(path, original, 0o400, IMAGE_BYTES)?;
     Ok(data)
 }
 
@@ -180,34 +210,37 @@ fn create(path: &str, owner: &Metadata, slot: &mut Option<Metadata>) -> io::Resu
 
 fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>>) -> io::Result<()> {
     let owner = private_workspace()?;
-    let (target, bytes) = if disk.is_some() { (DISK, uefi_image::BYTES) } else { (FINAL, IMAGE_BYTES) };
+    let (target, bytes) = disk.map_or((FINAL, IMAGE_BYTES), |c| (DISK, c.bytes()));
+    if disk.and_then(Carrier::home_uuid).is_some() {
+        require(entries.iter().any(|m| m.path == "/home" && m.mode == 0o755 && m.body.is_none()) &&
+            !entries.iter().any(|m| m.path.starts_with("/home/")), "B requires an empty ROOT mount point")?;
+    }
     absent(target)?;
     fs::DirBuilder::new().mode(0o700).create(STAGE)?;
     let mut original = None;
+    let mut separate = None;
     let mut raw = None;
     let mut linked = false;
     let result = (|| {
         let stage = fs::symlink_metadata(STAGE)?;
         require(stage.is_dir() && stage.mode() & 0o7777 == 0o700 && stage.dev() == owner.dev() &&
             stage.uid() == owner.uid() && stage.gid() == owner.gid(), "invalid private staging directory")?;
-        let file = create(TEMP, &owner, &mut original)?;
-        let meta = original.as_ref().ok_or_else(|| io::Error::other("missing root image"))?;
-        format(&file, meta, uuid, entries)?;
-        drop(file);
-        let checked = readback(meta, uuid, entries)?;
-        // Publish one link only, never an intermediate ROOT. The optional
-        // carrier uses this checked buffer, not a path supplied by a caller.
+        let checked = prepare(&owner, &mut original, uuid, Contents::Root(entries))?;
+        // Publish one link only, never an intermediate ROOT or HOME.
+        // Use the checked buffers, not names supplied by a caller.
         if let Some(carrier) = disk {
+            let home = carrier.home_uuid().map(|id|
+                prepare(&owner, &mut separate, id, Contents::EmptyHome)).transpose()?;
             let mut out = create(RAW, &owner, &mut raw)?;
             let staged = raw.as_ref().ok_or_else(|| io::Error::other("missing carrier"))?;
-            carrier.write(&mut out, &checked)?;
+            carrier.write(&mut out, &checked, home.as_deref())?;
             out.set_permissions(Permissions::from_mode(0o400))?;
             out.sync_all()?;
             drop(out);
             check_file(RAW, staged, 0o400, bytes)?;
             let mut verify = File::open(RAW)?;
             require(same_file(&verify.metadata()?, staged), "UEFI carrier identity changed")?;
-            carrier.readback(&mut verify, &checked, entries)?;
+            carrier.readback(&mut verify, &checked, home.as_deref(), entries)?;
             check_file(RAW, staged, 0o400, bytes)?;
             fs::hard_link(RAW, DISK)?;
         } else {
@@ -218,7 +251,7 @@ fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>
     })();
     let published = if disk.is_some() { raw.as_ref() } else { original.as_ref() };
     let cleanup: io::Result<()> = (|| {
-        for (path, item) in [(RAW, &raw), (TEMP, &original)] {
+        for (path, item) in [(RAW, &raw), (HOME, &separate), (TEMP, &original)] {
             if let Some(meta) = item {
                 require(same_file(&fs::symlink_metadata(path)?, meta), "image staging file changed")?;
                 fs::remove_file(path)?;
@@ -244,9 +277,10 @@ fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>
 
 // Only the strict receiver calls this after the independent check, using
 // the original buffers. Standalone ROOT still has no PE or GPT entry.
-pub(super) fn publish(uuid: [u8; 16], separate_home: bool, files: &[Vec<u8>],
-                     canonical: &[u8; SIZE], disk: Option<&Carrier<'_>>) -> io::Result<()> {
-    require(!separate_home, "a separate HOME needs a paired image producer")?;
+pub(super) fn publish(root: Volume, home: Option<Volume>, files: &[Vec<u8>],
+                     canonical: &[u8; SIZE], disk: Option<(Parameters, &[u8])>) -> io::Result<()> {
+    require(disk.is_some() || home.is_none(), "a separate HOME requires a full B carrier")?;
+    let carrier = disk.map(|(ids, pe)| Carrier::new(ids, root, home, pe)).transpose()?;
     let mut data = files.iter().map(Vec::as_slice);
     let mut entries = Vec::new();
     let missing = || io::Error::other("incomplete checked root file set");
@@ -260,5 +294,5 @@ pub(super) fn publish(uuid: [u8; 16], separate_home: bool, files: &[Vec<u8>],
     require(data.next().is_none(), "unexpected root file")?;
     entries.push(Member { path: "/root", mode: 0o700, body: None });
     entries.push(Member { path: "/home", mode: 0o755, body: None });
-    materialize(uuid, &entries, disk)
+    materialize(root.fs_uuid, &entries, carrier.as_ref())
 }

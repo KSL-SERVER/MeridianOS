@@ -3,43 +3,52 @@
 #![forbid(unsafe_code)]
 use meridian_installed_root::Volume;
 use meridian_root_probe::root_readback::{self, Member, IMAGE_BYTES};
-use std::{ffi::OsStr, fs::File, io::{self, Read, Seek, SeekFrom, Write}};
+use std::{ffi::{OsStr, OsString}, fs::File, io::{self, Read, Seek, SeekFrom, Write}};
 
 type Guid = [u8; 16];
 const SECTOR: usize = 512;
 const SECTORS: usize = 262144;
-pub(super) const BYTES: usize = SECTORS * SECTOR;
+const PAIR_SECTORS: usize = 393216;
 const ESP: usize = 2048;
 const FAT_SECTORS: usize = 1024;
 const ESP_LEN: usize = 126976;
 const ROOT: usize = 129024;
-const BACKUP: usize = SECTORS - 33;
+const HOME: usize = 260096;
+const VOLUME: usize = IMAGE_BYTES / SECTOR;
 const FAT: usize = 32;
 const DIRECTORY: usize = FAT + 2 * FAT_SECTORS;
 const BODY: usize = DIRECTORY + 3;
 const MAX_PE: usize = 32 << 20;
 const ESP_TYPE: Guid = 0xc12a7328_f81f_11d2_ba4b_00a0c93ec93bu128.to_be_bytes();
-const ROOT_TYPE: Guid = 0x0fc63daf_8483_4772_8e79_3d69d8477de4u128.to_be_bytes();
+const LINUX: Guid = 0x0fc63daf_8483_4772_8e79_3d69d8477de4u128.to_be_bytes();
 
-const _: () = assert!(SECTORS <= u32::MAX as usize && SECTORS > 67 &&
-    ESP >= 34 && ESP + ESP_LEN <= ROOT && ROOT % 2048 == 0 &&
-    IMAGE_BYTES % SECTOR == 0 && ROOT + IMAGE_BYTES / SECTOR <= BACKUP &&
+const _: () = assert!(PAIR_SECTORS <= u32::MAX as usize && IMAGE_BYTES % SECTOR == 0 &&
+    ESP >= 34 && ESP + ESP_LEN == ROOT && ROOT % 2048 == 0 &&
+    ROOT + VOLUME == HOME && HOME % 2048 == 0 && HOME + 33 <= SECTORS &&
+    HOME + VOLUME + 33 <= PAIR_SECTORS && HOME + VOLUME + 33 > PAIR_SECTORS - 2048 &&
+    PAIR_SECTORS % 2048 == 0 &&
     ESP_LEN - DIRECTORY >= 65525 && (ESP_LEN - DIRECTORY + 2) * 4 <= FAT_SECTORS * SECTOR &&
     BODY * SECTOR + MAX_PE < ESP_LEN * SECTOR);
 
-pub(super) struct Parameters { disk: Guid, esp: Guid }
+pub(super) struct Parameters { disk: Guid, esp: Guid, separate: bool }
 
 impl Parameters {
-    pub(super) fn parse(disk: &OsStr, esp: &OsStr, sectors: &OsStr, first: &OsStr) -> io::Result<Self> {
-        let bad = || io::Error::other("expected independent disk GUID, ESP PARTUUID, disk sectors and ROOT start");
+    pub(super) fn parse(disk: &OsStr, esp: &OsStr, sectors: &OsStr, first: &OsStr,
+                        tail: &[OsString]) -> io::Result<Self> {
+        let bad = || io::Error::other("expected independent disk GUID, ESP PARTUUID, disk sectors, ROOT start and (B only) HOME start");
         let uuid = |s: &OsStr| super::super::hex(s.to_str()?, true);
-        // Accept only the two exact decimal fields. No inferred defaults,
-        // signs, prefixes, leading zeroes, truncation or unbounded products.
-        if sectors != SECTORS.to_string().as_str() || first != ROOT.to_string().as_str() {
-            return Err(bad());
-        }
-        Ok(Self { disk: uuid(disk).ok_or_else(bad)?, esp: uuid(esp).ok_or_else(bad)? })
+        // Geometry is explicit and independent of the plan. Never infer a
+        // missing field from the other geometry, a volume or its contents.
+        if first != ROOT.to_string().as_str() { return Err(bad()); }
+        let separate = match tail {
+            [] if sectors == SECTORS.to_string().as_str() => false,
+            [at] if sectors == PAIR_SECTORS.to_string().as_str() && at == HOME.to_string().as_str() => true,
+            _ => return Err(bad()),
+        };
+        Ok(Self { disk: uuid(disk).ok_or_else(bad)?, esp: uuid(esp).ok_or_else(bad)?, separate })
     }
+
+    fn sectors(&self) -> usize { if self.separate { PAIR_SECTORS } else { SECTORS } }
 }
 
 fn zeroed(n: usize) -> io::Result<Vec<u8>> {
@@ -75,19 +84,21 @@ fn put64(dst: &mut [u8], at: usize, value: usize) {
 
 // Same 128 x 128 GPT and reserved prefix as the existing UEFI installer;
 // never create its setup marker, localized settings or a FAT DATA entry.
-fn tables(ids: &Parameters, part: Guid) -> io::Result<(Vec<u8>, Vec<u8>)> {
+fn tables(ids: &Parameters, part: Guid, home: Option<Guid>) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let last = ids.sectors() - 1;
+    let backup = last - 32;
     let mut front = zeroed(34 * SECTOR)?;
     let mut back = zeroed(33 * SECTOR)?;
     front[440..444].copy_from_slice(b"MRDN");
     front[446..454].copy_from_slice(&[0, 0, 2, 0, 0xee, 0xfe, 0xff, 0xff]);
     put32(&mut front, 454, 1);
-    put32(&mut front, 458, SECTORS as u32 - 1);
+    put32(&mut front, 458, last as u32);
     front[510..512].copy_from_slice(&[0x55, 0xaa]);
     let table = &mut front[2 * SECTOR..];
     let rows = [
         (ESP_TYPE, ids.esp, ESP, ESP_LEN, "Meridian OS"),
-        (ROOT_TYPE, part, ROOT, IMAGE_BYTES / SECTOR, "Meridian Root"),
-    ];
+        (LINUX, part, ROOT, VOLUME, "Meridian Root"),
+    ].into_iter().chain(home.map(|id| (LINUX, id, HOME, VOLUME, "Meridian Home")));
     for (row, (kind, id, first, length, label)) in table.chunks_exact_mut(128).zip(rows) {
         row[..16].copy_from_slice(&wire(kind));
         row[16..32].copy_from_slice(&wire(id));
@@ -101,8 +112,8 @@ fn tables(ids: &Parameters, part: Guid) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let sum = crc32(table);
     let disk = wire(ids.disk);
     for (h, here, peer, offset) in [
-        (&mut front[SECTOR..2 * SECTOR], 1, SECTORS - 1, 2),
-        (&mut back[32 * SECTOR..], SECTORS - 1, 1, BACKUP),
+        (&mut front[SECTOR..2 * SECTOR], 1, last, 2),
+        (&mut back[32 * SECTOR..], last, 1, backup),
     ] {
         h[..8].copy_from_slice(b"EFI PART");
         put32(h, 8, 0x10000);
@@ -110,7 +121,7 @@ fn tables(ids: &Parameters, part: Guid) -> io::Result<(Vec<u8>, Vec<u8>)> {
         put64(h, 24, here);
         put64(h, 32, peer);
         put64(h, 40, ESP);
-        put64(h, 48, BACKUP - 1);
+        put64(h, 48, backup - 1);
         h[56..72].copy_from_slice(&disk);
         put64(h, 72, offset);
         put32(h, 80, 128);
@@ -170,6 +181,7 @@ fn fat32(size: usize) -> io::Result<Vec<u8>> {
 pub(super) struct Carrier<'a> {
     ids: Parameters,
     root: Volume,
+    home: Option<Volume>,
     pe: &'a [u8],
     front: Vec<u8>,
     back: Vec<u8>,
@@ -177,53 +189,72 @@ pub(super) struct Carrier<'a> {
 }
 
 impl<'a> Carrier<'a> {
-    pub(super) fn new(ids: Parameters, root: Volume, pe: &'a [u8]) -> io::Result<Self> {
-        let all = [ids.disk, ids.esp, root.partuuid, root.fs_uuid];
-        for (i, id) in all.iter().enumerate() {
-            if [[0; 16], [0xff; 16], ESP_TYPE, ROOT_TYPE].contains(id) || all[..i].contains(id) {
+    pub(super) fn new(ids: Parameters, root: Volume, home: Option<Volume>, pe: &'a [u8]) -> io::Result<Self> {
+        if ids.separate != home.is_some() {
+            return Err(io::Error::other("UEFI geometry differs from planned HOME layout"));
+        }
+        let all = [Some(ids.disk), Some(ids.esp), Some(root.partuuid), Some(root.fs_uuid),
+            home.map(|h| h.partuuid), home.map(|h| h.fs_uuid)];
+        for (i, &item) in all.iter().enumerate() {
+            let Some(id) = item else { continue; };
+            if [[0; 16], [0xff; 16], ESP_TYPE, LINUX].contains(&id) || all[..i].contains(&item) {
                 return Err(io::Error::other("invalid or repeated UEFI carrier identity"));
             }
         }
         if !(SECTOR..=MAX_PE).contains(&pe.len()) { return Err(io::Error::other("invalid EFI size")); }
-        let (front, back) = tables(&ids, root.partuuid)?;
+        let (front, back) = tables(&ids, root.partuuid, home.map(|h| h.partuuid))?;
         let fat = fat32(pe.len())?;
-        Ok(Self { ids, root, pe, front, back, fat })
+        Ok(Self { ids, root, home, pe, front, back, fat })
     }
 
-    fn regions<'b>(&'b self, root: &'b [u8]) -> [(usize, &'b [u8]); 5] {
-        [(0, &self.front), (ESP * SECTOR, &self.fat), ((ESP + BODY) * SECTOR, self.pe),
-         (ROOT * SECTOR, root), (BACKUP * SECTOR, &self.back)]
+    pub(super) fn bytes(&self) -> usize { self.ids.sectors() * SECTOR }
+    pub(super) fn home_uuid(&self) -> Option<Guid> { self.home.map(|h| h.fs_uuid) }
+
+    fn regions<'b>(&'b self, root: &'b [u8], home: Option<&'b [u8]>) -> io::Result<[(usize, &'b [u8]); 6]> {
+        if root.len() != IMAGE_BYTES || home.map(<[u8]>::len) != self.home.map(|_| IMAGE_BYTES) {
+            return Err(io::Error::other("unexpected UEFI filesystem set or length"));
+        }
+        // The A layout has a zero-length region at the end of ROOT.
+        Ok([(0, &self.front), (ESP * SECTOR, &self.fat), ((ESP + BODY) * SECTOR, self.pe),
+            (ROOT * SECTOR, root), (HOME * SECTOR, home.unwrap_or_default()),
+            ((self.ids.sectors() - 33) * SECTOR, &self.back)])
     }
 
-    pub(super) fn write(&self, file: &mut File, root: &[u8]) -> io::Result<()> {
-        if root.len() != IMAGE_BYTES || file.metadata()?.len() != 0 {
+    pub(super) fn write(&self, file: &mut File, root: &[u8], home: Option<&[u8]>) -> io::Result<()> {
+        let regions = self.regions(root, home)?;
+        if file.metadata()?.len() != 0 {
             return Err(io::Error::other("unexpected UEFI staging length"));
         }
-        file.set_len(BYTES as u64)?;
-        for (offset, bytes) in self.regions(root) {
+        file.set_len(self.bytes() as u64)?;
+        for (offset, bytes) in regions {
             file.seek(SeekFrom::Start(offset as u64))?;
             file.write_all(bytes)?;
         }
         Ok(())
     }
 
-    pub(super) fn readback(&self, file: &mut File, root: &[u8], entries: &[Member<'_>]) -> io::Result<()> {
+    pub(super) fn readback(&self, file: &mut File, root: &[u8], home: Option<&[u8]>,
+                           entries: &[Member<'_>]) -> io::Result<()> {
         let bad = || io::Error::other("UEFI carrier readback mismatch");
-        let mut raw = zeroed(BYTES)?;
+        let regions = self.regions(root, home)?;
+        let mut raw = zeroed(self.bytes())?;
         file.read_exact(&mut raw)?;
-        if file.read(&mut [0])? != 0 || root.len() != IMAGE_BYTES { return Err(bad()); }
+        if file.read(&mut [0])? != 0 { return Err(bad()); }
         // Include every gap and all slack; do not accept an alternative
         // encoding that merely yields the same names or checksums.
         let mut pos = 0;
-        for (offset, bytes) in self.regions(root) {
+        for (offset, bytes) in regions {
             let end = offset.checked_add(bytes.len()).ok_or_else(bad)?;
             if raw.get(pos..offset).ok_or_else(bad)?.iter().any(|&v| v != 0) ||
                 raw.get(offset..end) != Some(bytes) { return Err(bad()); }
             pos = end;
         }
-        if pos != BYTES ||
-            !meridian_gpt_probe::gpt_readback::matches(&raw, self.ids.disk, self.ids.esp, self.root.partuuid, self.pe) ||
-            !root_readback::matches(&raw[ROOT * SECTOR..ROOT * SECTOR + IMAGE_BYTES], self.root.fs_uuid, entries) {
+        if pos != self.bytes() ||
+            !meridian_gpt_probe::gpt_readback::matches(&raw, self.ids.disk, self.ids.esp,
+                self.root.partuuid, self.home.map(|h| h.partuuid), self.pe) ||
+            !root_readback::matches(&raw[ROOT * SECTOR..HOME * SECTOR], self.root.fs_uuid, entries) ||
+            self.home.is_some_and(|h| !root_readback::empty_home(
+                &raw[HOME * SECTOR..HOME * SECTOR + IMAGE_BYTES], h.fs_uuid)) {
             return Err(bad());
         }
         Ok(())

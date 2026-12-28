@@ -268,8 +268,8 @@ pub(super) struct ImageRequest {
 pub(super) fn image_option(args: &[std::ffi::OsString]) -> io::Result<(&[std::ffi::OsString], Option<ImageRequest>)> {
     let disk = match args {
         [cmd, _, _, flag] if cmd == "verify-system" && flag == "--root-image" => None,
-        [cmd, _, _, flag, disk, esp, sectors, first] if cmd == "verify-system" && flag == "--uefi-image" =>
-            Some(uefi_image::Parameters::parse(disk, esp, sectors, first)?),
+        [cmd, _, _, flag, disk, esp, sectors, first, tail @ ..] if cmd == "verify-system" && flag == "--uefi-image" =>
+            Some(uefi_image::Parameters::parse(disk, esp, sectors, first, tail)?),
         _ => return Ok((args, None)),
     };
     Ok((&args[..3], Some(ImageRequest { pe: Vec::new(), disk })))
@@ -279,8 +279,8 @@ pub(super) fn image_option(args: &[std::ffi::OsString]) -> io::Result<(&[std::ff
 fn produce(expected: &Deployment, manifest: &Manifest, data: &[u8; SIZE], req: ImageRequest) -> io::Result<()> {
     let mut bodies = Vec::new();
     tree(manifest, Some(expected.manifest), Some(data), Some(&mut bodies))?;
-    let disk = req.disk.map(|ids| uefi_image::Carrier::new(ids, expected.root, &req.pe)).transpose()?;
-    root_image::publish(expected.root.fs_uuid, expected.home.is_some(), &bodies, data, disk.as_ref())
+    let disk = req.disk.map(|ids| (ids, req.pe.as_slice()));
+    root_image::publish(expected.root, expected.home, &bodies, data, disk)
 }
 
 #[cfg(not(mrd_offline_root))]

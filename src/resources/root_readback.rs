@@ -122,3 +122,9 @@ fn check(data: &[u8], uuid: Guid, members: &[Member<'_>]) -> Check<()> {
 pub fn matches(data: &[u8], uuid: [u8; 16], members: &[Member<'_>]) -> bool {
     check(data, uuid, members).is_ok()
 }
+
+// A separate read-only HOME is its own volume. No receiver member or
+// automatic directory belongs there, not even another /home.
+pub fn empty_home(data: &[u8], uuid: [u8; 16]) -> bool {
+    check(data, uuid, &[Member { path: "/", mode: 0o755, body: None }]).is_ok()
+}

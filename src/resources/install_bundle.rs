@@ -287,4 +287,4 @@ fn verify_early(path: &str, spec: Artifact, root_pe: Option<&[u8]>) -> io::Resul
 }
 
 #[cfg(not(mrd_offline_root))] const ARG_LIMIT: usize = 5;
-#[cfg(mrd_offline_root)] const ARG_LIMIT: usize = 9;
+#[cfg(mrd_offline_root)] const ARG_LIMIT: usize = 10;

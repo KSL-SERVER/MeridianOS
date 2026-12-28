@@ -1,24 +1,39 @@
 // Host only. Independently decode the two complete copies with the
-// normal reader, then require exactly the two expected rows for layout A.
+// normal reader, then require exactly the expected A or B rows.
 #![forbid(unsafe_code)]
 use super::*;
 
-fn check(raw: &[u8], disk: Guid, esp: Guid, root: Guid) -> Result<(), Status> {
+fn check(raw: &[u8], disk: Guid, esp: Guid, root: Guid, home: Option<Guid>) -> Result<(), Status> {
     let bytes = |lba: usize, n: usize| raw.get(lba * 512..(lba + n) * 512).ok_or(BadTable);
-    if raw.len() != 134217728 || !protective(&field(raw, 0)?, 262143)? ||
-        !valid(esp) || !valid(root) || disk == esp || disk == root || esp == root { return Err(BadTable); }
-    let primary = header(field(raw, 512)?, 262143, false)?;
-    if primary != header(field(raw, 262143 * 512)?, 262143, true)? ||
-        primary.id != disk || primary.first != 2048 || primary.last != 262110 { return Err(BadTable); }
+    let (length, last, backup, unused) = if home.is_some() {
+        (201326592, 393215, 393183, 384)
+    } else {
+        (134217728, 262143, 262111, 256)
+    };
+    if raw.len() != length || !protective(&field(raw, 0)?, last)? { return Err(BadTable); }
+    let primary = header(field(raw, 512)?, last, false)?;
+    if primary != header(field(raw, last as usize * 512)?, last, true)? ||
+        primary.id != disk || primary.first != 2048 || primary.last != backup as u64 - 1 { return Err(BadTable); }
     let table = bytes(2, 32)?;
-    if crc32(table) != primary.checksum || table != bytes(262111, 32)? ||
-        !empty(&table[256..]) { return Err(BadTable); }
-    for (row, (kind, id, first, end)) in table.chunks_exact(128).zip([
-        (b"c12a7328-f81f-11d2-ba4b-00a0c93ec93b", esp, 2048, 129023),
-        (b"0fc63daf-8483-4772-8e79-3d69d8477de4", root, 129024, 260095),
-    ]) {
-        if guid(row, 0)? != parse(kind)? || guid(row, 16)? != id || le64(row, 32)? != first ||
-            le64(row, 40)? != end || le64(row, 48)? != 0 { return Err(BadTable); }
+    if crc32(table) != primary.checksum || table != bytes(backup, 32)? ||
+        !empty(&table[unused..]) { return Err(BadTable); }
+    let efi = parse(b"c12a7328-f81f-11d2-ba4b-00a0c93ec93b")?;
+    let linux = parse(b"0fc63daf-8483-4772-8e79-3d69d8477de4")?;
+    let ids = [Some(disk), Some(esp), Some(root), home];
+    for (i, item) in ids.iter().enumerate() {
+        if item.is_some_and(|id| !valid(id) || id == efi || id == linux || ids[..i].contains(item)) {
+            return Err(BadTable);
+        }
+    }
+    let rows = [
+        (efi, esp, 2048, 129023, "Meridian OS"),
+        (linux, root, 129024, 260095, "Meridian Root"),
+    ].into_iter().chain(home.map(|id| (linux, id, 260096, 391167, "Meridian Home")));
+    for (row, (kind, id, first, end, name)) in table.chunks_exact(128).zip(rows) {
+        let label = row[56..].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]]));
+        if guid(row, 0)? != kind || guid(row, 16)? != id || le64(row, 32)? != first ||
+            le64(row, 40)? != end || le64(row, 48)? != 0 ||
+            !label.eq(name.encode_utf16().chain(core::iter::repeat(0)).take(36)) { return Err(BadTable); }
     }
     Ok(())
 }
@@ -59,6 +74,6 @@ fn efi(vol: &[u8], pe: &[u8]) -> Result<(), Status> {
     Ok(())
 }
 
-pub fn matches(raw: &[u8], disk: Guid, esp: Guid, root: Guid, pe: &[u8]) -> bool {
-    check(raw, disk, esp, root).is_ok() && efi(&raw[2048 * 512..129024 * 512], pe).is_ok()
+pub fn matches(raw: &[u8], disk: Guid, esp: Guid, root: Guid, home: Option<Guid>, pe: &[u8]) -> bool {
+    check(raw, disk, esp, root, home).is_ok() && efi(&raw[2048 * 512..129024 * 512], pe).is_ok()
 }

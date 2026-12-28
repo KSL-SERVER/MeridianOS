@@ -309,7 +309,7 @@ cd "$receiver"
 
 **离线制备的格式限制。** 全新目标卷不能直接采用宿主的 ext4 默认值：即使强制 4 KiB 块和 4096 个 inode，默认特性和分配也未必满足[部署读端](#从只读卷核对系统文件)。独立创建、只用合成文本的宿主样本中，e2fsprogs 1.47.2 的窄档（64 MiB、4 KiB 块、256 B inode、4096 个 inode、禁用日志，仅保留 `filetype`、`extent`、`64bit`、`extra_isize`、`metadata_csum`）可进入只读读端。仅用通用 `e2fsck -fn` 复核不够：格式化器自动生成的 `lost+found` 不是交付内容；在已放入所有目录的目标中直接删除它，可能留下不符合本读端的根目录记录。宿主样本预留空 `/home`，先移除自动目录，再创建 `/home`，由原内核读端重新检查目录、逐块固定，验证两种布局的根卷读取。独立 HOME 则要求自身是规范空卷，和根卷底层的空 `/home` 分开核验。
 
-除下述[布局 A 的 UEFI 小盘档](#布局-a-的-uefi-小盘档)外，不生成整盘文件。目标须独立读回复核分区布局、标识和内容；ext4 还须检查模式、属主和每卷 512 个已分配块上限，才能独占发布，不能覆盖既存卷。宿主样本不算装盘、引导或服务验收。
+除下述 UEFI 小盘档（[布局 A](#布局-a-的-uefi-小盘档)、[布局 B](#布局-b-的-uefi-小盘档)）外，不生成整盘文件。目标须独立读回复核分区布局、标识和内容；ext4 还须检查模式、属主和每卷 512 个已分配块上限，才能独占发布，不能覆盖既存卷。宿主样本不算装盘、引导或服务验收。
 
 **现有几何不能直接套用。** [阶段 2 的 UEFI 安装器](../src/boot/install.c)在 128 MiB 盘上用 512 字节扇区，ESP 占 LBA 2048–129023，[旧 DATA](../include/os/data_io.h) 从 133120 开始，长 126976 个扇区。若从该起点放入 64 MiB ROOT，末扇区为 264191，已超过盘尾 262143，且末尾还须预留 33 个扇区给备用 GPT。原六行计划只指定 ROOT 和可选 HOME 的标识，没有磁盘 GUID、ESP PARTUUID、整盘长度或 ROOT 起点；不能从时间戳、卷内容或旧 DATA 推断。制备整盘时须先独立确定这些输入，在同一次请求中保留已核验的 PE（含内嵌早期镜像）和回读通过的 ROOT 原字节，不能按文件名重新取件。
 
@@ -345,7 +345,7 @@ tool="$PWD/build/installed-root/mrd-installed-programs"
 
 ### 布局 A 的离线文件系统镜像
 
-只在 Linux 宿主的 `installed-root-programs` 构建中加 `INSTALLED_ROOT_IMAGE=1`（默认 0）。由接收方使用独立核准的原有计划和凭据，在上述 0700 独占目录执行 `mrd-installed-programs verify-system BYTES SHA256 --root-image`，原计划仍从标准输入读取。与 `--target-layout` 互斥；不加选项只核对。**布局 B 在创建任何目标前拒绝**，不单交根卷，不退回 A。
+只在 Linux 宿主的 `installed-root-programs` 构建中加 `INSTALLED_ROOT_IMAGE=1`（默认 0）。由接收方使用独立核准的原有计划和凭据，在上述 0700 独占目录执行 `mrd-installed-programs verify-system BYTES SHA256 --root-image`，原计划仍从标准输入读取。与 `--target-layout` 互斥；不加选项只核对。**`--root-image` 遇到布局 B 在创建任何目标前拒绝**，不单交根卷，不退回 A。
 
 - 使用非 root 普通用户，工作目录属主和组须与进程各项 UID、GID 一致；需可读的 `/proc/self/status`，不接受 set-ID 或持有进程能力的调用者。要求独占可信的本地文件系统，支持硬链接和目录同步；不允许并发改动、挂载点、链接或特殊文件替代输入。
 - 此构建的严格工具固定使用 `/usr/bin/sha256sum`。制备另需 `/usr/sbin/mke2fs`（支持 `-d -` 读取 ustar）、`/usr/sbin/debugfs`、`/usr/sbin/e2fsck` 及 `/etc/mke2fs.conf`。依赖可信的系统安装、库和配置；上述路径须为 root 所有、无 set-ID 位、组和其他人不可写的普通文件。子进程清除继承环境，不用工作目录搜索命令或配置。
@@ -358,13 +358,22 @@ tool="$PWD/build/installed-root/mrd-installed-programs"
 
 ### 布局 A 的 UEFI 小盘档
 
-同一 Linux 宿主严格工具、`INSTALLED_ROOT_IMAGE=1` 和独占目录规则下，可改用 `mrd-installed-programs verify-system BYTES SHA256 --uefi-image DISK_GUID ESP_PARTUUID 262144 129024`。本选项与 `--root-image`、`--target-layout` 互斥；仍从标准输入读原六行计划，只支持 A。不改变任何默认产物，不能代替真实部署核准。
+同一 Linux 宿主严格工具、`INSTALLED_ROOT_IMAGE=1` 和独占目录规则下，可改用 `mrd-installed-programs verify-system BYTES SHA256 --uefi-image DISK_GUID ESP_PARTUUID 262144 129024`。本选项与 `--root-image`、`--target-layout` 互斥；仍从标准输入读原六行计划，此四参数形式只支持 A。不改变任何默认产物，不能代替真实部署核准。
 
 - 部署方另行明确磁盘 GUID、ESP PARTUUID、整盘扇区数和 ROOT 起始 LBA。前两项按带连字符的小写 UUID 输入，与原计划的 ROOT PARTUUID、ext4 UUID 共四项须各不相同，不得全零、全 FF 或等于任一种分区类型 GUID。后两项只接受上面两个精确十进制值，无省略或自动选择。这些技术参数**不在原记录内**，须在交付时独立确认，本工具不为它们签发授权。
 - 只支持 128 MiB、每扇区 512 字节的小盘测试布局。保护 MBR 不含 BIOS 引导代码；主 GPT 头和表在 1、2–33，备表和头在 262111–262142、262143。可用区 2048–262110，首项 ESP 2048–129023，第二项为 Linux filesystem data 类型的 ROOT 129024–260095。64 MiB ROOT 的起点范围为 129024–131039，其中仅 129024 满足 1 MiB 对齐。两表相同，分区属性及未用区间为零，不生成旧 DATA、安装标记扇区或语言设置。
 - [制备端](../src/resources/uefi_image.rs)只使用同次严格核验的 PE 和上述 ext4 复核通过的 ROOT 字节，不重新打开原输入或借用已有 `root.ext4`。在同一暂存目录新建普通文件 `carrier`。FAT32 ESP 沿用阶段 2 的几何，唯一文件为 `/EFI/BOOT/BOOTX64.EFI`，正文是原 PE。前后两次 ROOT 检查之间不重新格式化。宿主主要缓冲区的上限是 128 MiB 整盘读回、64 MiB 已核验 ROOT、至多 32 MiB PE，另需少量元数据、文件正文和运行时内存。
 - 同步后检查精确长度、句柄和路径身份，逐字节比对所有区段及空隙。[独立读端](../src/resources/gpt_readback.rs)复用 GPT 解码器核对保护 MBR、两份头、表、校验和、标识、类型及范围；检查 FAT 备份、目录和文件簇链并取回同一 PE，另对 ROOT 区间再次执行完整 ext4 复核。只在全部通过后以同样的独占硬链接规则发布一个 `uefi.raw`（0400、单链接），不另发 `root.ext4`。清理或目录同步失败仍须报错并尝试撤回；中断后若有暂存物、双链接或未成功退出，隔离整个目录，不接续使用。输出含部署 PE，按部署输入的保密要求处理，不公开镜像。
 - 本档不接触设备，不改变 Live、Legacy、安装器、升级流程或固件配置。惰性文本的宿主读回不代表正式部署输入已通过，更不是固件启动、根交接、服务或登录验收。
+
+### 布局 B 的 UEFI 小盘档
+
+同一严格工具和[独占条件](#布局-a-的离线文件系统镜像)下，仅全新、同盘、只读的布局 B 可显式使用 `mrd-installed-programs verify-system BYTES SHA256 --uefi-image DISK_GUID ESP_PARTUUID 393216 129024 260096`。与 [A](#布局-a-的-uefi-小盘档) 一样只制备宿主普通文件。本档不是双盘提供方，不保留或改写已有 HOME。
+
+- **两份输入缺一不可。** 原六行计划必须是 B，明确给出 ROOT 和 HOME 各自的 PARTUUID 与 ext4 UUID。磁盘 GUID、ESP PARTUUID 和三个精确十进制数（整盘扇区数、ROOT 起点、HOME 起点）须另行独立给出；六项标识不得重复、全零、全 FF 或等于这两种分区类型 GUID。拒绝布局不符、缺项、多余参数及其他几何，不从 A、文件名或卷内容推断。原记录不包含这些额外参数，不据此签发核准。
+- **固定 192 MiB。** 每扇区 512 字节，保护 MBR、主 GPT、ESP 和 ROOT 的位置同 A。第三项 HOME 与 ROOT 同为 Linux filesystem data，各 64 MiB。ROOT 后首个可用 LBA 是 260096，HOME 占 260096–391167。备表及备头还需 33 个扇区，因此至少要 391201 个扇区；191 MiB 仅 391168 个，按 1 MiB 对齐的最小整盘为 393216 个。可用区 2048–393182，备表 393183–393214，备头 393215。分区属性、未用表项及分区间和盘尾保留空隙为零。这是此测试档的取值，不是通用分区限制。
+- **两卷分开核对。** 同一次核验的 PE 和 ROOT 沿用 A 的制备及读回规则。ROOT 的 `/root` 仍为 0700，底层 `/home` 必须为 0:0、0755 且为空。暂存目录中另建 `home`，使用独立 HOME 的 UUID 和同一窄档，不传文件流，去除自动目录后只允许 0:0、0755 的空卷根及其两个点项。不创建嵌套 `/home`、账户或占位文件。两卷各自同步、执行 `e2fsck -fn`、检查全部目录和分配；不向底层目录回退。
+- **只交付一件。** 从两份已核验的缓冲区和同一 PE 生成 `carrier`，同步后完整比对所有字节。独立复核保护 MBR、主备 GPT 的三项、ESP 的目录及 EFI 正文，再对两个分区逐一执行上述 ext4 复核。主要缓冲区上限为 192 MiB 整盘、两份 64 MiB 卷和至多 32 MiB PE，另需文件正文、元数据和运行时内存。全部通过才按 A 的独占、清理、目录同步及失败撤回规则发布单个 `uefi.raw`，不另发任何卷。此路径不授予挂载、登录或写入权限，宿主读回不证明固件已启动或根卷已切换。
 
 ### 正文格式
 
