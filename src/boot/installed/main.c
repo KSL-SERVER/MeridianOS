@@ -17,14 +17,17 @@
 #include "../../kernel/slab.h"
 
 #if !OS_INSTALLED_PAIR_REVIEW
+extern int32_t os_vfs_open_installed_v1(uint64_t, uint32_t, const char *, uint32_t,
+                                        struct os_vfs_opened_v1 *);
+extern int32_t os_vfs_open_installed_dir_v1(uint64_t, const char *, uint32_t,
+                                            struct os_vfs_dir_opened_v1 *);
+
 #if OS_INSTALLED_DEFAULTS
 #include <os/config_text.h>
 
 /* Only inspect_namespace can fill this once, before any other tasks
  * start. Never copy a maintenance default into a deployed observation. */
 static struct os_installed_defaults_v1 installed;
-extern int32_t os_vfs_open_installed_v1(uint64_t, uint32_t, const char *, uint32_t,
-                                        struct os_vfs_opened_v1 *);
 
 struct os_installed_defaults_v1 os_boot_defaults_v1(void) {
     if (os_scheduler_service_context_v1() && installed.view &&
@@ -97,7 +100,11 @@ static bool read_public(const struct os_vfs_module_v1 *vfs, const char *path, ui
     return true;
 }
 
-static bool inspect_namespace(bool separate) {
+static bool inspect_namespace(const struct os_installed_expect_v1 *expected) {
+    if (!os_scheduler_service_context_v1()) return false;
+#if OS_INSTALLED_DEFAULTS
+    if (installed.view) return false;
+#endif
     struct os_module_ref_v1 ref;
     if (os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1,
                              offsetof(struct os_vfs_module_v1, write_file_path), &ref) != OS_MODULE_OK)
@@ -107,25 +114,22 @@ static bool inspect_namespace(bool separate) {
     uint32_t root, home;
     struct public_file config, message;
     uint8_t digest[32];
-#if OS_INSTALLED_DEFAULTS
-    const uint64_t view = os_installed_defaults_view_v1();
-    // Same deployment-specific VFS prefix as the program reader.
-    if (!view || installed.view || !vfs || vfs->abi.version != OS_MODULE_ABI_V1 ||
+    // Compare to the original boot expectations, not the later disk scan.
+    const uint64_t view = os_installed_namespace_v1(expected);
+    if (!view || !vfs || vfs->abi.version != OS_MODULE_ABI_V1 ||
         vfs->abi.size != offsetof(struct os_vfs_module_v1, write_file_path) ||
         vfs->open_path != os_vfs_open_installed_v1 || !vfs->read || !vfs->stat_snapshot ||
-        !vfs->close || !vfs->open_dir_path || !vfs->read_dir_entry || !vfs->close_dir) {
+        !vfs->close || vfs->open_dir_path != os_vfs_open_installed_dir_v1 ||
+        !vfs->read_dir_entry || !vfs->close_dir) {
         (void)os_module_release_v1(ref.token);
         return false;
     }
-#endif
     bool ok = directory_count(vfs, "/", 1, &root) && directory_count(vfs, "/home", 5, &home) &&
               read_public(vfs, defaults, sizeof defaults - 1, &config, NULL) &&
               read_public(vfs, motd, sizeof motd - 1, &message, digest);
     if (os_module_release_v1(ref.token) != OS_MODULE_OK || !ok) return false;
+    if (view != os_installed_namespace_v1(expected)) return false;
 #if OS_INSTALLED_DEFAULTS
-    // Both lookups performed their normal media and inventory checks.
-    // Also require the original namespace around this one publication.
-    if (view != os_installed_defaults_view_v1()) return false;
     if (config.valid) {
         struct os_installed_defaults_v1 value = {.view = view, .locale = config.settings.locale};
         for (size_t i = 0; i < sizeof value.hostname; ++i) value.hostname[i] = config.settings.hostname[i];
@@ -141,7 +145,7 @@ static bool inspect_namespace(bool separate) {
 #endif
     os_log("INSTALLED: VFS unique / published; read-only ext4\n");
     os_log("INSTALLED: VFS / ext4 RO entries="); os_log_uint(root);
-    os_log(separate ? " /home HOME ext4 RO entries=" : " /home ROOT directory entries=");
+    os_log(expected->layout == 2 ? " /home HOME ext4 RO entries=" : " /home ROOT directory entries=");
     os_log_uint(home); os_log("\n");
     os_log("INSTALLED: VFS defaults.conf bytes="); os_log_uint(config.bytes); os_log("\n");
     if (message.bytes) {
@@ -346,7 +350,7 @@ static bool locate(const struct os_boot_info *info, const struct os_installed_ex
         os_log("INSTALLED: "); os_log(error); os_log("\n");
         return false;
     }
-    if (!inspect_namespace(found.home.disk.identity != 0)) {
+    if (!inspect_namespace(expected)) {
         os_installed_stop_v1();
         os_log("INSTALLED: VFS root observation failed; revoked\n");
         return false;

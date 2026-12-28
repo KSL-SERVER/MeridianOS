@@ -122,8 +122,8 @@ impl Mounted {
         Some(result)
     }
 
-    fn route<'a>(&self, path: &'a [u8]) -> (bool, &'a [u8]) {
-        if self.item.home.is_none() { return (false, path); }
+    fn route<'a>(item: &Deployment, path: &'a [u8]) -> (bool, &'a [u8]) {
+        if item.home.is_none() { return (false, path); }
         if path == b"/home" { return (true, b"/"); }
         if let Some(rest) = path.strip_prefix(b"/home").filter(|p| p.first() == Some(&b'/')) {
             (true, rest)
@@ -133,7 +133,7 @@ impl Mounted {
     fn resolve(&self, seals: &mut [Seal; 2], path: &[u8],
                file: *mut c_void, meta: *mut c_void, dir: *mut c_void) -> i32 {
         if !self.stable() { return IO; }
-        let (home, local) = self.route(path);
+        let (home, local) = Self::route(&self.item, path);
         let mut req = self.request(&mut seals[usize::from(home)], home,
                                    if dir.is_null() { FILE } else { DIRECTORY });
         req.path = local.as_ptr();

@@ -105,6 +105,10 @@ const char *os_installed_select_v1(const struct os_installed_expect_v1 *expected
 const char *os_boot_publish_root_v1(const struct os_boot_info *info,
                                    const struct os_installed_candidates_v1 *selected);
 
+/* Serialized BSP only, against the first pre-discovery PE expectations.
+ * Current view number or zero. No device I/O, lease or service grant. */
+uint64_t os_installed_namespace_v1(const struct os_installed_expect_v1 *expected);
+
 #if OS_INSTALLED_DEFAULTS
 #include <os/config.h>
 

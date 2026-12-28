@@ -1,6 +1,7 @@
 // D-029 private provider. Only the installed VFS, while holding its
 // dependency leases and BUSY, can examine this view. No user address,
 // executable selector, drive number or caller-supplied UUID enters here.
+use super::super::{Candidates, Deployment, Drive, Expected, Identity};
 use super::{Inventory, Location, Mounted, Seal, RECHECK};
 use core::mem::{offset_of, size_of};
 use meridian_installed_root::Volume;
@@ -24,6 +25,61 @@ impl Generation {
         *last = root.max(home);
         Some(Self { view, inventory, root, home })
     }
+}
+
+// Compare explicit fields: the freestanding target has no memcmp.
+fn same_drive(a: &Drive, b: &Drive) -> bool {
+    a.identity == b.identity && a.epoch == b.epoch && a.sectors == b.sectors &&
+        a.bus == b.bus && a.device == b.device && a.function == b.function &&
+        a.port == b.port && a.transport == b.transport &&
+        a.reserved[0] == b.reserved[0] && a.reserved[1] == b.reserved[1] &&
+        a.reserved[2] == b.reserved[2]
+}
+
+fn absent_home(at: &Location) -> bool {
+    let p = &at.partition;
+    same_drive(&at.disk, &Drive::default()) && p.first == 0 && p.sectors == 0 &&
+        p.ordinal == 0 && p.number == 0 &&
+        at.disk_uuid.iter().chain(&p.id).chain(&p.kind).chain(&at.fs_uuid).all(|&b| b == 0)
+}
+
+// Tie the actual publication back to the first, independent PE read.
+// No new probe or fallback: this only observes an already verified view.
+fn namespace(expected: &Expected, item: &Deployment, selected: &Candidates, g: &Generation) -> u64 {
+    let same = |want: &Identity, id: Volume, at: &Location| {
+        at.disk.identity != 0 && at.partition.ordinal == 1 &&
+            id.partuuid == want.partuuid && id.fs_uuid == want.fs_uuid &&
+            at.partition.id == want.partuuid && at.fs_uuid == want.fs_uuid
+    };
+    if g.view == 0 || g.view >= g.inventory || g.inventory >= g.root ||
+        expected.manifest_bytes != meridian_installed_root::system_manifest::SIZE as u64 ||
+        item.manifest.bytes != expected.manifest_bytes ||
+        item.manifest.sha256.iter().zip(&expected.manifest_sha256).any(|(a, b)| a != b) ||
+        !same(&expected.root, item.root, &selected.root) { return 0; }
+    let home: (bool, &[u8]) = match (expected.layout, item.home) {
+        (1, None) if g.home == 0 && absent_home(&selected.home) &&
+            expected.home.partuuid == [0; 16] && expected.home.fs_uuid == [0; 16] => (false, b"/home"),
+        (2, Some(id)) if g.root < g.home && same_drive(&selected.home.disk, &selected.root.disk) &&
+            selected.home.disk_uuid == selected.root.disk_uuid &&
+            same(&expected.home, id, &selected.home) => (true, b"/"),
+        _ => return 0,
+    };
+    for path in [b"/".as_slice(), b"/root"] {
+        if Mounted::route(item, path) != (false, path) { return 0; }
+    }
+    if Mounted::route(item, b"/home") != home { return 0; }
+    g.view
+}
+
+/// # Safety
+/// Serialized deployment BSP only. Borrow the original, immutable
+/// os_boot_get_installed_v1 result, never an expectation built from media.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_installed_namespace_v1(expected: *const Expected) -> u64 {
+    if expected.is_null() || !expected.is_aligned() { return 0; }
+    let expected = unsafe { &*expected };
+    super::exclusive(0, |s| s.mounted.as_ref().map_or(0, |m|
+        namespace(expected, &m.item, &m.selected, &m.generation)))
 }
 
 // Snapshot liveness, not a new device observation. The publication and
@@ -152,7 +208,7 @@ impl Mounted {
             if volumes == 2 { Anchor::observed(g.view, g.home, &self.selected.home) }
             else { Anchor::default() },
         ];
-        let route = |path: &[u8]| if self.route(path).0 { g.home } else { g.root };
+        let route = |path: &[u8]| if Self::route(&self.item, path).0 { g.home } else { g.root };
         let mounts = Mount {
             header: header(1, size_of::<Mount>() as u16), anchors,
             root: route(b"/"), home: route(b"/home"), admin: route(b"/root"),
