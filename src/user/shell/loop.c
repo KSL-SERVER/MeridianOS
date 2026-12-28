@@ -16,7 +16,10 @@ enum { PARSE_LIMIT = 3 };
 struct target { uint32_t mode, offset, length; };
 struct plan { uint32_t status, size; struct target target; };
 _Static_assert(sizeof(struct plan) == 20 && offsetof(struct plan, target) == 8, "command v1");
-_Static_assert(sizeof(struct msh_scratch_v1) == 2 * MERIDIAN_START_BYTES_V1, "workspace");
+_Static_assert(sizeof(struct msh_draft_v1) <= MERIDIAN_START_BYTES_V1 &&
+               offsetof(struct msh_scratch_v1, words) == MERIDIAN_START_BYTES_V1 &&
+               sizeof(struct msh_scratch_v1) == 2 * MERIDIAN_START_BYTES_V1, "workspace");
+_Static_assert(offsetof(Session, editing) % _Alignof(Session) != 0, "use session tail padding");
 _Static_assert(sizeof(struct meridian_native_entry_v1) == 64, "native entry v1");
 extern struct plan msh_parse_v1(const uint8_t *, size_t, const Field *, size_t,
                                 struct msh_scratch_v1 *);
@@ -525,14 +528,126 @@ static void launch(Session *s, Field *args, size_t argc, Field *env, size_t envc
     else s->pid = r.value;
 }
 
+/* Parsed argv must already be exactly "edit", "-". A variable, quote or
+ * escape may never turn an ordinary line into a request for more input. */
+static int literal_edit(const Session *s)
+{
+    for (size_t i = 0; i < s->used; ++i) {
+        uint8_t c = s->line[i];
+        if (c != ' ' && c != '\t' && c != '-' && (c < 'a' || c > 'z')) return 0;
+    }
+    return 1;
+}
+
+static void draft_print(Session *s, int numbered)
+{
+    const struct msh_draft_v1 *d = &s->parse.draft;
+    _Static_assert(MSH_DRAFT_ROWS_V1 <= 99 && sizeof d->rows[0].text <= UINT8_MAX &&
+                   MSH_DRAFT_ROWS_V1 * (sizeof d->rows[0].text + 5) <= sizeof s->parse.words,
+                   "draft display");
+    uint8_t *buf = s->parse.words;
+    size_t n = 0;
+    for (unsigned i = 0; i < d->count; ++i) {
+        if (numbered) {
+            if (i + 1 >= 10) buf[n++] = '0' + (i + 1) / 10;
+            buf[n++] = '0' + (i + 1) % 10;
+            buf[n++] = ' ';
+            buf[n++] = ' ';
+        }
+        meridian_memcpy_v1(buf + n, d->rows[i].text, d->rows[i].length);
+        n += d->rows[i].length;
+        buf[n++] = '\n';
+    }
+    write_output(s, n);
+}
+
+/* One complete input line, no expansion or shell dispatch. Check the
+ * entire operation before moving any rows. Only :out prints and leaves. */
+static void edit_line(Session *s)
+{
+    struct msh_draft_v1 *d = &s->parse.draft;
+    Field line = {s->line, s->used};
+    if (s->eof) {
+        s->editing = 0;
+        fail(s, 1, MSH_DRAFT_EOF_V1, 0);
+        return;
+    }
+    if (s->overflow || line.length > sizeof d->rows[0].text) goto limit;
+    for (size_t i = 0; i < line.length; ++i)
+        if (line.data[i] < ' ' || line.data[i] > '~') goto syntax;
+
+    unsigned pos = d->count;
+    int insert = 1;
+    if (line.length && line.data[0] == ':') {
+        if (IS(line, ":q")) { s->editing = 0; return; }
+        if (IS(line, ":clear")) { meridian_memset_v1(d, 0, sizeof *d); return; }
+        if (IS(line, ":p") || IS(line, ":n") || IS(line, ":out")) {
+            draft_print(s, IS(line, ":n"));
+            if (IS(line, ":out") && !s->command.problem) s->editing = 0;
+            return;
+        }
+        if (line.length < 2) goto syntax;
+        uint8_t op = line.data[1];
+        if (op == ':') {
+            ++line.data;
+            --line.length;
+        } else {
+            if (op != 'i' && op != 'r' && op != 'd') goto syntax;
+            insert = op == 'i';
+            if (!IS(line, ":d")) {
+                if (line.length < 4 || line.data[2] != ' ') goto syntax;
+                size_t end = 3;
+                while (end < line.length && line.data[end] != ' ') ++end;
+                struct meridian_decimal_u64_v1 n =
+                    meridian_parse_u64_dec_v1(line.data + 3, end - 3);
+                if (n.status || !n.value || n.value > (unsigned)d->count + insert) goto syntax;
+                pos = (unsigned)n.value - 1;
+                if (end < line.length) {
+                    if (op == 'd') goto syntax;
+                    ++end;
+                }
+                line.data += end;
+                line.length -= end;
+            } else if (!d->count) goto syntax;
+            else --pos;
+            if (op == 'd') {
+                for (unsigned i = pos; i + 1 < d->count; ++i)
+                    meridian_memcpy_v1(&d->rows[i], &d->rows[i + 1], sizeof d->rows[i]);
+                meridian_memset_v1(&d->rows[--d->count], 0, sizeof d->rows[0]);
+                return;
+            }
+        }
+    }
+    if (insert) {
+        if (d->count == MSH_DRAFT_ROWS_V1) goto limit;
+        for (unsigned i = d->count; i > pos; --i)
+            meridian_memcpy_v1(&d->rows[i], &d->rows[i - 1], sizeof d->rows[i]);
+        ++d->count;
+    }
+    struct msh_line_v1 *row = &d->rows[pos];
+    meridian_memset_v1(row, 0, sizeof *row);
+    row->length = (uint8_t)line.length;
+    meridian_memcpy_v1(row->text, line.data, line.length);
+    return;
+syntax:
+    fail(s, 2, MSH_SYNTAX_V1, 0);
+    return;
+limit:
+    fail(s, 2, MSH_LIMIT_V1, 0);
+}
+
 enum { BLANK, COMMAND, EXIT };
 
 static int execute(Session *s)
 {
     Field env[MERIDIAN_START_VARS_V1], args[MERIDIAN_START_ARGS_V1];
     const size_t envc = s->envc;
-    fields(s->env, 0, env, envc);
     meridian_memset_v1(&s->command, 0, sizeof s->command);
+    if (s->editing) {
+        edit_line(s);
+        return s->editing && !s->command.problem ? BLANK : COMMAND;
+    }
+    fields(s->env, 0, env, envc);
     if (s->overflow || s->used > MERIDIAN_START_BYTES_V1) {
         fail(s, 2, MSH_LIMIT_V1, 0);
         return COMMAND;
@@ -569,15 +684,30 @@ static int execute(Session *s)
         fail(s, 2, MSH_SYNTAX_V1, 0);
     } else if (IS(args[0], "echo")) {
         echo(s, args, first.argc, p.target);
+    } else if (!s->ops.image && IS(args[0], "edit")) {
+        if (!s->history.interactive || first.argc != 2 || !IS(args[1], "-") ||
+            p.target.mode || !literal_edit(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
+        else if (s->eof) fail(s, 1, MSH_DRAFT_EOF_V1, 0);
+        else {
+            meridian_memset_v1(&s->parse.draft, 0, sizeof s->parse.draft);
+            s->editing = 1;
+            return BLANK;
+        }
     } else if (!s->ops.image && IS(args[0], "help")) {
         /* All fixed front ends share these builtins. Leave the full
          * adapter's external name resolution alone. */
         static const char names[] = "help  echo  history  exit\n";
-        _Static_assert(sizeof names - 1 <= sizeof s->parse.words, "help display");
+        static const char editor[] = "edit -   :p  :n  :i N  :r N  :d [N]  :clear  ::  :out  :q\n";
+        _Static_assert(sizeof names + sizeof editor - 2 <= sizeof s->parse.words, "help display");
         if (first.argc != 1 || p.target.mode || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
         else {
             meridian_memcpy_v1(s->parse.words, names, sizeof names - 1);
-            write_output(s, sizeof names - 1);
+            size_t n = sizeof names - 1;
+            if (s->history.interactive) {
+                meridian_memcpy_v1(s->parse.words + n, editor, sizeof editor - 1);
+                n += sizeof editor - 1;
+            }
+            write_output(s, n);
         }
 #ifdef MRD_INSTALLED_HOSTNAME
     } else if (IS(args[0], "hostname")) {
@@ -713,7 +843,7 @@ Stop msh_run_v1(Session *s, uint32_t read_budget)
                           valid_error(r) ? r.status : MERIDIAN_NATIVE_INVALID_V1};
         if (!r.value) {
             s->eof = 1;
-            if (!s->used && !s->overflow) break;
+            if (!s->used && !s->overflow && !s->editing) break;
         } else if (c != '\n') {
             if (s->used < sizeof s->line) s->line[s->used++] = c;
             else s->overflow = 1;
@@ -724,7 +854,8 @@ Stop msh_run_v1(Session *s, uint32_t read_budget)
         int action = execute(s);
         s->used = s->overflow = 0;
         meridian_memset_v1(s->line, 0, sizeof s->line);
-        meridian_memset_v1(&s->parse, 0, sizeof s->parse);
+        if (s->editing) meridian_memset_v1(s->parse.words, 0, sizeof s->parse.words);
+        else meridian_memset_v1(&s->parse, 0, sizeof s->parse);
         if (action == BLANK) continue;
         Stop stop = settle(s);
         if (stop.reason != MSH_SLICE_V1) return stop;

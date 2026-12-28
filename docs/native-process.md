@@ -237,6 +237,10 @@ x86-64 采用独立的 `SYSCALL` 约定，不复用早期样本中断。RAX 高 
 - 仅字面 `history` 可列出历史；不接受参数、引号、转义或展开所得的命令名。按旧到新从 1 编号，空表无输出。显式 `history > h.txt` 或 `history >> h.txt` 沿用 [Shell 输出事务](../src/user/shell/README.md#资源归属)和原有文件限制；空表拒绝导出，不打开目标。没有文件服务时不回退到屏幕或其他卷。历史不自动读写磁盘，Live 亦然；这不是按用户持久保存、跨重启恢复或方向键浏览。
 - 前台循环在 EOF 或 `exit` 结束时清空会话；可恢复的输入错误或等待暂停保留原会话，避免重复记录。[独立程序](../src/user/shell/program.c)在返回前另清空历史区，包括提示符写入或读取失败。这里只描述用户态工作区，不保证介质擦除。
 
+### 原生 Shell 的逐行草稿
+
+[交互流的 `edit -`](../src/user/shell/README.md#交互式逐行草稿) 在普通用户程序中维护一份易失草稿。入口必须是显式 `-i` 的字面命令并已换行。每个实例独占原解析工作区：编辑期间暂停词法解析，改用参数块存最多 16 行、每行 127 字节可打印 ASCII；输出和错误沿用原有标准流。状态跨单字节读取保留，每轮不多读下一条命令。编辑行不进入历史，不查询程序映像、文件或终端设置。仅显式预览和 `:out` 会输出正文；`:q` 或 EOF 丢弃草稿。该功能不提供按路径打开、版本检查、写入 HOME 或重启恢复，也不是维护终端的文件编辑器。
+
 ## 已安装系统的受保护终端
 
 `PROTECTED_CONSOLE=1` 只为已安装系统模板编入[私有终端提供方](../src/kernel/protected_console.rs)，默认关闭。须同时启用首进程构建档（`EARLY_ELF=1 EARLY_RUN=0 EXT4_PROBE=1 PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 SERVICE_TASKS=1`）及[普通标准流](native-process.md#普通会话的受限标准流)（`NATIVE_SESSIONS=1 NATIVE_HANDLES=1 PTY_PAIRS=1 NATIVE_STREAMS=1`）。此开关不提供设备授权、凭据、登录服务或进程启动权。它不更换维护 TTY、修改 Live 镜像入口或增加用户 ABI。

@@ -84,6 +84,8 @@ static void diagnostic(uint64_t error, uint32_t id)
 #endif
         [MSH_PROTOCOL_V1] = {"mrdsh: invalid operation result\n",
                              "mrdsh: 操作结果无效\n", "mrdsh: 操作結果無效\n"},
+        [MSH_DRAFT_EOF_V1] = {"mrdsh: end of input, draft discarded\n",
+                              "mrdsh: 输入结束，草稿已丢弃\n", "mrdsh: 輸入結束，草稿已捨棄\n"},
         [USAGE] = {"usage: mrdsh [-i]\n", "用法: mrdsh [-i]\n", "用法: mrdsh [-i]\n"},
         [INPUT_FAILED] = {"mrdsh: input failed\n", "mrdsh: 输入失败\n", "mrdsh: 輸入失敗\n"},
         [STOPPED] = {"mrdsh: session stopped\n", "mrdsh: 会话已停止\n", "mrdsh: 工作階段已停止\n"},
@@ -172,7 +174,7 @@ static uint32_t run(const Entry *entry, uint32_t bytes)
 #ifdef MRD_INSTALLED_COMMAND
             !session.pid &&
 #endif
-            !message(error, "mrdsh> "))
+            !message(error, session.editing ? "edit> " : "mrdsh> "))
             return 125;
         uint32_t budget = interactive ? 1 : 256;
 #ifdef MRD_INSTALLED_COMMAND
@@ -201,6 +203,11 @@ uint32_t mrdsh_entry_v1(const Entry *entry, uint32_t bytes)
     uint32_t result = run(entry, bytes);
     /* This one-shot entry cannot resume after a fatal input or prompt
      * error. Forget its history without resetting pending resources. */
+    if (session.editing) {
+        meridian_memset_v1(&session.parse, 0, sizeof session.parse);
+        meridian_memset_v1(session.line, 0, sizeof session.line);
+        session.editing = 0;
+    }
     meridian_memset_v1(&session.history, 0, sizeof session.history);
     return result;
 }

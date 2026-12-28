@@ -16,7 +16,7 @@ enum {
 #ifdef MRD_INSTALLED_MONOTONIC
     MSH_UPTIME_V1,
 #endif
-    MSH_PROBLEM_COUNT_V1,
+    MSH_DRAFT_EOF_V1, MSH_PROBLEM_COUNT_V1,
 };
 struct msh_command_v1 {
     uint32_t code, problem;
@@ -38,13 +38,24 @@ struct msh_ops_v1 {
     void (*report)(void *, uint64_t error, const struct msh_command_v1 *);
 };
 
-struct msh_scratch_v1 {
-    uint8_t block[MERIDIAN_START_BYTES_V1], words[MERIDIAN_START_BYTES_V1];
-};
 /* A visible interactive line is retained in full or not at all. */
 enum { MSH_HISTORY_ROWS_V1 = 16, MSH_HISTORY_BYTES_V1 = 127 };
 struct msh_line_v1 {
     uint8_t length, text[MSH_HISTORY_BYTES_V1];
+};
+/* While editing, no line is passed to the lexer. Reuse its idle argv
+ * block for the draft and its normal output scratch for previews. */
+enum { MSH_DRAFT_ROWS_V1 = 16 };
+struct msh_draft_v1 {
+    uint8_t count;
+    struct msh_line_v1 rows[MSH_DRAFT_ROWS_V1];
+};
+struct msh_scratch_v1 {
+    union {
+        uint8_t block[MERIDIAN_START_BYTES_V1];
+        struct msh_draft_v1 draft;
+    };
+    uint8_t words[MERIDIAN_START_BYTES_V1];
 };
 struct msh_history_v1 {
     uint8_t interactive, muted, next, count;
@@ -72,6 +83,7 @@ struct msh_session_v1 {
     uint8_t line[MERIDIAN_START_BYTES_V1 + 1]; /* allow CR before LF */
     struct msh_scratch_v1 parse;
     struct msh_history_v1 history;
+    uint8_t editing;
 };
 
 enum {
