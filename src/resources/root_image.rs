@@ -7,6 +7,8 @@ compile_error!("the offline root image receiver requires a Linux host");
 use super::uefi_image::{Carrier, Parameters};
 use meridian_installed_root::{Volume, system_manifest::{LAYOUT, MANIFEST_MODE, MANIFEST_PATH, SIZE}};
 use meridian_root_probe::root_readback::{self, Member, IMAGE_BYTES};
+#[cfg(mrd_offline_login)]
+use root_readback::LoginVolume;
 use std::{
     fs::{self, File, Metadata, OpenOptions, Permissions},
     io::{self, Read, Write},
@@ -23,17 +25,29 @@ const HOME: &str = ".root.ext4.work/home";
 
 // The second filesystem cannot be populated from the system file list.
 #[derive(Clone, Copy)]
-enum Contents<'a> { Root(&'a [Member<'a>]), EmptyHome }
+enum Contents<'a> {
+    Root(&'a [Member<'a>]),
+    EmptyHome,
+    #[cfg(mrd_offline_login)]
+    Sample(LoginVolume, &'a [Member<'a>]),
+}
 
 impl Contents<'_> {
     fn path(self) -> &'static str {
-        match self { Self::Root(_) => TEMP, Self::EmptyHome => HOME }
+        match self {
+            Self::EmptyHome => HOME,
+            #[cfg(mrd_offline_login)]
+            Self::Sample(LoginVolume::Home, _) => HOME,
+            _ => TEMP,
+        }
     }
 
     fn matches(self, data: &[u8], uuid: [u8; 16]) -> bool {
         match self {
             Self::Root(entries) => root_readback::matches(data, uuid, entries),
             Self::EmptyHome => root_readback::empty_home(data, uuid),
+            #[cfg(mrd_offline_login)]
+            Self::Sample(volume, entries) => volume.empty_slots(data, uuid, entries),
         }
     }
 }
@@ -73,6 +87,18 @@ fn check_file(path: &str, original: &Metadata, mode: u32, bytes: usize) -> io::R
     let named = fs::symlink_metadata(path)?;
     require(same_file(&named, original) && named.mode() & 0o7777 == mode &&
         named.nlink() == 1 && named.len() == bytes as u64, "root image file changed")
+}
+
+// In the sample-only mode both PE and early image must also be
+// read-only single files belonging to this same private workspace.
+#[cfg(mrd_offline_login)]
+pub(super) fn input(path: &str, file: &File, bytes: u64) -> io::Result<()> {
+    let owner = private_workspace()?;
+    let meta = file.metadata()?;
+    require(meta.dev() == owner.dev() && meta.uid() == owner.uid() && meta.gid() == owner.gid() &&
+        meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o7777 == 0o444 && meta.len() == bytes,
+        "login preflight requires a private read-only receiver input")?;
+    check_file(path, &meta, 0o444, usize::try_from(bytes).map_err(io::Error::other)?)
 }
 
 // The platform tools and their configuration are trusted installation
@@ -122,12 +148,12 @@ fn run(source: Contents<'_>, original: &Metadata, name: &str, args: &[&str], inp
 
 // Minimal in-memory ustar stream for mke2fs -d -. Numeric IDs are zero;
 // no host paths, links, extended headers, timestamps or arbitrary names.
-fn archive(entries: &[Member<'_>]) -> io::Result<Vec<u8>> {
+fn archive(entries: &[Member<'_>], late: &str) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for item in entries {
-        // The formatter supplies the root itself. Create /home only after
-        // removing its automatic directory, so ".." keeps a 12-byte record.
-        if matches!(item.path, "/" | "/home") { continue; }
+        // Create one directory only after removing lost+found so ".."
+        // keeps a 12-byte record. The formatter supplies the root itself.
+        if item.path == "/" || item.path == late { continue; }
         let name = item.path.strip_prefix('/').ok_or_else(|| io::Error::other("invalid root member"))?;
         require(name.len() < 100 && name.split('/').all(|s| !matches!(s, "" | "." | "..") &&
             s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))),
@@ -157,25 +183,52 @@ fn archive(entries: &[Member<'_>]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn format(file: &File, original: &Metadata, uuid: [u8; 16], source: Contents<'_>) -> io::Result<()> {
+// The private recipe knows nothing about executable paths or the
+// workspace. Only format() runs its fixed steps on the new file.
+fn populate(uuid: [u8; 16], source: Contents<'_>,
+            mut step: impl FnMut(&str, &[&str], Option<&[u8]>) -> io::Result<()>) -> io::Result<()> {
     let mut id = String::new();
     for (i, v) in uuid.iter().enumerate() {
         if matches!(i, 4 | 6 | 8 | 10) { id.push('-'); }
         id.push_str(&format!("{v:02x}"));
     }
-    file.set_len(IMAGE_BYTES as u64)?;
+    let features = "none,filetype,extent,64bit,extra_isize,metadata_csum";
+    #[cfg(mrd_offline_login)]
+    let features = match source {
+        Contents::Sample(volume, _) if volume.attributes() =>
+            "none,filetype,extent,64bit,extra_isize,metadata_csum,ext_attr",
+        _ => features,
+    };
     let mut args = vec!["-q", "-t", "ext4", "-b", "4096", "-I", "256", "-N", "4096",
         "-E", "root_owner=0:0,root_perms=0755,lazy_itable_init=0,nodiscard",
-        "-O", "none,filetype,extent,64bit,extra_isize,metadata_csum", "-U", id.as_str()];
+        "-O", features, "-U", id.as_str()];
     let input = match source {
-        Contents::Root(entries) => { args.extend(["-d", "-"]); Some(archive(entries)?) }
+        Contents::Root(entries) => Some(archive(entries, "/home")?),
         Contents::EmptyHome => None,
+        #[cfg(mrd_offline_login)]
+        Contents::Sample(LoginVolume::Home, _) => None,
+        #[cfg(mrd_offline_login)]
+        Contents::Sample(_, entries) => Some(archive(entries, "/root")?),
     };
-    run(source, original, "mke2fs", &args, input.as_deref())?;
-    run(source, original, "debugfs", &["-w", "-R", "rmdir /lost+found"], None)?;
+    if input.is_some() { args.extend(["-d", "-"]); }
+    step("mke2fs", &args, input.as_deref())?;
+    step("debugfs", &["-w", "-R", "rmdir /lost+found"], None)?;
     if matches!(source, Contents::Root(_)) {
-        run(source, original, "debugfs", &["-w", "-R", "mkdir /home"], None)?;
+        step("debugfs", &["-w", "-R", "mkdir /home"], None)?;
     }
+    #[cfg(mrd_offline_login)]
+    if matches!(source, Contents::Sample(LoginVolume::RootA | LoginVolume::RootB, _)) {
+        // Removing lost+found usually frees inode 11. Never let /home
+        // or either protected anchor take it: ext4_login requires >=12.
+        step("debugfs", &["-w", "-R", "mkdir /root"], None)?;
+        step("debugfs", &["-w", "-R", "set_inode_field /root mode 040700"], None)?;
+    }
+    Ok(())
+}
+
+fn format(file: &File, original: &Metadata, uuid: [u8; 16], source: Contents<'_>) -> io::Result<()> {
+    file.set_len(IMAGE_BYTES as u64)?;
+    populate(uuid, source, |name, args, input| run(source, original, name, args, input))?;
     file.set_permissions(Permissions::from_mode(0o400))?;
     file.sync_all()?;
     run(source, original, "e2fsck", &["-fn"], None)
@@ -208,6 +261,23 @@ fn create(path: &str, owner: &Metadata, slot: &mut Option<Metadata>) -> io::Resu
     Ok(file)
 }
 
+fn check_stage(owner: &Metadata) -> io::Result<()> {
+    let stage = fs::symlink_metadata(STAGE)?;
+    require(stage.is_dir() && stage.mode() & 0o7777 == 0o700 && stage.dev() == owner.dev() &&
+        stage.uid() == owner.uid() && stage.gid() == owner.gid(), "invalid private staging directory")
+}
+
+fn clear_stage<const N: usize>(items: [(&str, &Option<Metadata>); N]) -> io::Result<()> {
+    for (path, item) in items {
+        if let Some(meta) = item {
+            require(same_file(&fs::symlink_metadata(path)?, meta), "image staging file changed")?;
+            fs::remove_file(path)?;
+        }
+    }
+    fs::remove_dir(STAGE)?;
+    absent(STAGE)
+}
+
 fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>>) -> io::Result<()> {
     let owner = private_workspace()?;
     let (target, bytes) = disk.map_or((FINAL, IMAGE_BYTES), |c| (DISK, c.bytes()));
@@ -229,9 +299,7 @@ fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>
     let mut raw = None;
     let mut linked = false;
     let result = (|| {
-        let stage = fs::symlink_metadata(STAGE)?;
-        require(stage.is_dir() && stage.mode() & 0o7777 == 0o700 && stage.dev() == owner.dev() &&
-            stage.uid() == owner.uid() && stage.gid() == owner.gid(), "invalid private staging directory")?;
+        check_stage(&owner)?;
         let checked = prepare(&owner, &mut original, uuid, Contents::Root(entries))?;
         // Publish one link only, never an intermediate ROOT or HOME.
         // Use the checked buffers, not names supplied by a caller.
@@ -258,14 +326,7 @@ fn materialize(uuid: [u8; 16], entries: &[Member<'_>], disk: Option<&Carrier<'_>
     })();
     let published = if disk.is_some() { raw.as_ref() } else { original.as_ref() };
     let cleanup: io::Result<()> = (|| {
-        for (path, item) in [(RAW, &raw), (HOME, &separate), (TEMP, &original)] {
-            if let Some(meta) = item {
-                require(same_file(&fs::symlink_metadata(path)?, meta), "image staging file changed")?;
-                fs::remove_file(path)?;
-            }
-        }
-        fs::remove_dir(STAGE)?;
-        absent(STAGE)?;
+        clear_stage([(RAW, &raw), (HOME, &separate), (TEMP, &original)])?;
         if linked {
             check_file(target, published.ok_or_else(|| io::Error::other("missing image"))?, 0o400, bytes)?;
             File::open(".")?.sync_all()?;
@@ -288,6 +349,11 @@ pub(super) fn publish(root: Volume, home: Option<Volume>, files: &[Vec<u8>],
                      canonical: &[u8; SIZE], disk: Option<(Parameters, &[u8])>) -> io::Result<()> {
     require(disk.is_some() || home.is_none(), "a separate HOME requires a full B carrier")?;
     let carrier = disk.map(|(ids, pe)| Carrier::new(ids, root, home, pe)).transpose()?;
+    let entries = layout(files, canonical)?;
+    materialize(root.fs_uuid, &entries, carrier.as_ref())
+}
+
+fn layout<'a>(files: &'a [Vec<u8>], canonical: &'a [u8; SIZE]) -> io::Result<Vec<Member<'a>>> {
     let mut data = files.iter().map(Vec::as_slice);
     let mut entries = Vec::new();
     let missing = || io::Error::other("incomplete checked root file set");
@@ -301,5 +367,34 @@ pub(super) fn publish(root: Volume, home: Option<Volume>, files: &[Vec<u8>],
     require(data.next().is_none(), "unexpected root file")?;
     entries.push(Member { path: "/root", mode: 0o700, body: None });
     entries.push(Member { path: "/home", mode: 0o755, body: None });
-    materialize(root.fs_uuid, &entries, carrier.as_ref())
+    Ok(entries)
+}
+
+// Strict receiver only. Never consume account material, borrow a previous
+// volume or fall through to the publisher. Both samples are disposable.
+#[cfg(mrd_offline_login)]
+pub(super) fn preflight(root: Volume, home: Option<Volume>, files: &[Vec<u8>],
+                       canonical: &[u8; SIZE]) -> io::Result<()> {
+    let owner = private_workspace()?;
+    for path in [FINAL, DISK, "dual.raw"] { absent(path)?; }
+    let mut entries = layout(files, canonical)?;
+    for path in ["/accounts", "/credentials"] {
+        entries.push(Member { path, mode: 0o700, body: None });
+    }
+    let role = if home.is_some() { LoginVolume::RootB } else { LoginVolume::RootA };
+    let mut original = None;
+    let mut separate = None;
+    fs::DirBuilder::new().mode(0o700).create(STAGE)?;
+    let result = (|| {
+        check_stage(&owner)?;
+        drop(prepare(&owner, &mut original, root.fs_uuid, Contents::Sample(role, &entries))?);
+        if let Some(volume) = home {
+            let empty = [Member { path: "/", mode: 0o755, body: None }];
+            drop(prepare(&owner, &mut separate, volume.fs_uuid, Contents::Sample(LoginVolume::Home, &empty))?);
+        }
+        Ok(())
+    })();
+    clear_stage([(HOME, &separate), (TEMP, &original)])?;
+    File::open(".")?.sync_all()?;
+    result
 }

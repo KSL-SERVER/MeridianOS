@@ -538,6 +538,21 @@ init 已实际收到挂载和设备的两条就绪消息，提交登录服务创
 - 只在 ROOT 读 `/accounts/account` 与 `/credentials/password`。卷根 0:0、0755，两个目录各为 0:0、0700 且只有对应文件；文件 0:0、0600、单链接、非零代次、版本依次为 2 和 1、整秒时间、精确大小、块尾为零。只接受锁定 MFAC、普通名、1000:1000、0700、非零创建标识和独立交接指定的全部卷标识。MLPV 的格式、用途、参数、创建标识、姓名、主身份、两项非零代次和部署字段须相符。公开 VFS 不能借宽松权限回退打开这两个目录或文件。
 - 有效 HOME 所在卷必须带兼容位 `EXT_ATTR`，不允许日志。只在专用路径接受唯一规范的 inode 内联 `trusted.meridian.home`，其创建标识必须等于锁定 MFAC 的值。目录由该记录的规范名称确定，1000:1000、0700、非零 inode 代次。A 检查 ROOT 上的 `/home/<name>`；B 检查 ROOT 上的空挂载点及独立 HOME 卷根下的 `/<name>`，不回退到被遮盖目录。该属性不开放给普通读取路径。
 
+### 无记录的登录卷格式预检
+
+在上述 `INSTALLED_AUTHORITY=1 INSTALLED_LOGIN_FILES=1` 部署档上另选 `INSTALLED_ROOT_IMAGE=1`，用 Linux 宿主的 `installed-root-programs` 构建。仅在[独占接收目录](#布局-a-的离线文件系统镜像)显式执行：
+
+```sh
+"$tool" verify-system "$sealed_bytes" "$sealed_sha256" --preflight-login-volumes < "$approved_plan"
+```
+
+这只回答**当前宿主能否为指定构建制备符合要求的空目录和卷格式**。不发布卷，不接收、创建或读取任何实际账户或口令记录，不核准部署。不与其他输出选项组合。原有 `--root-image`、`--uefi-image`、`--dual-image` 仍只制备原格式，不接受新兼容位。
+
+- **先核接收件。** 沿用[独立交付计划与封装凭据](#单独封装部署-pe)及[严格接收树](#固定构建的五程序封装)。本选项要求 `kernel.sealed`、`early.img` 和 `system.manifest` 均为接收目录同设备、同属主和组的 0444 单链接普通文件。计划与凭据必须由另一受信渠道取得；工具不能认证其来源。复核 PE 与内嵌早期镜像、清单及副本、每个程序和资料的构建对照、正文和所有目录后，才用同批已核字节启动[临时制备](../src/resources/root_image.rs)。不把新目录加进接收树。
+- **分卷回读。** 沿用受信工具路径、64 MiB 单组窄档、逐卷同步及 `e2fsck -fn`。仅 A 的 ROOT、B 的独立 HOME 取兼容位 `EXT_ATTR`（恰为 8）；B 的 ROOT 仍为 0。所有卷禁用日志，**都不得已有属性**。ROOT 在原目标基础上增加空的 `/accounts` 与 `/credentials`（0:0、0700），`/home` 仍为空（0:0、0755）。先随文件树制备这三项，移除 `lost+found` 后再补空 `/root`（0:0、0700）。旧顺序可能把刚释放的 inode 11 分给 `/home`，通用检查通过也不满足 A 的[受保护读端](../src/kernel/ext4_login.rs)。本预检要求上述三项的 inode 均至少为 12。B 的独立 HOME 只有 0:0、0755 卷根及点项，不退回 ROOT 的空挂载点。
+- **计入后续开销。** [独立回读](../src/resources/root_readback.rs)复核 UUID、精确目录、模式、分配、校验和及正文。每卷 512 块上限内还要留出必要的空闲块和同数的可用 inode（编号至少 12）：两个受保护文件各一块，普通用户目录一块，规范内联属性不另占块。故 A 的 ROOT 另需 3 块；B 的 ROOT 另需 2 块，HOME 另需 1 块。此检查不占用编号，不保证未来创建操作自动选对 inode，也没有建立或核验实际的 `trusted.meridian.home`。
+- **不交付产物。** 已有 `root.ext4`、`uefi.raw`、`dual.raw` 或 `.root.ext4.work` 均拒绝，不读取它们。仅在新建的 0700 暂存目录内用普通文件 `volume` 和可选的 `home`，每卷独立回读后即丢弃内存副本。成功或失败都清理本次暂存物并同步工作目录；清理或同步失败同样报错。成功只返回退出码 0，标准输出为空。异常中断或发现残留须隔离工作目录，不能续用。没有 GPT、启动、挂载、登录或写入授权。
+
 ### 受保护请求的一次随机取样
 
 默认 `INSTALLED_TRUST_RDSEED=0`。仅在部署方已独立评估并信任对应 CPU、固件及虚拟化环境时，才在上述受保护记录档同时选 `PROTECTED_CONSOLE=1 INSTALLED_TRUST_RDSEED=1`。须有 `INSTALLED_AUTHORITY=1 INSTALLED_LOGIN_FILES=1` 和完整原生标准流档。维护版的 `TRUST_RDSEED=1` 不为部署选源，反向也不生效。

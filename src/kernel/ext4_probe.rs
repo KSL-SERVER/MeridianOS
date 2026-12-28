@@ -1,5 +1,9 @@
 #![no_std]
 
+#[cfg(all(mrd_offline_login, any(not(mrd_offline_root), not(target_os = "linux"), os_installed_system,
+          os_home_pair_entry, os_ext4_ordered, os_ext4_journal_check, os_ext4_rsc_check, os_ext4_dir_diag)))]
+compile_error!("fresh login volumes require the isolated Linux host reader");
+
 #[cfg(all(os_ext4_root_diag, any(os_installed_system, os_ext4_ordered, os_home_pair_entry,
                                 os_home_callbacks, mrd_offline_root)))]
 compile_error!("maintenance root reporting must stay separate from deployment and offline readers");
@@ -183,6 +187,9 @@ struct Super {
 #[derive(Clone, Copy)]
 enum LogState {
     Idle,
+    // Explicit offline readback only. No journal or attribute values.
+    #[cfg(mrd_offline_login)]
+    FreshHome,
     #[cfg(os_ext4_ordered)]
     Active,
     // Clean internal journal with EXT_ATTR. Only the offline HOME library and
@@ -203,6 +210,10 @@ fn check_superblock(b: &Block, sectors: u32, journal: bool) -> Check<Super> {
 fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<Super> {
     let recover = match state {
         LogState::Idle => 0,
+        #[cfg(mrd_offline_login)]
+        LogState::FreshHome if !journal => 0,
+        #[cfg(mrd_offline_login)]
+        LogState::FreshHome => return Err(Unsupported),
         #[cfg(os_ext4_ordered)]
         LogState::Active if journal => 4,
         #[cfg(os_ext4_ordered)]
@@ -222,6 +233,8 @@ fn super_for(b: &Block, sectors: u32, journal: bool, state: LogState) -> Check<S
     // compat=none or exactly HAS_JOURNAL; incompat=filetype|extent|64bit;
     // ro_compat=extra_isize|metadata_csum.
     let compat = if journal { 4 } else { 0 };
+    #[cfg(mrd_offline_login)]
+    let compat = if matches!(state, LogState::FreshHome) { 8 } else { compat };
     // Deployment login only: permit EXT_ATTR, not a journal or a new
     // public attribute API. The sole legal attribute has a private check.
     #[cfg(os_installed_login_files)]

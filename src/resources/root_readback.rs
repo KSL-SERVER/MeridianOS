@@ -30,17 +30,62 @@ fn parent(path: &str) -> Option<(&str, &str)> {
     Some((if base.is_empty() { "/" } else { base }, name))
 }
 
+// Count a future single-block file for each protected record and one
+// block for the user's directory on the effective HOME. Its required
+// attribute is inline. This is headroom only, never a reservation.
+#[cfg(mrd_offline_login)]
+#[derive(Clone, Copy)]
+pub enum LoginVolume { RootA, RootB, Home }
+
+#[cfg(mrd_offline_login)]
+impl LoginVolume {
+    pub fn attributes(self) -> bool { !matches!(self, Self::RootB) }
+
+    fn spare(self, members: &[Member<'_>]) -> Check<u32> {
+        if matches!(self, Self::Home) {
+            if !matches!(members, [Member { path: "/", mode: 0o755, body: None }]) {
+                return Err(Invalid);
+            }
+            return Ok(1);
+        }
+        if !matches!(members.len(), 21 | 22) ||
+            !matches!(members[0], Member { path: "/", mode: 0o755, body: None }) {
+            return Err(Invalid);
+        }
+        for (name, mode) in [("/root",0o700), ("/home",0o755), ("/accounts",0o700), ("/credentials",0o700)] {
+            if !members.iter().any(|m| m.path == name && m.body.is_none() && m.mode == mode) ||
+                members.iter().any(|m| parent(m.path).is_some_and(|(base,_)| base == name)) {
+                return Err(Invalid);
+            }
+        }
+        Ok(if matches!(self, Self::RootA) { 3 } else { 2 })
+    }
+
+    pub fn empty_slots(self, data: &[u8], uuid: Guid, members: &[Member<'_>]) -> bool {
+        check(data, uuid, members, Some(self)).is_ok()
+    }
+}
+
 // All paths and modes come from the receiver's fixed layout. Resolve each
 // expected name through its previously checked ancestors. Exact child counts
 // then exclude extras, including hidden entries under an empty mount point.
-fn check(data: &[u8], uuid: Guid, members: &[Member<'_>]) -> Check<()> {
-    if data.len() != IMAGE_BYTES || members.is_empty() || members.len() > 20 {
-        return Err(Invalid);
-    }
-    let sb = superblock(block(data, 0)?, BLOCKS * 8)?;
+fn check(data: &[u8], uuid: Guid, members: &[Member<'_>],
+         #[cfg(mrd_offline_login)] login: Option<LoginVolume>) -> Check<()> {
+    if data.len() != IMAGE_BYTES || members.is_empty() { return Err(Invalid); }
+    let first = block(data, 0)?;
+    #[cfg(mrd_offline_login)]
+    let (state, spare) = if let Some(volume) = login {
+        let state = if volume.attributes() { LogState::FreshHome } else { LogState::Idle };
+        (state, volume.spare(members)?)
+    } else { (LogState::Idle, 0) };
+    #[cfg(not(mrd_offline_login))]
+    let (state, spare) = (LogState::Idle, 0u32);
+    let limit = if spare == 0 { 20 } else { 22 };
+    if members.len() > limit { return Err(Invalid); }
+    let sb = super_for(first, BLOCKS * 8, false, state)?;
     if (sb.blocks, sb.inodes, sb.uuid) != (BLOCKS, INODES, uuid) { return Err(Identity); }
     let used = sb.blocks - sb.free_blocks;
-    if used as usize > BUDGET { return Err(TooSmall); }
+    if (used + spare) as usize > BUDGET || sb.free_blocks < spare { return Err(TooSmall); }
     let gd = group(block(data, 1)?, &sb)?;
     let bb = block(data, 2)?;
     let ib = block(data, 3)?;
@@ -52,7 +97,13 @@ fn check(data: &[u8], uuid: Guid, members: &[Member<'_>]) -> Check<()> {
         return Err(Corrupt);
     }
 
-    let mut seen = [0u32; 20];
+    // Inode 11 may be free after lost+found removal. The login reader
+    // rejects that number for the protected anchors and future objects.
+    #[cfg(mrd_offline_login)]
+    if spare != 0 && (11..sb.inodes).filter(|&bit| !allocated(ib, bit))
+        .take(spare as usize).count() != spare as usize { return Err(TooSmall); }
+    const MAX: usize = if cfg!(mrd_offline_login) { 22 } else { 20 };
+    let mut seen = [0u32; MAX];
     let mut extents = [0u8; (BLOCKS / 8) as usize];
     let mut accounted = sb.table_end;
     let root = inode(block(data, 4)?, &sb, 2, true, 0, false)?;
@@ -88,6 +139,10 @@ fn check(data: &[u8], uuid: Guid, members: &[Member<'_>]) -> Check<()> {
             (node.uid, node.gid, node.mode) != (0, 0, u32::from(member.mode)) {
             return Err(Identity);
         }
+        #[cfg(mrd_offline_login)]
+        if spare != 0 && matches!(member.path, "/home" | "/accounts" | "/credentials") && number < 12 {
+            return Err(Identity);
+        }
         seen[i] = number;
         for id in node.block..node.block + node.blocks {
             let slot = &mut extents[(id / 8) as usize];
@@ -120,11 +175,11 @@ fn check(data: &[u8], uuid: Guid, members: &[Member<'_>]) -> Check<()> {
 }
 
 pub fn matches(data: &[u8], uuid: [u8; 16], members: &[Member<'_>]) -> bool {
-    check(data, uuid, members).is_ok()
+    check(data, uuid, members, #[cfg(mrd_offline_login)] None).is_ok()
 }
 
 // A separate read-only HOME is its own volume. No receiver member or
 // automatic directory belongs there, not even another /home.
 pub fn empty_home(data: &[u8], uuid: [u8; 16]) -> bool {
-    check(data, uuid, &[Member { path: "/", mode: 0o755, body: None }]).is_ok()
+    matches(data, uuid, &[Member { path: "/", mode: 0o755, body: None }])
 }

@@ -259,33 +259,56 @@ pub(super) use root_image::checksum;
 mod uefi_image;
 
 #[cfg(mrd_offline_root)]
+enum Target {
+    Root,
+    Disk(uefi_image::Parameters),
+    #[cfg(mrd_offline_login)]
+    LoginPreflight,
+}
+
+#[cfg(mrd_offline_root)]
 pub(super) struct ImageRequest {
     pub(super) pe: Vec<u8>,
-    disk: Option<uefi_image::Parameters>,
+    target: Target,
+}
+
+#[cfg(mrd_offline_login)]
+impl ImageRequest {
+    pub(super) fn guard(&self, path: &str, file: &fs::File, bytes: u64) -> io::Result<()> {
+        if matches!(self.target, Target::LoginPreflight) { root_image::input(path, file, bytes)?; }
+        Ok(())
+    }
 }
 
 #[cfg(mrd_offline_root)]
 pub(super) fn image_option(args: &[std::ffi::OsString]) -> io::Result<(&[std::ffi::OsString], Option<ImageRequest>)> {
-    let disk = match args {
-        [cmd, _, _, flag] if cmd == "verify-system" && flag == "--root-image" => None,
+    let target = match args {
+        [cmd, _, _, flag] if cmd == "verify-system" && flag == "--root-image" => Target::Root,
+        #[cfg(mrd_offline_login)]
+        [cmd, _, _, flag] if cmd == "verify-system" && flag == "--preflight-login-volumes" => Target::LoginPreflight,
         [cmd, _, _, flag, disk, esp, sectors, first, tail @ ..] if cmd == "verify-system" && flag == "--uefi-image" =>
-            Some(uefi_image::Parameters::parse(disk, esp, sectors, first, tail)?),
+            Target::Disk(uefi_image::Parameters::parse(disk, esp, sectors, first, tail)?),
         #[cfg(mrd_offline_dual)]
         [cmd, _, _, flag, disk, esp, sectors, first, tail @ ..] if cmd == "verify-system" && flag == "--dual-image" => {
             let mut ids = uefi_image::Parameters::parse(disk, esp, sectors, first, tail)?;
             ids.dual = true;
-            Some(ids)
+            Target::Disk(ids)
         }
         _ => return Ok((args, None)),
     };
-    Ok((&args[..3], Some(ImageRequest { pe: Vec::new(), disk })))
+    Ok((&args[..3], Some(ImageRequest { pe: Vec::new(), target })))
 }
 
 #[cfg(mrd_offline_root)]
 fn produce(expected: &Deployment, manifest: &Manifest, data: &[u8; SIZE], req: ImageRequest) -> io::Result<()> {
     let mut bodies = Vec::new();
     tree(manifest, Some(expected.manifest), Some(data), Some(&mut bodies))?;
-    let disk = req.disk.map(|ids| (ids, req.pe.as_slice()));
+    let disk = match req.target {
+        Target::Root => None,
+        Target::Disk(ids) => Some((ids, req.pe.as_slice())),
+        #[cfg(mrd_offline_login)]
+        Target::LoginPreflight => return root_image::preflight(expected.root, expected.home, &bodies, data),
+    };
     root_image::publish(expected.root, expected.home, &bodies, data, disk)
 }
 
@@ -294,7 +317,7 @@ use self::read as input;
 
 #[cfg(mrd_offline_root)]
 fn input(path: &str, image: &Option<ImageRequest>) -> io::Result<[u8; SIZE]> {
-    if image.as_ref().is_some_and(|v| v.disk.is_some()) {
+    if image.as_ref().is_some_and(|v| !matches!(v.target, Target::Root)) {
         member(path, &fs::metadata(".")?, MANIFEST_MODE, SIZE as u64)?
             .try_into().map_err(|_| io::Error::other("invalid manifest length"))
     } else { read(path) }

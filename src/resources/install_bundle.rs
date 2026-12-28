@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[cfg(all(mrd_offline_login, not(all(mrd_offline_root, mrd_pinned_programs))))]
+compile_error!("login volume preflight requires the strict offline image receiver");
+
 // Offline D-029 producer. The independent plan is data, never a source of
 // paths, program names, command-line options or inferred defaults.
 mod install_pe;
@@ -146,9 +149,11 @@ fn slot(image: &[u8]) -> io::Result<usize> {
 }
 
 fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SIZE],
-                 #[cfg(mrd_offline_root)] keep: Option<&mut Vec<u8>>) -> io::Result<()> {
+                 #[cfg(mrd_offline_root)] keep: Option<&mut system_package::ImageRequest>) -> io::Result<()> {
     if receipt.bytes != base.bytes { return Err(io::Error::other("sealed PE length differs from plan")); }
     let mut file = regular(path, base.bytes)?;
+    #[cfg(mrd_offline_login)]
+    if let Some(req) = keep.as_ref() { req.guard(path, &file, base.bytes)?; }
     if file.metadata()?.mode() & 0o7777 != 0o444 { return Err(io::Error::other("expected read-only PE")); }
     let mut image = vec![0; base.bytes as usize];
     file.read_exact(&mut image)?;
@@ -160,7 +165,12 @@ fn verify_sealed(path: &str, receipt: Artifact, base: Artifact, record: &[u8; SI
     // changing the input or substituting bytes from another PE.
     let original = image[..at].chain(&[0; SIZE][..]).chain(&image[at + SIZE..]);
     if sha256(original)? != base.sha256 { return Err(io::Error::other("base PE SHA-256 check failed")); }
-    #[cfg(mrd_offline_root)] if let Some(out) = keep { check_end(path, &mut file, base.bytes)?; *out = image; }
+    #[cfg(mrd_offline_root)]
+    if let Some(req) = keep {
+        check_end(path, &mut file, base.bytes)?;
+        #[cfg(mrd_offline_login)] req.guard(path, &file, base.bytes)?;
+        req.pe = image;
+    }
     Ok(())
 }
 fn seal(base: Artifact, record: &[u8; SIZE]) -> io::Result<()> {
@@ -214,12 +224,12 @@ fn run() -> io::Result<()> {
     let expected = plan(&text).ok_or_else(|| io::Error::other("invalid deployment plan syntax"))?;
     let bytes = expected.encode().ok_or_else(|| io::Error::other("invalid version, artifact or volume identity"))?;
     if let Action::Verify(receipt) = action {
-        verify_sealed(SEALED, receipt, expected.kernel, &bytes, #[cfg(mrd_offline_root)] image.as_mut().map(|v| &mut v.pe))?;
+        verify_sealed(SEALED, receipt, expected.kernel, &bytes, #[cfg(mrd_offline_root)] image.as_mut())?;
     } else {
         if matches!(action, Action::Check | Action::Seal) { verify_record(RECORD, &expected)?; }
         verify_artifact("kernel.base", expected.kernel)?;
     }
-    verify_early("early.img", expected.early, #[cfg(mrd_offline_root)] image.as_ref().map(|v| v.pe.as_slice()))?;
+    verify_early("early.img", expected.early, #[cfg(mrd_offline_root)] image.as_ref())?;
     // The build-specific tool has no opaque fallback, even for pack,
     // seal or a receiver using the shorter check / verify spelling.
     if system || cfg!(mrd_pinned_programs) {
@@ -271,15 +281,17 @@ fn check_end(path: &str, file: &mut File, bytes: u64) -> io::Result<()> {
 use verify_artifact as verify_early;
 
 #[cfg(mrd_offline_root)]
-fn verify_early(path: &str, spec: Artifact, root_pe: Option<&[u8]>) -> io::Result<()> {
-    let Some(image) = root_pe else { return verify_artifact(path, spec); };
-    let embedded = install_pe::embedded_early(image)
+fn verify_early(path: &str, spec: Artifact, root_pe: Option<&system_package::ImageRequest>) -> io::Result<()> {
+    let Some(req) = root_pe else { return verify_artifact(path, spec); };
+    let embedded = install_pe::embedded_early(&req.pe)
         .filter(|bytes| bytes.len() as u64 == spec.bytes)
         .ok_or_else(|| io::Error::other("expected one matching read-only .early section"))?;
     let mut file = regular(path, spec.bytes)?;
+    #[cfg(mrd_offline_login)] req.guard(path, &file, spec.bytes)?;
     let mut data = vec![0; embedded.len()];
     file.read_exact(&mut data)?;
     check_end(path, &mut file, spec.bytes)?;
+    #[cfg(mrd_offline_login)] req.guard(path, &file, spec.bytes)?;
     if sha256(&data[..])? != spec.sha256 || data != embedded {
         return Err(io::Error::other("early.img does not match the plan and embedded image"));
     }

@@ -488,10 +488,13 @@ INSTALLED_ROOT_IMAGE ?= 0
 override MRD_ROOT_IMAGE_DEPS :=
 override MRD_ROOT_IMAGE_RUST :=
 ifeq ($(INSTALLED_ROOT_IMAGE),1)
-override MRD_ROOT_LIB := $(MRD_INSTALL)/libmeridian_root_probe.rlib
+# The fresh-volume check must not widen a normal ROOT probe or reuse
+# an rlib from a previous login setting in the same build directory.
+override MRD_SAMPLE_RUST := $(if $(filter 1,$(INSTALLED_LOGIN_FILES)),--cfg mrd_offline_login)
+override MRD_ROOT_LIB := $(MRD_INSTALL)/libmeridian_root_probe$(if $(MRD_SAMPLE_RUST),_login).rlib
 override MRD_GPT_LIB := $(MRD_INSTALL)/libmeridian_gpt_probe.rlib
 override MRD_ROOT_IMAGE_DEPS := $(MRD_ROOT_LIB) $(MRD_GPT_LIB) src/resources/root_image.rs src/resources/uefi_image.rs
-override MRD_ROOT_IMAGE_RUST := --cfg mrd_offline_root --extern meridian_root_probe=$(MRD_ROOT_LIB) \
+override MRD_ROOT_IMAGE_RUST := --cfg mrd_offline_root $(MRD_SAMPLE_RUST) --extern meridian_root_probe=$(MRD_ROOT_LIB) \
                                --extern meridian_gpt_probe=$(MRD_GPT_LIB)
 $(MRD_GPT_LIB): src/kernel/partuuid.rs src/resources/gpt_readback.rs rust-toolchain.toml $(SHELL_CONFIG) $(RES_RULES)
 	@mkdir -p '$(@D)'
@@ -501,7 +504,7 @@ $(MRD_ROOT_LIB): src/kernel/ext4_probe.rs src/kernel/vfs_read_abi.rs src/kernel/
                  src/resources/root_readback.rs rust-toolchain.toml $(SHELL_CONFIG) $(RES_RULES)
 	@mkdir -p '$(@D)'
 	$(RUSTC) $(MRD_TOOL_MAP) --edition=2021 --crate-type=rlib --crate-name meridian_root_probe \
-	    --cfg mrd_offline_root -D warnings $< -o $@
+	    --cfg mrd_offline_root $(MRD_SAMPLE_RUST) -D warnings $< -o $@
 else ifneq ($(INSTALLED_ROOT_IMAGE),0)
 $(error INSTALLED_ROOT_IMAGE must be 0 or 1)
 endif
