@@ -299,7 +299,7 @@ unsafe extern "C" fn stage(epoch: Epoch, kind: u32, data: *const u8, len: usize)
 // the caller must run release even on that path.
 #[inline(never)]
 unsafe fn prepare(s: &mut Store, t: Ticket, source: Authority, i: usize,
-                  owner: Owner, target: Space) -> Result<(Grant,u32),u32> {
+                  owner: Owner, target: Space, _early: bool) -> Result<(Grant,u32),u32> {
     let Some(reserve) = source.reserve else { invariant(); };
     let Some(current) = source.current else { invariant(); };
     let kind = role(t.n);
@@ -316,6 +316,17 @@ unsafe fn prepare(s: &mut Store, t: Ticket, source: Authority, i: usize,
     let bytes = s.scratch.stage_bound(image,owner.pid,input,grant.local.handles())
         .map_err(|_| wire::IMAGE)?;
     if demand(s,t).is_none() || current(kind) != grant { return Err(wire::DENIED); }
+    #[cfg(os_installed_authority)]
+    if _early {
+        // Only the resident issuer can roll a committed login job back
+        // before seal. Recheck the parent and both independent providers
+        // while the task is private and the staging owner can still abort.
+        let Some(commit) = source.commit else { invariant(); };
+        commit(owner);
+        if demand(s,t).is_none() || !authority::committed_login(&grant) {
+            return Err(wire::DENIED);
+        }
+    }
     if !os_user_space_installed_seal_v1(image,target.owner,reaper(i),owner.task,kind) {
         return Err(wire::IMAGE);
     }
@@ -326,6 +337,10 @@ unsafe fn prepare(s: &mut Store, t: Ticket, source: Authority, i: usize,
 unsafe fn publish(s: &mut Store, t: Ticket, token: u64) -> Result<u64,u32> {
     demand(s,t).ok_or(wire::DENIED)?;
     let source = s.first.workers.source.ok_or(wire::DENIED)?;
+    #[cfg(os_installed_authority)]
+    let early = t.n == 2 && authority::installed().ok_or(wire::DENIED)?;
+    #[cfg(not(os_installed_authority))]
+    let early = false;
     let i = s.slots.iter().position(|r| r.pid == 0).ok_or(wire::LIMIT)?;
     let pid = s.issued.checked_add(1).ok_or(wire::LIMIT)?;
     let peer = crate::os_ipc_register_v1();
@@ -335,7 +350,7 @@ unsafe fn publish(s: &mut Store, t: Ticket, token: u64) -> Result<u64,u32> {
     let task = os_scheduler_installed_reserve_v1(target,role(t.n));
     if task == 0 { retire(peer.token); return Err(wire::LIMIT); }
     let owner = Owner { pid,task,space: token,principal: peer.token };
-    let (grant,native_bytes) = match prepare(s,t,source,i,owner,target) {
+    let (grant,native_bytes) = match prepare(s,t,source,i,owner,target,early) {
         Err(code) => {
             let Some(release) = source.release else { invariant(); };
             s.first.workers.io.rollback(t.n);
@@ -346,14 +361,14 @@ unsafe fn publish(s: &mut Store, t: Ticket, token: u64) -> Result<u64,u32> {
         }
         Ok(v) => v,
     };
-    // Seal was the last fallible step. Commit the ticket, relationship,
-    // independent worker authority and real task before waking init.
+    // Seal was the last fallible step. Commit any remaining authority,
+    // the relationship and the real task before waking init.
     let Some(commit) = source.commit else { invariant(); };
     let Some(r) = s.slots.get_mut(i) else { invariant(); };
     let Some(job) = s.first.workers.jobs.get_mut(t.n) else { invariant(); };
     let Some(member) = s.first.member.as_mut() else { invariant(); };
     let Some(child) = member.children.get_mut(t.n) else { invariant(); };
-    commit(owner);
+    if !early { commit(owner); }
     *child = pid;
     *job = Some(grant);
     *r = Record {

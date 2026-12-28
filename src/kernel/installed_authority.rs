@@ -162,6 +162,14 @@ impl Book {
     }
 
     fn job(&mut self, n: usize) -> Option<Job> {
+        if n == 2 {
+            let j = self.jobs[2].as_ref()?;
+            if j.task.role != 5 || j.grant.role != j.task.role || j.grant.worker != j.task.id ||
+               !self.group.as_ref()?.security.covers(&j.grant) {
+                self.status = REVOKED;
+                return None;
+            }
+        }
         let init = self.current()?.init.id;
         for (i,entry) in self.jobs.iter().enumerate().take(n+1) {
             let j = (*entry)?;
@@ -310,6 +318,17 @@ unsafe extern "C" fn reserve_child(init: Identity, worker: Owner, role: u32) -> 
 unsafe extern "C" fn current_child(role: u32) -> Grant {
     access(core::mem::zeroed(),|b| position(role).and_then(|n| b.job(n))
         .map_or(core::mem::zeroed(),|j| j.grant))
+}
+
+// Set only after this issuer has installed both one-shot tables. Do
+// not change the commit point of an independently registered authority.
+pub(super) fn installed() -> Option<bool> {
+    access(None, |b| Some(b.installed))
+}
+
+pub(super) fn committed_login(grant: &Grant) -> bool {
+    access(false, |b| b.installed && b.status == STARTING &&
+        b.job(2).is_some_and(|j| j.committed && j.grant == *grant))
 }
 
 unsafe extern "C" fn commit_child(owner: Owner) {

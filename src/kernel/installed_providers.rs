@@ -130,6 +130,15 @@ impl Security {
         true
     }
 
+    // A provider may legitimately be current with no worker before
+    // bind or after detach. That is never a binding for a login job.
+    pub(super) fn covers(&self, grant: &Grant) -> bool {
+        let s = &self.scope;
+        self.bound.as_ref() == Some(&grant.worker) && grant.init == s.init &&
+            grant.worker.digest == s.logind && grant.objects.input == s.input &&
+            grant.objects.output == s.output && grant.objects.error == s.error
+    }
+
     pub(super) fn detach(&mut self) {
         let Some(w) = self.bound.take() else { return; };
         let Some((c,key)) = self.credentials else { invariant(); };
