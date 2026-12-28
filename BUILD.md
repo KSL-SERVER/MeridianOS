@@ -167,7 +167,7 @@ VERSION=dev ROOT_STAGE_SHA256="$trusted_sha256" make root-stage-check
 
 ```sh
 make sdk                       # 可另用 BUILD=build-sdk
-# 产物：build/sdk/include/meridian/{abi,bytes,decimal,start_data,start_pack}.h、build/sdk/lib/libmeridian_bytes_v1.a
+# 产物：build/sdk/include/meridian/{abi,bytes,decimal,native,native_args,start_data,start_pack}.h、build/sdk/lib/libmeridian_bytes_v1.a
 ```
 
 需要在别的项目或机器上使用时，运行 `make sdk-dist`，仅复制 `build/sdk-dist/`。相对路径为 `include/meridian/`、`lib/` 和 `share/meridian/`；目录没有构建缓存、固定位置或仓库依赖，可整体移动。C ABI 布局版本、目标和能力可通过 `<meridian/abi.h>` 的编译期常量查询；这些标识仅针对预览 SDK，不声明系统调用 ABI 或 Linux/Posix 兼容。`share/meridian/targets/x86_64/` 提供 C、C++ 与 Rust 的交叉编译参数和可重定位组件链接配置，命令见随包的 [SDK 构建说明](sdk/BUILDING.md#x86-64-静态组件)。Rust 裸目标需已有对应 `core`；宿主 ELF 测试不能代替裸目标验证。

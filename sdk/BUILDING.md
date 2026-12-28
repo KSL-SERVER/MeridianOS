@@ -7,6 +7,7 @@
 - include/meridian/start_data.h 与 share/meridian/rust/start_data_v1.rs：参数和具名值的只读查询，使用同一字节库。
 - include/meridian/start_pack.h 与 share/meridian/rust/start_pack_v1.rs：从显式字节切片生成同一格式的数据块。
 - include/meridian/native.h 与 share/meridian/rust/native_v1.rs：原生进程 v1 的定宽调用字、返回值、启动头、等待请求构造和结果解码。仅描述数据，不含硬件调用入口、启动代码或可用性承诺，不改变字节库能力掩码。
+- include/meridian/native_args.h 与 share/meridian/rust/native_args_v1.rs：借用完整的原生 v1 启动记录，顺序读取参数。依赖原字节库，不新增导出符号。
 - include/meridian/decimal.h 与 share/meridian/rust/decimal_v1.rs：带长度的十进制值解析，使用同一字节库。
 - lib/libmeridian_bytes_v1.a：x86-64 ELF64、SysV AMD64 调用约定的静态归档，无运行时依赖。
 - share/meridian/rust/bytes_v1.rs：同一 C ABI 的 Rust 声明，不需要 Cargo 依赖，不自行决定链接器或宿主 sysroot。
@@ -121,6 +122,15 @@ pub unsafe extern "C" fn compact_v1(buf: *mut u8, used: usize, prefix: usize) ->
 3. 有效块中无此项返回 `MISSING`；命中返回 `OK`。空参数或空值是命中。
 
 Rust `no_std` 可用 `pub mod start_data { include!(concat!(env!("MERIDIAN_SDK_DIR"), "/share/meridian/rust/start_data_v1.rs")); }` 引入绑定。除裸声明外，模块还提供 `argument(data, index)` 与 `environment(data, name)`。二者接受字节切片，返回 `Result<&[u8], u32>`，切片只借用原块；错误值同上。
+
+### 从原生启动记录顺序读取参数
+
+D-028 的完整记录须按 16 字节对齐，提供精确的 75–4160 字节可读区（不含栈对齐填充）。前 64 字节为原生入口头，其后是上面的数据块。入口头、整个数据块和非空首参数都通过，才返回游标。按序读取包含程序名的全部参数，不进入环境区；每步只复核本项边界，不再重复扫描整块。原始字节不要求 UTF-8，也没有末尾 NUL。处理空参数时不要解引用其地址。
+
+- C/C++ 引入 `<meridian/native_args.h>`。用 `meridian_native_args_open_v1(record, bytes, &args)` 打开 `struct meridian_native_args_v1`，再用 `meridian_native_args_next_v1(&args, &field)` 取 `struct meridian_start_field_v1`。成功返回 1；失败或取尽返回 0，不修改游标或输出，不能把旧值当成新结果。`args.index == args.argc` 表示已读完。环境查询仍用 `meridian_start_env_v1(args.data, args.size, name, length)`，不推进游标。
+- Rust 2021 将 `native_v1.rs`、`start_data_v1.rs`、`native_args_v1.rs` 分别引为同级同名模块（不含扩展名）。`native_args_v1::Arguments::open(record)` 借用不可变字节切片，失败返回 `None`。成功可调用 `entry()`、`argc()`、`envc()` 和 `environment(name)`。迭代器用 `Some(&[])` 表示空参数，`None` 才是结束。
+
+游标和返回的切片都借用原记录。**最后一次使用前须保持整份记录可读且不变**；不能直接借用其他写入方可能修改的内存。C/C++ 的游标、输出必须是相互独立且与记录不重叠的私有对象；仅由上述函数更新游标，不可自行填充或从外部反序列化。头内的 PID 和本地句柄不是身份或授权证明，程序仍须核对自身所需的调用和句柄。本接口不进入内核，不改变独立字节库对零参数或空首项的支持。
 
 ### 从切片生成数据块
 

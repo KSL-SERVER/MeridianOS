@@ -3,8 +3,7 @@
 #ifdef MRD_INSTALLED_COMMAND_IPC
 #include "receipt.h"
 #endif
-#include <meridian/native.h>
-#include <meridian/start_data.h>
+#include <meridian/native_args.h>
 
 typedef struct meridian_native_call_v1 Call;
 typedef struct meridian_native_reply_v1 Reply;
@@ -27,7 +26,12 @@ static int write_all(uint64_t out, const uint8_t *p, size_t n)
 
 uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
 {
-    if (((uintptr_t)entry & 15) || !meridian_native_entry_valid_v1(entry, bytes)) return 125;
+    /* The private initial stack stays immutable. This program never
+     * submits any part of it as a writable output buffer. */
+    struct meridian_native_args_v1 args;
+    struct meridian_start_field_v1 arg;
+    if (!meridian_native_args_open_v1(entry, bytes, &args) ||
+        !meridian_native_args_next_v1(&args, &arg)) return 125; /* Skip argv[0]. */
     const struct meridian_native_handles_v1 *h = &entry->handles;
 #ifdef MRD_INSTALLED_COMMAND_IPC
     if (!h->output || h->input || h->error || h->recv || h->send == h->output) return 125;
@@ -35,10 +39,6 @@ uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
 #else
     if (!h->output || h->input || h->error || h->send || h->recv) return 125;
 #endif
-    const uint8_t *data = (const uint8_t *)(entry + 1);
-    size_t size = bytes - sizeof *entry;
-    const struct meridian_start_result_v1 head = meridian_start_arg_v1(data, size, 0);
-    if (head.status || !head.length) return 125;
 
     Call call = meridian_native_request_v1(MERIDIAN_NATIVE_INFO_V1, 0, 0, 0, 0);
     Reply r = mrd_args_call_v1(&call);
@@ -53,9 +53,9 @@ uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
     if (r.status || r.value != entry->pid) return 125;
 
     const uint8_t lf = '\n';
-    for (size_t i = 1; i < head.argc; ++i) {
-        const struct meridian_start_result_v1 arg = meridian_start_arg_v1(data, size, i);
-        if (arg.status || !write_all(h->output, data + arg.offset, arg.length) ||
+    while (args.index < args.argc) {
+        if (!meridian_native_args_next_v1(&args, &arg) ||
+            !write_all(h->output, arg.data, arg.length) ||
             !write_all(h->output, &lf, 1)) return 1;
 #ifdef MRD_INSTALLED_COMMAND_IPC
         written += arg.length + 1;
@@ -63,7 +63,7 @@ uint32_t mrd_args_v1(const Entry *entry, uint32_t bytes)
     }
 #ifdef MRD_INSTALLED_COMMAND_IPC
     if (h->send) {
-        const uint64_t data = mrd_args_receipt_v1(head.argc - 1, written);
+        const uint64_t data = mrd_args_receipt_v1(args.argc - 1, written);
         call = meridian_native_request_v1(MERIDIAN_NATIVE_SEND_V1, h->send, (uintptr_t)&data,
                                           sizeof data, 0);
         r = mrd_args_call_v1(&call);
