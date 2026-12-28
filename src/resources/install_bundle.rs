@@ -189,8 +189,15 @@ fn run() -> io::Result<()> {
     let usage = || io::Error::other(format!(
         "usage: {TOOL} manifest < system.plan\n\
          or: {TOOL} (pack|check|check-system|seal|verify BYTES SHA256|verify-system BYTES SHA256) < approved.plan"));
-    let args: Vec<_> = env::args_os().skip(1).take(4).collect();
-    let (action, system) = match args.as_slice() {
+    // Keep one extra argument so trailing input always fails closed.
+    let args: Vec<_> = env::args_os().skip(1).take(5).collect();
+    let args = args.as_slice();
+    #[cfg(mrd_pinned_programs)]
+    let (args, show_layout) = match args {
+        [cmd, _, _, flag] if cmd == "verify-system" && flag == "--target-layout" => (&args[..3], true),
+        _ => (args, false),
+    };
+    let (action, system) = match args {
         [cmd] if cmd == "manifest" => return system_package::create(),
         [cmd] if cmd == "pack" => (Action::Pack, false),
         [cmd] if cmd == "check" || cmd == "check-system" => (Action::Check, cmd == "check-system"),
@@ -224,6 +231,13 @@ fn run() -> io::Result<()> {
         Action::Pack => publish(RECORD, ".installed-root.v1.pending", &bytes,
                                 |path| verify_record(path, &expected)),
         Action::Seal => seal(expected.kernel, &bytes),
+        #[cfg(mrd_pinned_programs)]
+        Action::Verify(_) if show_layout => {
+            let rows = system_package::target_layout(expected.home.is_some())?;
+            let mut out = io::stdout().lock();
+            out.write_all(&rows)?;
+            out.flush()
+        }
         Action::Check | Action::Verify(_) => Ok(()),
     }
 }

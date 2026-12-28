@@ -170,3 +170,32 @@ pub fn check(expected: &Deployment) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("system manifest does not match canonical deployment"))?;
     tree(&manifest, Some(expected.manifest))
 }
+
+// A description of a NEW target, not more entries in the verified tree.
+// No receiver names, file bytes or deployment identifiers are inputs.
+#[cfg(mrd_pinned_programs)]
+pub(super) fn target_layout(separate_home: bool) -> io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut rows = Vec::new();
+    let roots = LAYOUT.len() + 3 + usize::from(cfg!(os_installed_command));
+    writeln!(rows, "MRD-TARGET-LAYOUT\t1\tHOME={}\tROOT={roots}", u8::from(separate_home))?;
+    // Never make the complete A layout a prefix of B.
+    if separate_home { rows.extend_from_slice(b"HOME\tdir\t0755\t.\n"); }
+    let mut root = |path: &'static str, mode: u16, directory: bool| {
+        let name = match path.strip_prefix('/') {
+            Some("") => ".",
+            Some(p) if p.split('/').all(|s| !matches!(s, "" | "." | "..") &&
+                s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))) => p,
+            _ => return Err(io::Error::other("invalid built-in target path")),
+        };
+        let kind = if directory { "dir" } else { "file" };
+        writeln!(rows, "ROOT\t{kind}\t{mode:04o}\t{name}")
+    };
+    for entry in &LAYOUT { root(entry.path, entry.mode, entry.role.is_none())?; }
+    root(MANIFEST_PATH, MANIFEST_MODE, false)?;
+    #[cfg(os_installed_command)]
+    root("/bin/mrdargs", 0o555, false)?;
+    root("/home", 0o755, true)?;
+    root("/root", 0o700, true)?;
+    Ok(rows)
+}
