@@ -167,6 +167,9 @@ static uint32_t run(const Entry *entry, uint32_t bytes)
         return 64;
     }
 
+#ifdef MRD_INSTALLED_COMMAND
+    uint64_t retried = 0;
+#endif
     for (;;) {
         /* An explicit -i requests prompts, not PTY access or authorization.
          * One read per slice detects even empty lines without prefetching. */
@@ -185,8 +188,14 @@ static uint32_t run(const Entry *entry, uint32_t bytes)
         case MSH_SLICE_V1: continue;
 #ifdef MRD_INSTALLED_COMMAND
         case MSH_WAIT_PENDING_V1:
-            if (stop.detail == MERIDIAN_NATIVE_RETRY_V1 || stop.detail == MERIDIAN_NATIVE_CANCELLED_V1)
+            if (stop.detail == MERIDIAN_NATIVE_CANCELLED_V1) continue;
+            /* RETRY means detached but not yet reclaimable, not a live
+             * child to park on. Retry cleanup once per never-reused PID;
+             * leave the unchanged transaction to supervision on exit. */
+            if (stop.detail == MERIDIAN_NATIVE_RETRY_V1 && session.pid != retried) {
+                retried = session.pid;
                 continue;
+            }
             diagnostic(error, MSH_WAIT_V1);
             return 125;
 #endif
