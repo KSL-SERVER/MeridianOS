@@ -22,6 +22,10 @@ static IO: AtomicU8 = AtomicU8::new(0);
 static SPENT: AtomicU8 = AtomicU8::new(0);
 static PRE: AtomicU8 = AtomicU8::new(0);
 static POST: AtomicU8 = AtomicU8::new(0);
+static TO_TURN: AtomicU8 = AtomicU8::new(0);
+static TO_CHECK: AtomicU8 = AtomicU8::new(0);
+static HANDOFF: AtomicU64 = AtomicU64::new(0);
+static NOTED: AtomicU8 = AtomicU8::new(0);
 static CLOCKED: AtomicBool = AtomicBool::new(false);
 static LAST: AtomicU64 = AtomicU64::new(0);
 static END: AtomicU64 = AtomicU64::new(0);
@@ -35,6 +39,8 @@ fn bucket(a: u64, b: u64) -> u8 {
 }
 
 fn clear_times() {
+    NOTED.store(0,Relaxed);
+    HANDOFF.store(0,Relaxed);
     CLOCKED.store(false,Relaxed);
     LAST.store(0,Relaxed);
     WHEN.store(0,Relaxed);
@@ -63,6 +69,8 @@ pub(crate) fn clock(now: u64) {
         ROUTE.store(0,Relaxed);
         IO.store(0,Relaxed);
         POST.store(0,Relaxed);
+        TO_TURN.store(0,Relaxed);
+        TO_CHECK.store(0,Relaxed);
         OP.store(if bind { 2 } else { 0 },Relaxed);
         return;
     }
@@ -80,8 +88,38 @@ pub(crate) fn admit(bind: bool, now: u64, end: u64) {
     END.store(end,Relaxed);
     STEP.store(ADMISSION,Relaxed);
 }
-pub(crate) fn queued() {
-    if open() && STEP.load(Relaxed) == ADMISSION { STEP.store(SLOT,Relaxed); }
+// Lives on the exact queued Exchange. A reused slot starts Untracked.
+// No process identity or serial is kept separately from the real ticket.
+#[derive(Clone, Copy)]
+pub(crate) enum Turn { Untracked, Waiting, Missing, At(u64), Uncertain }
+
+pub(crate) fn queued() -> Turn {
+    if !open() || STEP.load(Relaxed) != ADMISSION { return Turn::Untracked; }
+    STEP.store(SLOT,Relaxed);
+    Turn::Waiting
+}
+
+// One cooperative console pass spends its observation even if an older
+// ticket wins, no request is selected, or acquiring the guard fails.
+// A dispatch on yield or exit has no PARKED sample. Never infer its time.
+pub(crate) fn take_turn() -> Turn {
+    if STEP.load(Relaxed) != PARK || !open() { return Turn::Missing; }
+    let noted = NOTED.load(Relaxed);
+    if noted == 0 { return Turn::Missing; }
+    let at = HANDOFF.load(Relaxed);
+    HANDOFF.store(0,Relaxed);
+    NOTED.store(0,Relaxed);
+    if noted == 1 { Turn::At(at) } else { Turn::Uncertain }
+}
+
+impl Turn {
+    pub(crate) fn select(&mut self, sample: Turn) {
+        *self = match *self {
+            Turn::Untracked => Turn::Untracked,
+            Turn::Waiting => sample,
+            _ => Turn::Uncertain,
+        };
+    }
 }
 
 // Single guard: no other PARKED dispatch between slot.replace and park.
@@ -92,6 +130,16 @@ pub extern "C" fn os_installed_mount_park_v1(now: u64, console: bool) {
         WHEN.store(now,Relaxed);
         ROUTE.store(if console { 1 } else { 2 },Relaxed);
         STEP.store(PARK,Relaxed);
+    }
+    // Existing PARKED callback only. The first dispatch may go to another
+    // worker whose own subsequent park then transfers to the console.
+    if STEP.load(Relaxed) == PARK && open() {
+        if NOTED.load(Relaxed) != 0 {
+            NOTED.store(2,Relaxed); // missed consumption: no reliable split
+        } else if console {
+            HANDOFF.store(now,Relaxed);
+            NOTED.store(1,Relaxed); // zero is a real sample
+        }
     }
 }
 pub(crate) fn another() {
@@ -105,12 +153,21 @@ pub(crate) fn checking() {
         _ => (),
     }
 }
-pub(crate) fn checked(now: u64) {
+pub(crate) fn checked(now: u64, turn: Turn) {
     if !open() { return; }
     let passed = now < END.load(Relaxed);
     match STEP.load(Relaxed) {
         FIRST => {
-            POST.store(bucket(WHEN.load(Relaxed),now),Relaxed);
+            let parked = WHEN.load(Relaxed);
+            POST.store(bucket(parked,now),Relaxed);
+            let (to_turn, to_check) = match turn {
+                Turn::At(t) if parked <= t && t <= now => (bucket(parked,t),bucket(t,now)),
+                Turn::At(_) => (8,8),
+                Turn::Missing => (0,0),
+                _ => (9,9),
+            };
+            TO_TURN.store(to_turn,Relaxed);
+            TO_CHECK.store(to_check,Relaxed);
             if passed { STEP.store(APPROVE,Relaxed); }
         }
         SECOND if passed => STEP.store(APPLY,Relaxed),
@@ -152,6 +209,14 @@ pub extern "C" fn os_installed_mount_failure_v1() {
             os_log_uint(u64::from(field.load(Relaxed)));
         }
         os_log_char(b'\n' as c_char);
+        if POST.load(Relaxed) != 0 {
+            os_log(c"INSTALLED QA: mount split".as_ptr());
+            for field in [&TO_TURN,&TO_CHECK] {
+                os_log_char(b' ' as c_char);
+                os_log_uint(u64::from(field.load(Relaxed)));
+            }
+            os_log_char(b'\n' as c_char);
+        }
     }
     OP.store(0,Relaxed);
 }

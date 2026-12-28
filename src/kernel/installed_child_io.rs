@@ -80,6 +80,8 @@ unsafe extern "C" fn lease(role: u32) -> Lease {
 struct Exchange {
     caller: usize, n: usize, address: u64, capacity: u32, deadline: u64,
     offer: Offer, reply: Option<wire::Reply>, sleeping: bool,
+    #[cfg(os_installed_mount_trace)]
+    turn: trace::Turn,
 }
 static QUEUES: [u8; 4] = [6; 4];
 fn wait_key(caller: usize) -> *const c_void {
@@ -102,7 +104,7 @@ impl Exchange {
         if self.deadline != 0 {
             let now = unsafe { os_ticks() };
             #[cfg(os_installed_mount_trace)]
-            if self.caller == 1 && matches!(self.offer.op,BIND | wire::READ) { trace::checked(now); }
+            if self.caller == 1 && matches!(self.offer.op,BIND | wire::READ) { trace::checked(now,self.turn); }
             if now >= self.deadline { return Err(wire::TIMEOUT); }
         }
         if self.offer.op != wire::SEND && !self.output(space,0,ptr::null()) { return Err(wire::RANGE); }
@@ -293,6 +295,8 @@ fn revisit(s: &mut Store, selected: Option<&Exchange>) {
 // registry also needs an idle refresh to release its own IPC managers
 // after a task has left. No ledger guard crosses this call.
 pub(super) fn poll() {
+    #[cfg(os_installed_mount_trace)]
+    let turn = trace::take_turn();
     let (selected,sleeping) = {
         let Some(mut g) = Guard::enter() else { return; };
         if !g.supervisor || g.store().first.workers.source.is_none() { return; }
@@ -306,6 +310,11 @@ pub(super) fn poll() {
             io.selected = Some(x.caller);
             #[cfg(os_installed_mount_trace)]
             if x.caller != 1 { trace::another(); }
+            else if let Some(slot) = &mut io.slots[1] {
+                // Freeze only on the selected ticket. pending() will read
+                // this same slot and check the live generation before use.
+                slot.turn.select(turn);
+            }
             // Init may be the first to poll. That does not confer BIND.
             if x.n == 2 {
                 let r = control(s,x);
@@ -405,11 +414,15 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
             deadline: if binding || plan.operation == wire::SEND { 0 } else { plan.deadline },
         };
         let x = Exchange { caller,n,address:plan.address,capacity:plan.bytes,
+                           #[cfg(os_installed_mount_trace)]
+                           turn:trace::Turn::Untracked,
                            deadline:plan.deadline,offer,reply:None,sleeping:false };
         let Some(slot) = w.slots.get_mut(caller) else { invariant(); };
         if slot.replace(x).is_some() { invariant(); }
         #[cfg(os_installed_mount_trace)]
-        if caller == 1 && plan.operation == wire::READ { trace::queued(); }
+        if caller == 1 && plan.operation == wire::READ {
+            if let Some(x) = slot { x.turn = trace::queued(); }
+        }
         let rc = unsafe { crate::os_thread_park_v1(wait_key(caller), u64::MAX) };
         let Some(done) = g.store().first.workers.io.slots.get_mut(caller).and_then(Option::take)
             else { invariant(); };
