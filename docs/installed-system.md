@@ -172,7 +172,7 @@ make PROCESS_TASKS=1 NATIVE_CONTEXT=1 NATIVE_GATE=1 SERVICE_TASKS=1 \
   INSTALLED_DEFAULTS=1 INSTALLED_HOSTNAME=1 installed-root-programs
 ```
 
-- [构建规则](../src/resources/resources.mk)按所选标准流、前台程序、HOME 输出或 IPC 档，单独封签 `build/native-mrdsh*-hostname/mrdsh`。原四种目标、24/46/46/90 B 启动块和 64 B 入口头不增加字段。开关不启用诊断、签发会话或授予新句柄；单独输入 `-i`、设置 `HOSTNAME` 或传入参数都不能提供系统名称。
+- [构建规则](../src/resources/resources.mk)按所选标准流、前台程序、HOME 输出或 IPC 档，单独封签 `build/native-mrdsh*-hostname/mrdsh`，另选[单调时间](native-process.md#可选的只读单调时间)时再追加 `-uptime` 目录后缀。原四种目标、24/46/46/90 B 启动块和 64 B 入口头不增加字段。开关不启用诊断、签发会话或授予新句柄；单独输入 `-i`、设置 `HOSTNAME` 或传入参数都不能提供系统名称。
 - [固定会话](../src/kernel/installed_session.rs)在程序借用结束后，由监督者从上述接口取[本次只读根启动时核对的名称](../src/kernel/installed_hostname.rs)，与原会话一起发布，撤销时清空。不在用户调用中重开文件，不是动态配置。仅同一仍有效的固定 Shell 领袖可按 [D-028 HOSTNAME](native-process.md#可选的只读主机名) 查询，每片核对原会话、根视图和输出端。没有可用名称时不阻止原有启动，也不拼接维护临时名或默认名。
 - [用户态内建](../src/user/shell/loop.c)只接受字面量 `hostname`，无参数、无重定向。取全并验证后才向标准输出写名称和 LF。操作不可用或取值失败时报告不可用（状态 1），完整结果格式错误为 125，语法错误为 2。沿用原有 PTY 写入和排空检查：视图失效后未交付的排队字节不再排空；此前有效且已交付的字符不会被追溯撤回。不保证终端整行原子显示。
 

@@ -88,30 +88,34 @@ ifeq ($(INSTALLED_HOSTNAME),1)
 ifneq ($(INSTALLED_DEFAULTS)$(NATIVE_GATE)$(SERVICE_TASKS)$(NATIVE_STREAMS)$(NATIVE_CLOCK_DIAG)$(NATIVE_WAIT_DIAG),111100)
 $(error INSTALLED_HOSTNAME=1 requires INSTALLED_DEFAULTS=1 and installed sessions without diagnostics)
 endif
-override MRD_HOST_DIR := $(patsubst %/mrdsh,%-hostname,$(MRD_DEPLOYED_SHELL))
-override MRD_DEPLOYED_SHELL := $(MRD_HOST_DIR)/mrdsh
-override MRD_HOST_FLAGS := -DMRD_INSTALLED_HOSTNAME=1 \
+else ifneq ($(INSTALLED_HOSTNAME),0)
+$(error INSTALLED_HOSTNAME must be 0 or 1)
+endif
+ifneq ($(filter 1,$(INSTALLED_HOSTNAME) $(INSTALLED_MONOTONIC)),)
+override MRD_QUERY_SUFFIX := $(if $(filter 1,$(INSTALLED_HOSTNAME)),-hostname)$(if $(filter 1,$(INSTALLED_MONOTONIC)),-uptime)
+override MRD_QUERY_DIR := $(patsubst %/mrdsh,%$(MRD_QUERY_SUFFIX),$(MRD_DEPLOYED_SHELL))
+override MRD_DEPLOYED_SHELL := $(MRD_QUERY_DIR)/mrdsh
+override MRD_QUERY_CFLAGS := $(if $(filter 1,$(INSTALLED_HOSTNAME)),-DMRD_INSTALLED_HOSTNAME=1) \
+    $(if $(filter 1,$(INSTALLED_MONOTONIC)),-DMRD_INSTALLED_MONOTONIC=1) \
     $(if $(filter 1,$(INSTALLED_COMMAND)),-DMRD_INSTALLED_COMMAND=1) \
     $(if $(filter 1,$(INSTALLED_OUTPUT) $(INSTALLED_COMMAND_IPC)),-DMRD_INSTALLED_OUTPUT=1) \
     $(if $(filter 1,$(INSTALLED_COMMAND_IPC)),-DMRD_INSTALLED_COMMAND_IPC=1)
-override MRD_HOST_FRONT := $(addprefix $(MRD_HOST_DIR)/,program.o loop.o \
+override MRD_QUERY_FRONT := $(addprefix $(MRD_QUERY_DIR)/,program.o loop.o \
     $(if $(filter 1,$(INSTALLED_OUTPUT) $(INSTALLED_COMMAND_IPC)),output.o))
-override MRD_HOST_OBJS := $(MRDSH)/entry.o $(MRD_HOST_FRONT) \
+override MRD_QUERY_OBJS := $(MRDSH)/entry.o $(MRD_QUERY_FRONT) \
     $(filter-out $(MRDSH)/program.o $(MRDSH)/loop.o,$(MRDSH_C)) $(MRDSH)/parse.o
-$(MRD_HOST_DIR)/program.o: src/user/shell/program.c src/user/shell/program.h
-$(MRD_HOST_DIR)/loop.o: src/user/shell/loop.c src/user/args/receipt.h
-$(MRD_HOST_DIR)/output.o: src/user/shell/output.c
-$(MRD_HOST_FRONT): src/user/shell/shell.h $(SDK_BYTES_HEADERS) $(MSH_TARGET)/clang.rsp $(MRDSH_RULES) $(RES_RULES)
+$(MRD_QUERY_DIR)/program.o: src/user/shell/program.c src/user/shell/program.h
+$(MRD_QUERY_DIR)/loop.o: src/user/shell/loop.c src/user/args/receipt.h
+$(MRD_QUERY_DIR)/output.o: src/user/shell/output.c
+$(MRD_QUERY_FRONT): src/user/shell/shell.h $(SDK_BYTES_HEADERS) $(MSH_TARGET)/clang.rsp $(MRDSH_RULES) $(RES_RULES)
 	@mkdir -p "$(@D)"
 	$(CLANG) @"$(MSH_TARGET)/clang.rsp" -std=c17 -Oz -mno-red-zone -fpie -I"$(SDK)/include" \
-	    $(MRD_HOST_FLAGS) -c "$(filter %.c,$^)" -o "$@"
-$(MRD_DEPLOYED_SHELL): $(MRD_HOST_OBJS) $(MRDSH_LINK) $(MRDSH_RULES) $(RES_RULES)
+	    $(MRD_QUERY_CFLAGS) -c "$(filter %.c,$^)" -o "$@"
+$(MRD_DEPLOYED_SHELL): $(MRD_QUERY_OBJS) $(MRDSH_LINK) $(MRDSH_RULES) $(RES_RULES)
 	$(LD_LLD) -m elf_x86_64 -static --orphan-handling=error --fatal-warnings \
-	    -T "$(MRDSH_LINK)" $(MRD_HOST_OBJS) -o "$@.tmp"
+	    -T "$(MRDSH_LINK)" $(MRD_QUERY_OBJS) -o "$@.tmp"
 	chmod 0444 "$@.tmp"
 	mv -f "$@.tmp" "$@"
-else ifneq ($(INSTALLED_HOSTNAME),0)
-$(error INSTALLED_HOSTNAME must be 0 or 1)
 endif
 MRD_INSTALL := $(BUILD)/installed-root
 INSTALLED_AUTHORITY ?= 0

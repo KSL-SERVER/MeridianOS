@@ -60,13 +60,15 @@ x86-64 采用独立的 `SYSCALL` 约定，不复用早期样本中断。RAX 高 
 
 ### 可选的只读单调时间
 
-在[已安装系统的固定 Shell 构建](installed-system.md#已认证会话交给固定-shell)上另加 `INSTALLED_MONOTONIC=1`，默认关闭，要求 `EARLY_ELF=1 EARLY_RUN=0 EXT4_PROBE=1 NATIVE_GATE=1 SERVICE_TASKS=1 NATIVE_STREAMS=1` 及其依赖，不能与内建时钟、父子诊断同开。此档不依赖 HOSTNAME，不改变普通维护内核、Live、启动头或既有程序。只有固定 Shell 和另行启用的固定子程序在原有会话核验后可查询；不为 init、系统服务、时钟样本或可信准备回调声明此位。不新增句柄、运行许可、命令或自动调用。
+在[已安装系统的固定 Shell 构建](installed-system.md#已认证会话交给固定-shell)上另加 `INSTALLED_MONOTONIC=1`，默认关闭，要求 `EARLY_ELF=1 EARLY_RUN=0 EXT4_PROBE=1 NATIVE_GATE=1 SERVICE_TASKS=1 NATIVE_STREAMS=1` 及其依赖，不能与内建时钟、父子诊断同开。此档不依赖 HOSTNAME，不改变维护内核、Live、启动头或独立程序目标。只有固定 Shell 和另行启用的固定子程序在原有会话核验后可查询；不为 init、系统服务、时钟样本或可信准备回调声明此位。不新增句柄、运行许可或自动调用。
 
 先查 INFO 位 12，缺位不请求。SDK 可从有效 INFO 回包与选择器构造调用字，未声明、回包无效或选择器错误时不生成请求；支持此操作不代表现在有可用样本。旧内核和关闭档直接调用为 UNKNOWN；开启档非法选择器或保留参数非零为 INVALID，不提供此操作的角色或时钟尚未初始化为 UNAVAILABLE。操作号 12 不改变状态 12 CANCELLED。按原选择器解码成功返回值；错误仍返回零值，不得把失败解读成启动时刻。
 
 - `a=0`（`MONOTONIC_NOW`）：读[内核单调时钟](../src/kernel/clock.rs)。按计数全值乘源分频再换算纳秒，整体向下取整，允许零和连续相等，饱和于 `UINT64_MAX-1`。不读墙钟、RTC 或用户启动头。墙钟回拨不影响结果。
 - `a=1`（`MONOTONIC_PERIOD_CEIL`）：取相同计数源的单拍周期向上取整值，非零。`UINT64_MAX` 对两项均不可作成功值。内核只允许从未初始化状态一次发布非零频比，不可重新定频；两次查询同源，但不是同时采样。
 - [当前 PIT](../src/arch/x86_64/clock.c) 采用名义 1,193,182 Hz、实际整数分频 11,932。100 拍的读数是 1,000,015,085 ns，单拍周期上取整为 10,000,151 ns。不可用名义 `tick_hz` 或取整后的周期乘计数代替读数。纳秒是单位，不是精度、唤醒延迟或实时性承诺；不补偿丢失的中断。WAIT、流和 IPC 的绝对截止值仍用 TICKS，不接受纳秒。本项不提供用户态定时、等待或取消，也不以宿主核对代替来宾验收。
+
+[固定 Shell](../src/user/shell/README.md#独立程序) 在此档增加字面量 `uptime`。标准流、前台程序、HOME 输出和 IPC 各自选用 `build/native-mrdsh*-uptime/mrdsh`；同时开启主机名时为 `build/native-mrdsh*-hostname-uptime/mrdsh`。按所选 ELF 重新生成部署摘要，不能混用其他档的封签。每次执行该命令时重新查 INFO，确认支持后按选择器 0 取一次读数。沿用维护端的累计小时、两位分秒和换行，整秒向下取整，不把小时按天回绕。没有可用读数时不猜测、不打开重定向目标。
 
 ### 身份、生命周期和阻塞语义
 

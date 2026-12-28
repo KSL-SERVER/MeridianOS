@@ -330,6 +330,51 @@ unavailable:
 }
 #endif
 
+#ifdef MRD_INSTALLED_MONOTONIC
+/* Sample once, before opening any output. The nominal tick rate in
+ * the entry record is not a clock; zero elapsed nanoseconds is valid. */
+static void uptime(Session *s, struct target t)
+{
+    struct meridian_native_call_v1 request;
+    uint64_t ns;
+    Reply r = call(s, MERIDIAN_NATIVE_INFO_V1, 0, 0, 0, 0);
+    if (!meridian_native_monotonic_ns_request_v1(r, MERIDIAN_NATIVE_MONOTONIC_NOW_V1, &request)) {
+        if (!r.status && !(r.value & (UINT64_C(1) << MERIDIAN_NATIVE_MONOTONIC_NS_V1)))
+            goto unavailable;
+        goto bad_reply;
+    }
+    r = s->ops.call(s->ops.context, request);
+    if (!meridian_native_unpack_monotonic_ns_v1(request.a, r, &ns)) goto bad_reply;
+    if (!redirect(s, t)) return;
+
+    /* Match the maintenance display: elapsed H:MM:SS, not a time of day. */
+    _Static_assert(sizeof s->parse.words >= 20 + 7, "uptime display");
+    const uint64_t total = ns / UINT64_C(1000000000);
+    uint64_t hours = total / 3600;
+    uint8_t *buf = s->parse.words;
+    size_t n = 1;
+    for (uint64_t h = hours; h >= 10; h /= 10) ++n;
+    for (size_t i = n; i; hours /= 10) buf[--i] = '0' + hours % 10;
+    for (unsigned unit = 60; unit; unit /= 60) {
+        unsigned part = total / unit % 60;
+        buf[n++] = ':';
+        buf[n++] = '0' + part / 10;
+        buf[n++] = '0' + part % 10;
+    }
+    buf[n++] = '\n';
+    write_output(s, n);
+    return;
+
+bad_reply:
+    if (!r.status || r.value || r.status > MERIDIAN_NATIVE_RETRY_V1) {
+        fail(s, 125, MSH_PROTOCOL_V1, 0);
+        return;
+    }
+unavailable:
+    fail(s, 1, MSH_UPTIME_V1, MERIDIAN_NATIVE_UNAVAILABLE_V1);
+}
+#endif
+
 static void history(Session *s, struct target t)
 {
     /* Two digits, two spaces, original input and LF fit in parse scratch. */
@@ -518,6 +563,11 @@ static int execute(Session *s)
     } else if (IS(args[0], "hostname")) {
         if (first.argc != 1 || p.target.mode || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
         else hostname(s);
+#endif
+#ifdef MRD_INSTALLED_MONOTONIC
+    } else if (IS(args[0], "uptime")) {
+        if (first.argc != 1 || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);
+        else uptime(s, p.target);
 #endif
     } else if (IS(args[0], "history")) {
         if (first.argc != 1 || !literal_builtin(s)) fail(s, 2, MSH_SYNTAX_V1, 0);

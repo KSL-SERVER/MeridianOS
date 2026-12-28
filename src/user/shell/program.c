@@ -78,6 +78,10 @@ static void diagnostic(uint64_t error, uint32_t id)
         [MSH_HOSTNAME_V1] = {"mrdsh: hostname unavailable\n",
                             "mrdsh: 主机名不可用\n", "mrdsh: 主機名稱無法使用\n"},
 #endif
+#ifdef MRD_INSTALLED_MONOTONIC
+        [MSH_UPTIME_V1] = {"mrdsh: uptime unavailable\n",
+                           "mrdsh: 运行时间不可用\n", "mrdsh: 運行時間無法使用\n"},
+#endif
         [MSH_PROTOCOL_V1] = {"mrdsh: invalid operation result\n",
                              "mrdsh: 操作结果无效\n", "mrdsh: 操作結果無效\n"},
         [USAGE] = {"usage: mrdsh [-i]\n", "用法: mrdsh [-i]\n", "用法: mrdsh [-i]\n"},

@@ -13,6 +13,9 @@ enum {
 #ifdef MRD_INSTALLED_HOSTNAME
     MSH_HOSTNAME_V1,
 #endif
+#ifdef MRD_INSTALLED_MONOTONIC
+    MSH_UPTIME_V1,
+#endif
     MSH_PROBLEM_COUNT_V1,
 };
 struct msh_command_v1 {
