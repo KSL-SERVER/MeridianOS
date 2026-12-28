@@ -44,6 +44,9 @@ static Reply exchange(Session *s, struct request *q)
         (!!a.writer != (!a.status && !q->writer))) goto lost;
     if (a.writer && (a.writer == s->command_image || a.writer == s->streams.input ||
         a.writer == s->streams.output || a.writer == s->streams.error ||
+#ifdef MRD_INSTALLED_COMMAND_IPC
+        a.writer == s->mail_delegate || a.writer == s->mail_inbox ||
+#endif
         a.writer == s->streams.send || a.writer == s->streams.recv)) goto lost;
     return (Reply){a.status, a.writer};
 lost:
