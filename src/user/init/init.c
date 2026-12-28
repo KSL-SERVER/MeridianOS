@@ -130,7 +130,7 @@ static uint32_t live(struct run *s, size_t count)
         Reply r = call(MERIDIAN_NATIVE_WAIT_V1, s->pid[i], 0, 0, 0);
         if (r.status == MERIDIAN_NATIVE_AGAIN_V1 && !r.value) continue;
         if (!r.status) s->pid[i] = 0;
-        return r.status == MERIDIAN_NATIVE_CANCELLED_V1 ? MRD_INIT_CANCELLED : MRD_INIT_CHILD;
+        return r.status == MERIDIAN_NATIVE_CANCELLED_V1 && !r.value ? MRD_INIT_CANCELLED : MRD_INIT_CHILD;
     }
     return 0;
 }
@@ -156,6 +156,8 @@ static uint32_t launch(struct run *s, size_t i)
     if (!end) return MRD_INIT_CLOCK;
     Reply r = call(MERIDIAN_NATIVE_SPAWN_V1, b->image, (uintptr_t)block, args.size,
                    (uintptr_t)&inherit);
+    /* Cancelling the creation wait conveys no PID to collect. */
+    if (r.status == MERIDIAN_NATIVE_CANCELLED_V1 && !r.value) return MRD_INIT_CANCELLED;
     if (r.status || !r.value || r.value == s->entry->pid) return MRD_INIT_SPAWN;
     for (size_t j = 0; j < i; ++j) if (r.value == s->pid[j]) return MRD_INIT_SPAWN;
     s->pid[i] = r.value;
