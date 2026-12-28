@@ -3,6 +3,10 @@
 //! Both trusted sources are mandatory. See docs/home.md#受限-home-输出提供方.
 #![forbid(unsafe_code)]
 
+#[cfg(all(os_home_split_root, not(all(os_home_pair, os_home_provider, os_home_callbacks))))]
+compile_error!("sealed ROOT output requires the isolated layout B callback library");
+
+
 use meridian_home::ordered::{
     home::{output::{self, Owner, Previous, Storage, Target, Writer}, Receipt, Workspace},
     Error, Step,

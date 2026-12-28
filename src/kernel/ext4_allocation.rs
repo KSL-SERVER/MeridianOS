@@ -32,10 +32,13 @@ pub(crate) fn ordinary_names(page: &Block) -> Check<()> {
 // Non-file reserved inodes must own no blocks. lost+found may occupy
 // four blocks even on an otherwise tiny, freshly formatted volume.
 fn owner(table: &Block, sb: &Super, n: u32,
+         #[cfg(all(os_home_split_root, not(os_home_pair_reopen)))] journal: bool,
          #[cfg(os_home_pair_reopen)] home: (u32, u64)) -> Check<Option<(u32, u32, bool)>> {
     let pos = ((n - 1) % 16 * 256) as usize;
     let item = table.get(pos..pos + 256).ok_or(Corrupt)?;
-    if n < 11 && n != 2 && n != 8 {
+    #[cfg(not(all(os_home_split_root, not(os_home_pair_reopen))))]
+    let journal = true;
+    if n < 11 && n != 2 && (n != 8 || !journal) {
         if u16le(item, 0)? != 0 || u32le(item, 4)? != 0 || u16le(item, 26)? != 0 ||
             item[28..100].iter().chain(&item[104..120]).any(|&b| b != 0) {
             return Err(Unsupported);
@@ -73,6 +76,20 @@ fn owner(table: &Block, sb: &Super, n: u32,
 pub(crate) fn allocation(v: &mut Volume<'_>, sb: &Super, gd: &Group,
                          map: &mut Block, ids: &mut Block,
                          #[cfg(os_home_pair_reopen)] home: (u32, u64)) -> Check<()> {
+    allocation_with(v, sb, gd, map, ids,
+                     #[cfg(os_home_pair_reopen)] home,
+                     #[cfg(all(os_home_split_root, not(os_home_pair_reopen)))] true)
+}
+
+#[cfg(all(os_home_split_root, not(os_home_pair_reopen)))]
+pub(crate) fn allocation_sealed_root(v: &mut Volume<'_>, sb: &Super, gd: &Group,
+                                    map: &mut Block, ids: &mut Block) -> Check<()> {
+    allocation_with(v, sb, gd, map, ids, false)
+}
+
+fn allocation_with(v: &mut Volume<'_>, sb: &Super, gd: &Group, map: &mut Block, ids: &mut Block,
+                   #[cfg(os_home_pair_reopen)] home: (u32, u64),
+                   #[cfg(all(os_home_split_root, not(os_home_pair_reopen)))] journal: bool) -> Check<()> {
     if sb.inodes > 4096 || sb.inodes - sb.free_inodes > 128 { return Err(Unsupported); }
     map.copy_from_slice(v.block(0, 2)?);
     check_block_bitmap(map, sb, gd, core::iter::empty())?;
@@ -83,6 +100,7 @@ pub(crate) fn allocation(v: &mut Volume<'_>, sb: &Super, gd: &Group,
         if !allocated(ids, n - 1) { continue; }
         let page = v.block(0, 4 + (n - 1) / 16)?;
         let Some((start, len, is_dir)) = owner(page, sb, n,
+            #[cfg(all(os_home_split_root, not(os_home_pair_reopen)))] journal,
             #[cfg(os_home_pair_reopen)] home)? else { continue; };
         dirs += u32::from(is_dir);
         for block in start..start + len {

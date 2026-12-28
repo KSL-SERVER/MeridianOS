@@ -40,6 +40,14 @@ pub trait Lock {
     fn write_home(&mut self, io: &HomeIo<'_>, sector: u32, bytes: &[u8; 4096]) -> Option<usize>;
     fn flush_home(&mut self, io: &HomeIo<'_>) -> bool;
     fn isolate(&mut self);
+    /// Non-I/O check of the original live installed ROOT seal and this
+    /// pair binding. No creating a fresh seal or selecting another view.
+    #[cfg(os_home_split_root)]
+    fn bound_root_seal(&mut self, fence: &Fence) -> bool;
+    /// Read one complete page and compare against that original seal under
+    /// the same locks. No writes, guest access, or ordinary read fallback.
+    #[cfg(os_home_split_root)]
+    fn read_sealed_root(&mut self, fence: &Fence, sector: u32, page: &mut [u8; 4096]) -> Option<usize>;
 }
 
 impl Permit {
@@ -57,7 +65,10 @@ impl<L: Ledger, D: Lock> Port<'_, L, D> {
     #[inline(never)]
     pub(super) fn bound(&mut self) -> bool {
         let wanted = self.permit();
-        self.disk.observed() == Some((&self.grant.fence, wanted))
+        if self.disk.observed() != Some((&self.grant.fence, wanted)) { return false; }
+        #[cfg(os_home_split_root)]
+        if !self.disk.bound_root_seal(&self.grant.fence) { return false; }
+        true
     }
 
     fn read_exact(&mut self, side: Side, at: u32, out: &mut [u8]) -> bool {
@@ -81,7 +92,8 @@ impl<L: Ledger, D: Lock> Port<'_, L, D> {
         // The same LBA and slot number can legitimately exist on both disks.
         let side = if *id == self.grant.fence.output() {
             Side::Home
-        } else if self.gate == Gate::Catalogue && *id == self.catalogue().root {
+        } else if !cfg!(os_home_split_root) && self.gate == Gate::Catalogue &&
+            *id == self.catalogue().root {
             Side::System
         } else { return false; };
         self.read_exact(side, at, out)
@@ -115,5 +127,26 @@ impl<L: Ledger, D: Lock> Port<'_, L, D> {
         let Some(io) = Self::command(&self.grant.fence, self.permit(), pass)
             else { return false; };
         self.disk.flush_home(&io) && self.live()
+    }
+}
+
+
+#[cfg(os_home_split_root)]
+impl<L: Ledger, D: Lock> meridian_home::ordered::home::catalogue::split::Source for Port<'_, L, D> {
+    fn sealed_root(&mut self, id: &Binding, index: u32, out: &mut [u8; 4096]) -> bool {
+        let f = &self.grant.fence;
+        self.gate == Gate::Catalogue && *id == self.catalogue().root &&
+            f.root.partition.at(index).is_some_and(|sector|
+                self.live() && self.disk.bound_root_seal(f) &&
+                self.disk.read_sealed_root(f, sector, out) == Some(4096) &&
+                self.disk.bound_root_seal(f) && self.live())
+    }
+
+    fn ordered_home(&mut self, id: &Binding, index: u32, out: &mut [u8; 4096]) -> bool {
+        let f = &self.grant.fence;
+        self.gate == Gate::Catalogue && *id == f.output() &&
+            self.disk.bound_root_seal(f) &&
+            f.output_at(index).is_some_and(|sector| self.read_exact(Side::Home, sector, out)) &&
+            self.disk.bound_root_seal(f) && self.live()
     }
 }

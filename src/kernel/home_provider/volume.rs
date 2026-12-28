@@ -160,6 +160,7 @@ impl<'a, L: Ledger, D: Lock> Port<'a, L, D> {
 
     // Use the verified read-only catalogue path, including the empty
     // covered directory under B. A locked seed is NOT a login permission.
+    #[cfg(not(os_home_split_root))]
     fn published(&mut self, work: &mut Workspace) -> bool {
         self.gate = Gate::Catalogue;
         let view = self.catalogue();
@@ -170,6 +171,16 @@ impl<'a, L: Ledger, D: Lock> Port<'a, L, D> {
         r.inode == g.file && r.generation == g.file_generation &&
             r.bytes[8..16] == g.session.claim.to_le_bytes() &&
             &r.bytes[96..96 + n] == g.target.account() && r.bytes[96 + n..].iter().all(|&x| x == 0)
+    }
+
+    #[cfg(os_home_split_root)]
+    fn published(&mut self, work: &mut Workspace) -> bool {
+        use catalogue::split::{self, Pin};
+        self.gate = Gate::Catalogue;
+        let g = self.grant;
+        let pin = Pin { view: self.catalogue(), record: g.file, generation: g.file_generation,
+                        account: g.target.account(), home: g.session.owner.home };
+        split::verify(self, &pin, work).is_ok() && self.live()
     }
 
     pub(super) fn confirmed(&mut self, work: &mut Workspace) -> bool {

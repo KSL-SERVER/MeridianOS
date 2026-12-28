@@ -1,5 +1,9 @@
 #![no_std]
 
+#[cfg(all(os_home_split_root, any(not(all(os_ext4_home_output, os_ext4_first_slot)),
+          os_installed_system, os_ext4_login_slot, os_home_pair_entry, os_home_pair_reopen)))]
+compile_error!("sealed ROOT plus writable HOME requires the isolated output library");
+
 #[cfg(all(mrd_offline_login, any(not(mrd_offline_root), not(target_os = "linux"), os_installed_system,
           os_home_pair_entry, os_ext4_ordered, os_ext4_journal_check, os_ext4_rsc_check, os_ext4_dir_diag)))]
 compile_error!("fresh login volumes require the isolated Linux host reader");

@@ -100,9 +100,8 @@ struct Found {
     changed: u32,
 }
 
-fn protected(v: &mut Volume<'_>, volume: &Clean, name: &[u8], directory: u32,
-             generation: u32) -> Check<(Route, Inode)> {
-    let (sb, gd) = (&volume.sb, &volume.gd);
+fn protected_at(v: &mut Volume<'_>, sb: &crate::Super, gd: &crate::Group, name: &[u8],
+                directory: u32, generation: u32) -> Check<(Route, Inode)> {
     let root = inode(v.block(0, 4)?, sb, 2, true, 0, false)?;
     if (root.uid, root.gid, root.mode) != (0, 0, 0o755) { return Err(NotPublic); }
     let mut route = Route::root(root.block);
@@ -118,9 +117,19 @@ fn protected(v: &mut Volume<'_>, volume: &Clean, name: &[u8], directory: u32,
     Ok((route, dir))
 }
 
+#[cfg(any(os_ext4_first_claims, os_ext4_login_slot))]
+fn protected(v: &mut Volume<'_>, volume: &Clean, name: &[u8], directory: u32,
+             generation: u32) -> Check<(Route, Inode)> {
+    protected_at(v, &volume.sb, &volume.gd, name, directory, generation)
+}
+
 fn catalogue(v: &mut Volume<'_>, volume: &Clean, view: &View) -> Check<Found> {
-    let (sb, gd) = (&volume.sb, &volume.gd);
-    let (route, dir) = protected(v, volume, b"accounts", view.directory, view.generation)?;
+    catalogue_at(v, &volume.sb, &volume.gd, view)
+}
+
+fn catalogue_at(v: &mut Volume<'_>, sb: &crate::Super, gd: &crate::Group, view: &View)
+                -> Check<Found> {
+    let (route, dir) = protected_at(v, sb, gd, b"accounts", view.directory, view.generation)?;
     let mut ids = [0; ENTRIES];
     let pending = lookup_dir(v, sb, gd, &route, &dir, &mut ids, Some(PENDING), None, true)?;
     let mut parent = Parent { number: view.directory, dir, found: None, home: None };
@@ -300,3 +309,7 @@ pub fn execute<T: Authorized>(io: &mut T, view: &View, cmd: &Command<'_>, work: 
 
 #[cfg(os_ext4_first_claims)]
 pub mod claims;
+
+
+#[cfg(all(os_home_split_root, not(os_home_pair_reopen)))]
+pub mod split;
