@@ -35,6 +35,9 @@ struct os_ahci_report_v1 {
 };
 struct os_ahci_report_v1 os_ahci_report_v1(const struct os_pci_function *f);
 bool os_ahci_same_v1(unsigned index);
+/* Serialized BSP block-policy caller only. Cached software availability,
+ * not proof of current media, a hardware probe or permission to do I/O. */
+bool os_ahci_cached_online_v1(unsigned index);
 /* Last accepted boot IDENTIFY word 106; zero if no cached IDENTIFY.
  * Pure metadata; does not inspect this port or issue a command. */
 uint16_t os_ahci_cached_word106_v1(unsigned index);

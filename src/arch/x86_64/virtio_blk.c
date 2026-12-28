@@ -1132,6 +1132,17 @@ bool os_language_save_v1(unsigned language) {
            request(0, BLK_FLUSH, 0);
 }
 
+#if OS_AHCI
+/* A controller may have stopped a sibling port. Never promote a row. */
+static uint32_t cached_disk_state(const struct drive *d, uint32_t state) {
+    if (d->type == OS_INSTALL_DISK_AHCI &&
+        (state == OS_INSTALL_DISK_CANDIDATE || state == OS_INSTALL_DISK_PROTECTED ||
+         state == OS_INSTALL_DISK_READONLY) && !os_ahci_cached_online_v1(d->sata_index))
+        return OS_INSTALL_DISK_ERROR;
+    return state;
+}
+#endif
+
 /* Keep a single inventory serializer for the installer and the GPT
  * reader in each PE. The Live image also embeds the ordinary PE. */
 __attribute__((noinline))
@@ -1142,9 +1153,12 @@ uint32_t os_disk_list_v1(struct os_install_disk_v1 *out, uint32_t limit) {
 #endif
     for (uint32_t i = 0; i < found && i < limit && i < OS_INSTALL_DISK_LIMIT; ++i) {
         const struct drive *d = &drives[i];
+        uint32_t state = found > OS_INSTALL_DISK_LIMIT ? OS_INSTALL_DISK_UNSUPPORTED : d->state;
+#if OS_AHCI
+        state = cached_disk_state(d, state);
+#endif
         out[i] = (struct os_install_disk_v1){
-            d->reported_sectors, d->identity, i + 1,
-            found > OS_INSTALL_DISK_LIMIT ? OS_INSTALL_DISK_UNSUPPORTED : d->state,
+            d->reported_sectors, d->identity, i + 1, state,
             d->pci.bus, d->pci.device, d->pci.function, d->type, d->port
         };
     }
@@ -1308,12 +1322,22 @@ static uint32_t os_target_list(struct os_install_disk_v1 *out, uint32_t limit) {
     if (count > OS_INSTALL_DISK_LIMIT || editing) return count;
     for (uint32_t i = 0; i < count && i < limit; ++i) {
         unit = &drives[i];
-        if (unit->state != OS_INSTALL_DISK_CANDIDATE && unit->state != OS_INSTALL_DISK_PROTECTED)
+#if OS_AHCI
+        const uint32_t state = out[i].state = cached_disk_state(unit, out[i].state);
+#else
+        const uint32_t state = unit->state;
+#endif
+        if (state != OS_INSTALL_DISK_CANDIDATE && state != OS_INSTALL_DISK_PROTECTED)
             continue;
         const enum os_install_result_v1 status = inspect_target(true);
         out[i].state = status == OS_INSTALL_OK ? OS_INSTALL_DISK_CANDIDATE :
                        status == OS_INSTALL_IO_ERROR ? OS_INSTALL_DISK_ERROR : OS_INSTALL_DISK_PROTECTED;
     }
+#if OS_AHCI
+    /* A later qualification read can quarantine an earlier sibling. */
+    for (uint32_t i = 0; i < count && i < limit; ++i)
+        out[i].state = cached_disk_state(&drives[i], out[i].state);
+#endif
     return count;
 }
 

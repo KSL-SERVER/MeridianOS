@@ -703,6 +703,11 @@ static struct port *get(unsigned index) {
            &ports[index] : NULL;
 }
 
+bool os_ahci_cached_online_v1(unsigned index) {
+    const struct port *d = get(index);
+    return d && !d->hba->quarantined;
+}
+
 uint16_t os_ahci_cached_word106_v1(unsigned index) {
     return index < found && index < OS_INSTALL_DISK_LIMIT ? ports[index].boot_word106 : 0;
 }
