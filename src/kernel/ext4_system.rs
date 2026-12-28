@@ -1,7 +1,7 @@
 // D-029 deployment only. A single protected read-only partition visit;
 // no pathname arguments, VFS route, file handles or executable mappings.
 #[cfg(os_installed_system)]
-use super::begin;
+use super::ext4_mount::begin_bounded;
 #[cfg(os_home_pair_system)]
 #[path = "ext4_system_pair.rs"]
 pub(super) mod pair;
@@ -102,7 +102,7 @@ fn capture(volume: &mut Volume<'_>, uuid: Guid, tree: &mut Tree,
     #[cfg(os_home_pair_system)]
     let (sb, gd, root, log) = super::ext4_journal::project(volume, &pair[0], &pair[1], uuid, other)?;
     #[cfg(os_installed_system)]
-    let (sb, gd, root) = begin(volume, Some(uuid))?;
+    let (sb, gd, root) = begin_bounded(volume, uuid)?;
     let entries = LAYOUT.iter().map(|e| (e.path, e.mode, e.role.is_none()))
         .chain(core::iter::once((MANIFEST_PATH, MANIFEST_MODE, false)));
     #[cfg(os_installed_command)]

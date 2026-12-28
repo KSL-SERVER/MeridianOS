@@ -15,11 +15,21 @@ pub(super) fn verify(seal: &Seal, index: u32, bytes: &Block) -> Check<()> {
     Ok(())
 }
 
+// Reject only: begin checked free <= blocks, agreement with the group
+// and allocated > table_end. A valid bitmap must have this exact count
+// inside the volume. Keep every bitmap check and the per-ID limit in pin.
+pub(super) fn begin_bounded(source: &mut Volume<'_>, uuid: Guid) -> Check<(Super, Group, Inode)> {
+    const LIMIT: usize = Seal::EMPTY.ids.len();
+    let (sb, gd, root) = begin(source, Some(uuid))?;
+    if (sb.blocks - sb.free_blocks) as usize > LIMIT { return Err(TooSmall); }
+    Ok((sb, gd, root))
+}
+
 // Fingerprint every allocated block, including metadata and directories
 // not named in MRDSYS. Do not read free data blocks, or silently accept
 // an incomplete view when the fixed budget is exceeded.
 fn pin(source: &mut Volume<'_>, uuid: Guid, seal: &mut Seal) -> Check<()> {
-    let (sb, gd, _) = begin(source, Some(uuid))?;
+    let (sb, gd, _) = begin_bounded(source, uuid)?;
     let map = source.block(0, 2)?;
     check_block_bitmap(map, &sb, &gd, core::iter::empty())?;
     let expected = ext4_system::digest(map).ok_or(Io)?;
@@ -50,7 +60,7 @@ fn confirm(source: &mut Volume<'_>, seal: &Seal) -> Check<()> {
 // hide a populated directory. /root belongs to ROOT in either layout;
 // validate its own metadata but never grant a public lookup inside it.
 fn anchors(source: &mut Volume<'_>, uuid: Guid, role: u32) -> Check<(Super, Inode)> {
-    let (sb, gd, root) = begin(source, Some(uuid))?;
+    let (sb, gd, root) = begin_bounded(source, uuid)?;
     if (root.uid, root.gid, root.mode) != (0, 0, 0o755) { return Err(NotPublic); }
     let base = Route::root(root.block);
     let mut ids = [0; ENTRIES];
