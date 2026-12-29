@@ -305,6 +305,12 @@ MRD_BOOT_REPLACED += $(addprefix $(BUILD)/obj/src/kernel/,scheduler.c.obj proces
 MRD_BOOT_C += $(MRD_BOOT)/scheduler.obj
 MRD_BOOT_SYSTEM += $(MRD_BOOT)/process.obj $(MRD_BOOT)/space.obj $(MRD_BOOT)/ipc.obj
 $(MRD_BOOT)/scheduler.obj: src/kernel/scheduler.c
+# Compile the existing GPT scanner separately for repeated storage samples.
+MRD_BOOT_REPLACED += $(BUILD)/obj/src/kernel/partuuid.rs.obj
+MRD_BOOT_SYSTEM += $(MRD_BOOT)/partuuid.obj
+$(MRD_BOOT)/partuuid.obj: src/kernel/partuuid.rs rust-toolchain.toml $(SHELL_CONFIG) $(RES_RULES)
+	@mkdir -p '$(@D)'
+	$(RUSTC) $(RUST_KERNEL_FLAGS) --target x86_64-unknown-uefi -C no-redzone=yes --cfg os_installed_broker $< -o $@
 # Rebuild on both edges of the trace option; the other four objects
 # already depend on mrd-program-force in this profile.
 $(MRD_BOOT)/storage.obj: mrd-program-force

@@ -133,11 +133,38 @@ fn le32(b: &[u8], at: usize) -> Result<u32, Status> { Ok(u32::from_le_bytes(fiel
 fn le64(b: &[u8], at: usize) -> Result<u64, Status> { Ok(u64::from_le_bytes(field(b, at)?)) }
 fn empty(b: &[u8]) -> bool { b.iter().all(|&x| x == 0) }
 
+// IEEE CRC-32 (not the Castagnoli polynomial used by x86 CRC32).
+#[inline(always)]
+const fn advance_byte(mut value: u32) -> u32 {
+    let mut bits = 8;
+    while bits != 0 {
+        value = (value >> 1) ^ if value & 1 != 0 { 0xedb88320 } else { 0 };
+        bits -= 1;
+    }
+    value
+}
+
+// Only the installed service broker repeats a complete GPT scan within
+// each observation. Keep the 1 KiB read-only table out of ordinary / Live.
+#[cfg(os_installed_broker)]
+static GPT_CRC: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = advance_byte(i as u32);
+        i += 1;
+    }
+    table
+};
+
 #[inline(always)]
 fn crc32_extend(mut crc: u32, bytes: &[u8]) -> u32 {
     for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 { crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb88320 } else { 0 }; }
+        let value = crc ^ u32::from(b);
+        #[cfg(os_installed_broker)]
+        { crc = (value >> 8) ^ GPT_CRC[value as u8 as usize]; }
+        #[cfg(not(os_installed_broker))]
+        { crc = advance_byte(value); }
     }
     crc
 }
