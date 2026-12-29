@@ -1257,13 +1257,16 @@ $(TOOLS)/%: | tools
 	@test -f "$@"
 
 # The Live PE includes the installed PE verbatim. Prefer compact code in
-# the interactive Shell front end with Clang -Oz in both copies; keep
-# boot, scheduler, storage, default drivers and Rust optimization unchanged.
+# the interactive Shell front end with Clang -Oz in both copies.
 SHELL_SIZE_SOURCES := shell.c shell_disk.c shell_file_commands.c shell_files.c shell_glob.c shell_tools.c
 $(addprefix $(BUILD)/obj/src/kernel/,$(addsuffix .obj,$(SHELL_SIZE_SOURCES))): private CFLAGS += -Oz
+# The loader and PCI discovery code also occur twice in the Live PE.
+# Keep the fixed BIOS payload bound without shrinking the driver set.
+$(BUILD)/obj/src/boot/uefi.c.obj: private CFLAGS += -Oz
+$(addprefix $(BUILD)/obj/src/arch/x86_64/,madt.c.obj pcie.c.obj pci_io.c.obj): private CFLAGS += -Oz
 # Keep the optional IPC clock controller within the fixed BIOS Live limit.
 $(BUILD)/obj/src/kernel/ipc_clock.c.obj: private CFLAGS += -Oz
-# Only the optional QEMU root-port driver; keep shared HAL flags unchanged.
+# Optional QEMU root-port driver.
 $(BUILD)/obj/src/arch/x86_64/rp_msix.c.obj: private CFLAGS += -Oz
 
 $(BUILD)/obj/%.c.obj: %.c Makefile $(SHELL_CONFIG)

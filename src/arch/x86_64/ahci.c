@@ -548,7 +548,7 @@ static void controller(const struct os_pci_function *f, void *unused) {
      * assigns the aperture; never relocate or probe by writing the BAR. */
     c->window = os_pci_io_acquire_v1(f, c, 5, c->abar);
     if (!same_pci(c)) {
-        os_log("AHCI: MMIO window rejected\n");
+        os_log("AHCI: MMIO window rejected BAR5="); os_log_hex(c->abar); os_log("\n");
         return;
     }
     const uint16_t command = os_pci_read32(f, 4);

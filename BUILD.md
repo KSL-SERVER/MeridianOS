@@ -17,6 +17,8 @@ make smoke     # 两条启动链
 make iso live-usb  # 可选：需要 xorriso、dosfstools、mtools
 ```
 
+Live 镜像内嵌可安装系统。为保留 Legacy BIOS 引导载荷的 1,031,680 字节上限，UEFI 引导器、MADT、PCIe 与 PCI I/O 配置检查和部分 Shell 源文件使用 Clang `-Oz`。两份映像都保留默认模块。组合启用额外诊断时仍须运行 `make iso` 核对容量。
+
 首次完整构建或测试时，Make 用 curl 从公开的 [GitHub 存档仓](https://github.com/SDCOM-0415/MeridianOS-archive) 按完整提交 SHA 通过 raw HTTPS 下载所需脚本和测试，并逐文件校验 SHA-256。下载工具无需 Git、登录或手工复制。可用 `make tools` 预取；缓存、离线构建和压力测试见[阶段手册](docs/bringup.md#构建与测试工具)。
 
 普通构建入口使用 `clang`、`lld-link`；如系统只有带版本后缀的命令，请使用上例的环境变量。若 OVMF 不在默认目录，通过 `OVMF_CODE` / `OVMF_VARS` 指定同版本固件对。QEMU 每次使用临时变量盘与构建文件的副本，不挂载宿主磁盘，不启用网络。启动器自动探测当前用户能否使用 `/dev/kvm`；可用时启用 KVM，无设备或无权限时用 TCG，不修改设备权限。冒烟测试通过 QMP 核实实际加速方式，分别写入 `build/qemu-launch.log` 与 `build/qemu-bios-launch.log`。

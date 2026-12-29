@@ -6,6 +6,9 @@
 #include <os/x86_power.h>
 #include "apic.h"
 #include "mmio.h"
+#if OS_AHCI
+#include "vmware.h"
+#endif
 #if OS_NVME_PROBE
 #include "nvme_probe.h"
 #endif
@@ -396,12 +399,10 @@ static bool map_runtime(uint64_t *root, uint64_t start, uint64_t end,
 }
 #endif
 
-// The permanent writable path is only for device/ECAM pages below the
-// controller area and the two fixed APIC pages. Never expose a temporary
-// page through its physical address, even with matching cache attributes.
-bool os_x86_map_mmio_page_v1(uint32_t physical) {
+// Never expose a temporary page through its physical address, even with
+// matching cache attributes. Both fixed and generic paths share the checks.
+static bool map_device_page(uint32_t physical) {
     if (physical < 0x100000 || physical % OS_PAGE_SIZE ||
-        (physical > PC_IOAPIC_BASE && physical != PC_LAPIC_BASE) ||
         (observation_table && (observation_table[1] & ADDRESS) == physical)) return false;
     if (!kernel_root || os_page_root() != (uintptr_t)kernel_root) return false;
     const uint64_t flags = WRITABLE | UNCACHED | (vm_flags & NO_EXEC);
@@ -410,6 +411,17 @@ bool os_x86_map_mmio_page_v1(uint32_t physical) {
     invalidate(physical);
     return true;
 }
+
+bool os_x86_map_mmio_page_v1(uint32_t physical) {
+    return (physical <= PC_IOAPIC_BASE || physical == PC_LAPIC_BASE) &&
+           map_device_page(physical);
+}
+
+#if OS_AHCI
+bool os_x86_map_vmware_sata_v1(void) {
+    return os_x86_vmware_sata_ready_v1() && map_device_page(VMWARE_SATA_PAGE);
+}
+#endif
 
 // RAM (including KVMEM frames), PE, scanout, firmware and permanent MMIO
 // mappings all have identity entries. A missing leaf alone isn't enough:

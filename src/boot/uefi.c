@@ -3,6 +3,9 @@
 #include "uefi_live_data.h"
 #endif
 #include "loader.h"
+#if OS_AHCI
+#include "uefi_vmware.h"
+#endif
 #if OS_UEFI_ROOT_OBSERVE
 #include "uefi_root_observe.h"
 #endif
@@ -73,6 +76,39 @@ static bool uefi_mmio(const void *unused, uint64_t start, uint64_t end) {
     }
     return true;
 }
+
+#if OS_AHCI
+static bool vmware_sata;
+
+/* A reserved or runtime descriptor is a conflict too. Keep only the
+ * decision, computed against the map which actually exited firmware. */
+static bool range_overlaps(uint64_t base, uint64_t size,
+                           uint64_t start, uint64_t end) {
+    /* A malformed wrapping range is treated as occupied. The handoff
+     * validator normally rejects it, but this check is intentionally
+     * independent because the firmware map is consumed after ExitBootServices. */
+    if (!size || base > UINT64_MAX - size) return size != 0;
+    return base < end && start < base + size;
+}
+
+static bool sata_page_clear(const struct os_boot_info *boot) {
+    const uint64_t start = VMWARE_SATA_PAGE, end = start + OS_PAGE_SIZE;
+    if (!map_size_bytes || map_size_bytes > sizeof map_buffer ||
+        descriptor_stride < sizeof(struct efi_memory_descriptor) ||
+        map_size_bytes % descriptor_stride) return false;
+    if (!boot || range_overlaps(boot->image_base, boot->image_size, start, end) ||
+        range_overlaps(boot->framebuffer.base, boot->framebuffer.size, start, end)) return false;
+    for (size_t i = 0; i < map_size_bytes; i += descriptor_stride) {
+        struct efi_memory_descriptor d = descriptor(i);
+        if (!valid_descriptor(d) ||
+            (d.physical_start < end && start < d.physical_start + d.pages * OS_PAGE_SIZE))
+            return false;
+    }
+    return true;
+}
+
+bool os_uefi_vmware_sata_v1(void) { return vmware_sata; }
+#endif
 
 /* Prefer ACPI 2.0+. Interrupt discovery is independent of Shell tools. */
 static void find_acpi(const struct efi_system_table *table) {
@@ -231,6 +267,9 @@ static efi_status get_framebuffer(struct efi_boot_services *services,
 static efi_status exit_firmware(struct efi_system_table *table, void *image,
                                 struct os_boot_info *boot) {
     struct efi_boot_services *services = table->boot_services;
+#if OS_AHCI
+    const bool sata = vmware_guest() && vmware_sata_config(services);
+#endif
     // UEFI 2.11 §7.4.6: the first attempt may partially shut firmware down.
     // After that, only refresh the map and retry. No console, allocations,
     // return to the boot manager, or protocol calls on this path.
@@ -249,6 +288,9 @@ static efi_status exit_firmware(struct efi_system_table *table, void *image,
         if (status == 0) {
             map_size_bytes = map_size;
             descriptor_stride = stride;
+#if OS_AHCI
+            vmware_sata = sata && sata_page_clear(boot);
+#endif
 #if OS_SHELL_TOOLS
             runtime_address = (uintptr_t)table->runtime_services;
 #endif

@@ -350,6 +350,8 @@ VMware 的 AHCI 控制器或报告型号 `VMware Virtual SATA Hard Drive` 的盘
 
 扫描覆盖整盘，尾批按剩余扇区数读取。复测时可用两块独立的 256 MiB 空白文件盘，在其中一块的最后一个字节写入非零值。空盘应能在确认后建表，另一块应拒绝操作、在内核日志报告 `AHCI: cannot verify empty disk` 且关机后整盘摘要不变。应在 BIOS 和 UEFI 下分别验证。不要用允许覆盖旧数据的 `install` 代替此测试。
 
+VMware 精简 UEFI 机型若把 SATA 直接放在 `00:10.0`，可用 `pci tree` 检查 `BAR5 MMIO=[0xff818000,0xff819000)`，再核对 `AHCI: SATA` 和 `sd0`。此[固定配置](design.md#内存中断与设备)要求七个 PCI 功能、固件和内核均确认同一设备，地址冲突或超出一页时拒绝。记录 `AHCI: MMIO window rejected BAR5=...` 有助于定位其他布局。标准桥接布局仍使用普通映射。
+
 识别到型号却显示「无法读写」时，保留 COM1 的启动日志和执行 `install` 后 COM2 的内核日志；查找 `AHCI:` 中的端口、ATA 指令、LBA、扇区数、实际/预期 DMA 字节数与控制器状态。启动时的首轮磁盘探测在 COM1，向导复核失败一般在 COM2。空白 SATA 目标尚不是语言设置盘，安装前语言可临时切换；确认安装时选择的语言才随有效的安装布局持久化。
 
 `make AHCI=0` 可裁剪 AHCI。当前不支持 4Kn、热插拔、端口倍增、ATA/IDE 兼容模式、RAID/RST、SCSI 或 NVMe 安装；不要用于宿主真盘。VMware 与真机另行验收。
