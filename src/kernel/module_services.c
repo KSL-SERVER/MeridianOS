@@ -95,10 +95,16 @@ struct storage_module_v1 {
 #if OS_DISK_INFO
     enum os_block_geometry_status_v1 (*endpoint)(uint32_t, struct os_block_endpoint_v1 *);
 #endif
+#if OS_INSTALLED_SELECTION && OS_INSTALLED_FIRST
+    enum os_partuuid_status_v1 (*inspect_runs)(const char *, uint32_t,
+                                               os_installed_run_visit_v1, void *);
+#endif
 };
 
 #if OS_DISK_INFO
 #define STORAGE_PRE_ENDPOINT_BYTES offsetof(struct storage_module_v1, endpoint)
+#elif OS_INSTALLED_SELECTION && OS_INSTALLED_FIRST
+#define STORAGE_PRE_ENDPOINT_BYTES offsetof(struct storage_module_v1, inspect_runs)
 #else
 #define STORAGE_PRE_ENDPOINT_BYTES sizeof(struct storage_module_v1)
 #endif
@@ -2129,12 +2135,26 @@ static void visit_mounted(const struct os_partition_view_v1 *view, void *context
     io->status = os_ext4_mount_visit_v1(view, io->request);
 }
 
+#if OS_INSTALLED_FIRST
+static void visit_mounted_runs(const struct os_partition_view_v1 *view, os_installed_run_v1 read_run,
+                               void *context) {
+    struct mounted_io *io = context;
+    io->status = os_ext4_mount_visit_runs_v1(view, io->request, read_run);
+}
+#endif
+
 static int32_t visit_path(const char *key, uint32_t length, const struct os_installed_request_v1 *request) {
     struct mounted_io io = {request, OS_VFS_IO};
-    if (!probe_storage || !os_scheduler_service_context_v1() ||
-        probe_storage->inspect(key, length, visit_mounted, &io) != OS_PARTUUID_OK)
-        return OS_VFS_IO;
-    return io.status;
+    if (!probe_storage || !os_scheduler_service_context_v1()) return OS_VFS_IO;
+#if OS_INSTALLED_FIRST
+    // Choose once under the existing dependency lease. Older providers
+    // retain the full single-block visit; never retry a failed batch.
+    if (probe_storage->abi.size >= sizeof *probe_storage && probe_storage->inspect_runs)
+        return probe_storage->inspect_runs(key, length, visit_mounted_runs, &io) == OS_PARTUUID_OK
+            ? io.status : OS_VFS_IO;
+#endif
+    return probe_storage->inspect(key, length, visit_mounted, &io) == OS_PARTUUID_OK
+        ? io.status : OS_VFS_IO;
 }
 
 struct home_probe {
@@ -2238,6 +2258,9 @@ const char *os_installed_discover_v1(const struct os_installed_expect_v1 *expect
     static const struct storage_module_v1 devices = {
         ABI(storage_module_v1), .inspect = os_disk_visit_partition_v1,
         .inventory = os_disk_installed_inventory_v1, .geometry = os_disk_geometry_v1,
+#if OS_INSTALLED_FIRST
+        .inspect_runs = os_disk_visit_runs_v1,
+#endif
     };
     static const struct installed_ext4_v1 volumes = {
         .base = {.abi = ABI(installed_ext4_v1), .inspect = inspect_ext4},

@@ -10,6 +10,10 @@ use meridian_installed_root::Deployment;
 pub(super) fn verify(seal: &Seal, index: u32, bytes: &Block) -> Check<()> {
     let ids = seal.ids.get(..seal.count as usize).ok_or(Corrupt)?;
     let pos = ids.iter().position(|&id| id == index).ok_or(Identity)?;
+    verify_at(seal, pos, bytes)
+}
+
+fn verify_at(seal: &Seal, pos: usize, bytes: &Block) -> Check<()> {
     let actual = ext4_system::digest(bytes).ok_or(Io)?;
     if !same_name(&actual, seal.hashes.get(pos).ok_or(Corrupt)?) { return Err(Identity); }
     Ok(())
@@ -52,6 +56,35 @@ fn confirm(source: &mut Volume<'_>, seal: &Seal) -> Check<()> {
     if seal.count == 0 { return Err(Identity); }
     for &index in seal.ids.get(..seal.count as usize).ok_or(Corrupt)? {
         source.block(0, index)?; // Volume checks each loan against the published seal.
+    }
+    Ok(())
+}
+
+type ReadRun = unsafe extern "C" fn(*mut c_void, u32, u32, *mut u32) -> *const u8;
+
+// Only the uncached RECHECK pass, after anchors. pin recorded every
+// allocated ID in increasing order. Never span even a single free block.
+unsafe fn confirm_runs(source: &mut Volume<'_>, seal: &Seal, read: ReadRun) -> Check<()> {
+    let ids = seal.ids.get(..seal.count as usize).ok_or(Corrupt)?;
+    let &last = ids.last().ok_or(Identity)?;
+    if last >= source.0.sectors / 8 || ids.windows(2).any(|p| p[0] >= p[1]) {
+        return Err(Corrupt);
+    }
+    let mut at = 0;
+    while at < ids.len() {
+        let first = ids[at];
+        let mut n = 1;
+        while n < 8 && ids.get(at + n) == Some(&(first + n as u32)) { n += 1; }
+        let mut bytes = 0;
+        let data = read(source.0.context, first, n as u32, &mut bytes);
+        if data.is_null() || bytes as usize != n * size_of::<Block>() { return Err(Io); }
+        // SAFETY: this callback borrows the complete run until the next
+        // read. Digest every 4 KiB block separately before releasing it.
+        let pages = core::slice::from_raw_parts(data.cast::<Block>(), n);
+        for (offset, page) in pages.iter().enumerate() {
+            verify_at(seal, at + offset, page)?;
+        }
+        at += n;
     }
     Ok(())
 }
@@ -156,7 +189,7 @@ unsafe fn read(source: &mut Volume<'_>, uuid: Guid, req: &Request) -> Check<i32>
     Ok(abi::IS_DIR)
 }
 
-unsafe fn dispatch(view: *const View, req: &Request) -> Check<i32> {
+unsafe fn dispatch(view: *const View, req: &Request, run: Option<ReadRun>) -> Check<i32> {
     let item = req.record.as_ref().and_then(|r| Deployment::decode(r)).ok_or(Identity)?;
     let uuid = match (req.role, item.home) {
         (ROOT_A, None) | (ROOT_B, Some(_)) => item.root.fs_uuid,
@@ -179,7 +212,11 @@ unsafe fn dispatch(view: *const View, req: &Request) -> Check<i32> {
             // Revisit the exact anchors against the published seal; never
             // repin a replacement or list protected directories to a client.
             anchors(&mut source, uuid, req.role)?;
-            confirm(&mut source, seal).map(|_| abi::OK)
+            match run {
+                Some(read) => confirm_runs(&mut source, seal, read)?,
+                None => confirm(&mut source, seal)?,
+            }
+            Ok(abi::OK)
         }
         CONFIRM => confirm(&mut source, seal).map(|_| abi::OK),
         #[cfg(os_installed_login_files)]
@@ -211,8 +248,24 @@ unsafe fn dispatch(view: *const View, req: &Request) -> Check<i32> {
 /// this request. No bytes, handles or device pointers escape the visitor.
 #[no_mangle]
 pub unsafe extern "C" fn os_ext4_mount_visit_v1(view: *const View, req: *const Request) -> i32 {
+    visit(view, req, None)
+}
+
+/// # Safety
+/// Same as os_ext4_mount_visit_v1. The additional synchronous reader
+/// belongs to this exact view. A successful loan covers the returned
+/// byte count in full and expires on the next read or visitor return.
+#[no_mangle]
+pub unsafe extern "C" fn os_ext4_mount_visit_runs_v1(
+    view: *const View, req: *const Request, run: Option<ReadRun>,
+) -> i32 {
+    if run.is_none() { return abi::IO; }
+    visit(view, req, run)
+}
+
+unsafe fn visit(view: *const View, req: *const Request, run: Option<ReadRun>) -> i32 {
     let Some(req) = req.as_ref() else { return abi::IO; };
-    match dispatch(view, req) {
+    match dispatch(view, req, run) {
         Ok(rc) => rc,
         Err(Invalid) => abi::INVALID,
         Err(Unsupported | TooSmall) => -14,

@@ -148,6 +148,20 @@ typedef int32_t (*os_installed_visit_v1)(const char *, uint32_t,
                                          const struct os_installed_request_v1 *);
 int32_t os_ext4_mount_visit_v1(const struct os_partition_view_v1 *,
                                const struct os_installed_request_v1 *);
+#if OS_INSTALLED_FIRST
+/* Private deployment-only loan. The storage provider supplies read_run
+ * inside the same synchronous partition visit; use only view->context.
+ * Selector 0 only, 1..8 adjacent 4 KiB blocks; bytes expire at the next
+ * read or the end of the visit. A failed/short loan must never be retried. */
+typedef const uint8_t *(*os_installed_run_v1)(void *context, uint32_t first,
+                                               uint32_t blocks, uint32_t *bytes);
+typedef void (*os_installed_run_visit_v1)(const struct os_partition_view_v1 *,
+                                           os_installed_run_v1 read_run, void *);
+enum os_partuuid_status_v1 os_disk_visit_runs_v1(const char *, uint32_t,
+                                                  os_installed_run_visit_v1, void *);
+int32_t os_ext4_mount_visit_runs_v1(const struct os_partition_view_v1 *,
+                                    const struct os_installed_request_v1 *, os_installed_run_v1);
+#endif
 const char *os_storage_publish_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],
                                   const struct os_installed_candidates_v1 *selected);
 const char *os_installed_publish_v1(const uint8_t record[OS_INSTALLED_RECORD_BYTES_V1],

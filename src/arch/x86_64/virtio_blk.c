@@ -24,7 +24,8 @@
     OS_INSTALLED_AUTHORITY || OS_INSTALLED_COMMAND || OS_INSTALLED_LOGIN_FILES)
 #error "pair preflight requires the isolated read-only observation driver"
 #endif
-#if OS_INSTALLED_PAIR_WATCH && (OS_INSTALLED_PAIR_WATCH != 1 || !OS_INSTALLED_SELECTION || defined(OS_LIVE_MEDIA))
+#if OS_INSTALLED_PAIR_WATCH && (OS_INSTALLED_PAIR_WATCH != 1 || !OS_INSTALLED_SELECTION || \
+                                  defined(OS_LIVE_MEDIA) || OS_INSTALLED_FIRST)
 #error "pair observation requires the read-only installed driver"
 #endif
 #if OS_INSTALLED_SELECTION
@@ -2112,6 +2113,47 @@ static const uint8_t *read_partition_block(void *context, uint32_t selector, uin
         block >= p->sectors / 8 || !same_device()) return NULL;
     return read_sectors((uint32_t)p->first + 8 * block, 8);
 }
+
+#if OS_INSTALLED_SELECTION && OS_INSTALLED_FIRST
+/* Same stack-local partition set as read_partition_block. No peer,
+ * writable transport, retained capability or larger DMA buffer. */
+static const uint8_t *read_partition_run(void *context, uint32_t block, uint32_t count,
+                                          uint32_t *bytes) {
+    const struct partition_set *set = context;
+    if (!bytes) return NULL;
+    *bytes = 0;
+    if (!set || !set->count || set->count > OS_PARTUUID_ROWS || !count ||
+        count > SCAN_SECTORS / 8 || found != 1) return NULL;
+    const struct os_partuuid_row_v1 *p = set->slot[0];
+    if (!p || p->ordinal != 1 || block >= p->sectors / 8 ||
+        count > p->sectors / 8 - block) return NULL;
+    unit = &drives[p->ordinal - 1];
+    if (unit->type != OS_INSTALL_DISK_VIRTIO || !media_read_only(unit) ||
+        p->first >= unit->capacity || p->sectors > unit->capacity - p->first ||
+        !same_device()) return NULL;
+    const uint8_t *data = read_sectors((uint32_t)p->first + 8 * block, 8 * count);
+    if (!data || !same_device()) return NULL;
+    *bytes = 8 * count * BYTES;
+    return data;
+}
+
+struct run_visit {
+    os_installed_run_visit_v1 visit;
+    void *result;
+};
+
+static void lend_runs(const struct os_partition_view_v1 *view, void *context) {
+    struct run_visit *call = context;
+    call->visit(view, read_partition_run, call->result);
+}
+
+enum os_partuuid_status_v1 os_disk_visit_runs_v1(const char *key, uint32_t length,
+                                                 os_installed_run_visit_v1 visit, void *result) {
+    if (!visit || !result) return OS_PARTUUID_INVALID;
+    struct run_visit call = {visit, result};
+    return os_disk_visit_partition_v1(key, length, lend_runs, &call);
+}
+#endif
 
 /* GPT Linux filesystem data, in the scanner's canonical GUID order. */
 static const uint8_t data_type[] = {
