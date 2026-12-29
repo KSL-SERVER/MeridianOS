@@ -7,13 +7,15 @@
 #include "acpi_tables.h"
 #include "pcie_registers.h"
 #include "pci_config.h"
+#include "vmware.h"
 
 /* One 256 MiB segment-zero ECAM window on the QEMU Q35 host. Accept
  * neither a bare MCFG address nor a guessed chipset default. */
-enum { WINDOW = 256u << 20, MCFG_LENGTH = HEADER + 8 + 16 };
+enum { WINDOW = 256u << 20, VMWARE_WINDOW = 128u << 20,
+       MCFG_LENGTH = HEADER + 8 + 16 };
 _Static_assert(OS_PAGE_SIZE == 4096, "one ECAM function per device page");
 static uint32_t aperture;
-static bool initialized, window_admitted, direct_msi;
+static bool initialized, window_admitted, direct_msi, vmware_profile;
 struct endpoint {
     struct os_pci_function function;
     uint8_t pcie;
@@ -49,6 +51,7 @@ void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp
     if (initialized) return;
     aperture = 0;
     direct_msi = false;
+    vmware_profile = false;
     struct acpi_root root;
     if (!allowed || !acpi_root_read(&root, view, map, rsdp)) return;
     uint64_t address = 0;
@@ -64,13 +67,18 @@ void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp
     size_t length;
     const uint8_t *p = table(view, map, address, "MCFG", MCFG_LENGTH, &length);
     if (!p || length != MCFG_LENGTH || p[8] != 1 || le(p + 36, 8) ||
-        le(p + 52, 2) || p[54] || p[55] != 255 || le(p + 56, 4)) return;
+        le(p + 52, 2) || p[54] || le(p + 56, 4)) return;
     const uint64_t base = le(p + 44, 8);
+    const bool vmware = vmware_guest() && p[55] == 127 &&
+                       (base == UINT64_C(0xe0000000) || base == UINT64_C(0xf0000000));
+    if (p[55] != 255 && !vmware) return;
+    const uint32_t bytes = vmware ? VMWARE_WINDOW : WINDOW;
     // Full aperture below high PC interrupt/firmware space. No overflow
     // or truncation, even for the final function of bus 255.
-    if (base < 0x80000000u || base > 0xe0000000u || base % WINDOW ||
-        !allowed(map, base, base + WINDOW)) return;
+    if (base < 0x80000000u || base > 0xf0000000u || base % bytes ||
+        base > UINT64_MAX - bytes || !allowed(map, base, base + bytes)) return;
     aperture = (uint32_t)base; // No firmware pointers survive the handoff.
+    vmware_profile = vmware;
 #if OS_EDU_MSI || OS_RP_MSIX
     direct_msi = allows_direct_msi(&root, view, map);
 #endif
@@ -91,7 +99,12 @@ static bool supported_host(void) {
            !(os_pci_read32(&host, 0x0c) & 0x7f0000u);
 }
 
+static uint32_t aperture_size(void) { return vmware_profile ? VMWARE_WINDOW : WINDOW; }
+
 static bool window_enabled(void) {
+    if (vmware_profile)
+        return vmware_host() && aperture &&
+               (aperture == 0xe0000000u || aperture == 0xf0000000u);
     // PCIEXBAR: 64-bit, length encoding 00 (256 MiB), enabled, no other bits.
     return aperture && supported_host() && !os_pci_read32(&host, 0x64) &&
            os_pci_read32(&host, 0x60) == (aperture | 1u);
@@ -99,7 +112,7 @@ static bool window_enabled(void) {
 
 static bool disjoint(uint64_t start, uint64_t size) {
     return size && size <= UINT64_MAX - start &&
-           (start >= (uint64_t)aperture + WINDOW || start + size <= aperture);
+           (start >= (uint64_t)aperture + aperture_size() || start + size <= aperture);
 }
 
 static bool safe_window(const struct os_boot_info *boot) {
@@ -133,7 +146,7 @@ bool os_x86_pci_bar_allowed_v1(uint32_t first, uint32_t limit) {
 /* Optional built-in device admission: exclude the entire chipset window,
  * not only the individual ECAM pages currently mapped. */
 bool os_x86_q35_window_v1(uint32_t base, uint32_t size) {
-    return window_admitted && window_enabled() && disjoint(base, size);
+    return window_admitted && !vmware_profile && window_enabled() && disjoint(base, size);
 }
 
 bool os_x86_q35_msi_allowed_v1(uint32_t base, uint32_t size) {
@@ -145,6 +158,14 @@ bool os_x86_q35_msi_allowed_v1(uint32_t base, uint32_t size) {
 static uint32_t page_of(const struct os_pci_function *f) {
     return aperture + ((uint32_t)f->bus << 20) + ((uint32_t)f->device << 15) +
            ((uint32_t)f->function << 12);
+}
+
+static bool vmware_root_port(const struct os_pci_function *f, uint32_t cap) {
+    return f->bus == 0 && f->device >= 0x15 && f->device <= 0x18 &&
+           f->vendor_id == 0x15ad && f->device_id == 0x07a0 &&
+           f->class_code == 6 && f->subclass == 4 && !f->prog_if &&
+           ((os_pci_read32(f, 0x0c) >> 16) & 0x7f) == 1 &&
+           (cap & 0xff) == 0x10 && ((cap >> 16) & 15) == 4;
 }
 
 static bool present(const struct endpoint *ep) {
@@ -162,6 +183,8 @@ static void admit(const struct os_pci_function *f, void *unused) {
     struct os_pci_caps_v1 caps;
     if (count >= OS_PCI_SNAPSHOT_LIMIT_V1 ||
         os_pci_capabilities_v1(f, &caps) != OS_PCI_CAPS_OK || !caps.pcie_offset) return;
+    if (vmware_profile && (count >= 32 || caps.pcie_offset != 0x50 ||
+                           !vmware_root_port(f, os_pci_read32(f, caps.pcie_offset)))) return;
     const struct endpoint ep = {*f, caps.pcie_offset, page_of(f)};
     if (!window_enabled() || !os_x86_map_mmio_page_v1(ep.page)) return;
     // A failed cross-check never exposes the mapping. All mappings are
@@ -172,7 +195,15 @@ static void admit(const struct os_pci_function *f, void *unused) {
 void os_pci_init_extended_v1(const struct os_boot_info *boot) {
     if (initialized) return;
     initialized = true;
-    if (!supported_host()) os_log("PCIe: unsupported host; legacy config only\n");
+    if (!boot) {
+        os_log("PCIe: missing boot information; legacy config only\n");
+        return;
+    }
+    if (vmware_profile && boot->firmware == OS_FIRMWARE_UEFI && aperture != 0xe0000000u)
+        os_log("PCIe: VMware firmware window mismatch; legacy config only\n");
+    else if (vmware_profile && boot->firmware == OS_FIRMWARE_BIOS && aperture != 0xf0000000u)
+        os_log("PCIe: VMware firmware window mismatch; legacy config only\n");
+    else if (!supported_host() && !vmware_profile) os_log("PCIe: unsupported host; legacy config only\n");
     else if (!aperture) os_log("PCIe: no admitted MCFG; legacy config only\n");
     else if (!window_enabled()) os_log("PCIe: PCIEXBAR mismatch; legacy config only\n");
     else if (!safe_window(boot)) os_log("PCIe: memory conflict; legacy config only\n");
@@ -181,6 +212,9 @@ void os_pci_init_extended_v1(const struct os_boot_info *boot) {
     else {
         window_admitted = true;
         os_pci_walk(admit, NULL);
+        if (vmware_profile && !count)
+            os_log("PCIe: VMware root-port inventory empty; legacy config only\n");
+        if (vmware_profile && !count) { window_admitted = false; return; }
         os_log("PCIe: segment=0 ECAM="); os_log_hex(aperture);
         os_log(" admitted="); os_log_uint(count); os_log("\n");
     }
