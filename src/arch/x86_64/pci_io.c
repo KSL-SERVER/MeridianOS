@@ -18,9 +18,15 @@ bool os_x86_vmware_sata_ready_v1(void) {
         return false;
     for (size_t i = 0; i < VMWARE_MINIMAL_FUNCTIONS; ++i) {
         const struct vmware_function *e = &vmware_minimal[i];
-        const struct os_pci_function at = {.device = e->device, .function = e->function};
-        if (!vmware_identifies(e, os_pci_read32(&at, 0), os_pci_read32(&at, 8),
-                              os_pci_read32(&at, 0x0c))) return false;
+        const struct os_pci_function at = {
+            .device = e->device, .function = e->function,
+            .class_code = e->class_code >> 16, .subclass = e->class_code >> 8,
+            .prog_if = e->class_code, .vendor_id = e->id, .device_id = e->id >> 16,
+        };
+        // Equal counts alone do not bind the live profile to the boot snapshot.
+        if (os_pci_parent_v1(&at).kind != OS_PCI_ROOT_V1 ||
+            !vmware_identifies(e, os_pci_read32(&at, 0), os_pci_read32(&at, 8),
+                               os_pci_read32(&at, 0x0c))) return false;
     }
     return vmware_sata_registers(os_pci_read32(&f, 4), os_pci_read32(&f, 8),
                                   os_pci_read32(&f, 0x0c), os_pci_read32(&f, 0x20),

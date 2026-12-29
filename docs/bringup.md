@@ -103,9 +103,10 @@ VBE banked 模式或 Secure Boot。本机 QEMU 使用 SeaBIOS，真实旧机与�
 
   `BAR0 PIO=[0xd000,0xd020)` 表示独占 32 个端口，不含上界；`BAR5 MMIO=[…)` 按映射页显示。范围表示内核仍保留该窗口，不代表设备可用或硬件的完整 BAR 大小。
   `PIO window rejected`、`AHCI: MMIO window rejected` 或 `AHCI: port window rejected` 表示地址、身份、占用或映射检查未通过，不要绕过检查访问该设备。
-- QEMU Q35 主桥通过[地址与内存图复核](design.md#内存中断与设备)时，启动日志显示 `PCIe: segment=0 ECAM=... admitted=N`。
+- QEMU Q35 主桥或 VMware 指定根端口通过[地址与内存图复核](design.md#内存中断与设备)时，启动日志显示 `PCIe: segment=0 ECAM=... admitted=N`。
   `pci ext` 显示十六进制扩展编号和偏移及十进制版本（如 `0001@100v2`）。每个功能最多显示前 16 个头，超过时另报总数。
   `-` 表示已登记且没有扩展能力，`unsupported` 表示未登记，不能据此断言设备没有能力。
+  VMware 桥接配置在启动日志核对窗口（UEFI `0xe0000000`，BIOS `0xf0000000`）及 `admitted=N`，再用 `pci` 和 `pci ext` 逐项核对 `15ad:07a0` 根端口。`PCI functions=` 是整个 PCI 清单的功能数，不是根端口数。精简七功能配置没有这些根端口；保留传统查询，另查 SATA 和磁盘状态。QEMU 的桥接与精简对照不替代 VMware 实测。
   未接纳的 MCFG、PCIEXBAR 不符、地址冲突或 i440FX 等未支持主桥均保留传统 `pci` 和 `pci caps`。
 - `threads` 列出线程与状态。`sched` 在没有其他工作线程时启动两个真实内核线程，检查它们的交替运行、退出回收和空闲唤醒。若还有工作线程（含睡眠、阻塞或已退出但未回收的线程），显示 `SCHED demo BUSY: worker slots in use`，不启动测试，也不等待或回收其他线程。可用 `threads` 查看状态，待回收后重试。
 - `disk` 只对经标记和容量校验的 2 MiB 测试镜像执行往返操作。首先读 LBA 1 确认测试标记，

@@ -9,8 +9,8 @@
 #include "pci_config.h"
 #include "vmware.h"
 
-/* One 256 MiB segment-zero ECAM window on the QEMU Q35 host. Accept
- * neither a bare MCFG address nor a guessed chipset default. */
+/* One segment-zero ECAM window: Q35 (256 MiB) or the fixed VMware
+ * profile (128 MiB). Neither a bare address nor a chipset guess suffices. */
 enum { WINDOW = 256u << 20, VMWARE_WINDOW = 128u << 20,
        MCFG_LENGTH = HEADER + 8 + 16 };
 _Static_assert(OS_PAGE_SIZE == 4096, "one ECAM function per device page");
@@ -69,14 +69,15 @@ void os_x86_capture_mcfg_v1(os_acpi_view_v1 view, const void *map, uint64_t rsdp
     if (!p || length != MCFG_LENGTH || p[8] != 1 || le(p + 36, 8) ||
         le(p + 52, 2) || p[54] || le(p + 56, 4)) return;
     const uint64_t base = le(p + 44, 8);
-    const bool vmware = vmware_guest() && p[55] == 127 &&
-                       (base == UINT64_C(0xe0000000) || base == UINT64_C(0xf0000000));
-    if (p[55] != 255 && !vmware) return;
-    const uint32_t bytes = vmware ? VMWARE_WINDOW : WINDOW;
-    // Full aperture below high PC interrupt/firmware space. No overflow
-    // or truncation, even for the final function of bus 255.
-    if (base < 0x80000000u || base > 0xf0000000u || base % bytes ||
-        base > UINT64_MAX - bytes || !allowed(map, base, base + bytes)) return;
+    const bool vmware = p[55] == 127;
+    if (vmware) {
+        // Only these two 128 MiB windows; verify the firmware below.
+        if (!vmware_guest() || (base != 0xe0000000u && base != 0xf0000000u)) return;
+    } else if (p[55] != 255 || base < 0x80000000u ||
+               base > 0xe0000000u || base % WINDOW) return;
+    // The whole Q35 aperture must end at or below 0xf0000000. Neither
+    // profile can overflow or reach the interrupt/firmware area.
+    if (!allowed(map, base, base + (vmware ? VMWARE_WINDOW : WINDOW))) return;
     aperture = (uint32_t)base; // No firmware pointers survive the handoff.
     vmware_profile = vmware;
 #if OS_EDU_MSI || OS_RP_MSIX
@@ -165,7 +166,8 @@ static bool vmware_root_port(const struct os_pci_function *f, uint32_t cap) {
            f->vendor_id == 0x15ad && f->device_id == 0x07a0 &&
            f->class_code == 6 && f->subclass == 4 && !f->prog_if &&
            ((os_pci_read32(f, 0x0c) >> 16) & 0x7f) == 1 &&
-           (cap & 0xff) == 0x10 && ((cap >> 16) & 15) == 4;
+           // PCIe Capability: [19:16] version, [23:20] device/port type.
+           (cap & 0xff) == 0x10 && ((cap >> 16) & 15) && ((cap >> 20) & 15) == 4;
 }
 
 static bool present(const struct endpoint *ep) {
@@ -173,6 +175,7 @@ static bool present(const struct endpoint *ep) {
     if (!window_enabled() || !identity(f, os_pci_read32(f, 0), os_pci_read32(f, 8)))
         return false;
     const uint32_t cap = os_pci_read32(f, ep->pcie);
+    if (vmware_profile && !vmware_root_port(f, cap)) return false;
     return (cap & 0xff) == 0x10 && ((cap >> 16) & 15) &&
            identity(f, ecam_dword(ep->page, 0), ecam_dword(ep->page, 8)) &&
            ecam_dword(ep->page, ep->pcie) == cap;
