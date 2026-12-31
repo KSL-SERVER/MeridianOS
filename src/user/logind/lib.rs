@@ -154,7 +154,11 @@ pub trait BrokerV1 {
 
     /// Take one complete attempt from secure terminal custody. Only its
     /// public name leaves the provider. None never reserves a transaction.
-    fn capture(&mut self, request: Request, name: &mut [u8; 24]) -> Result<Option<usize>>;
+    /// Bind this exact absolute deadline to the request before retaining it.
+    /// Check the current bound clock and refuse expiry; never rebase the
+    /// deadline after input custody, queueing, or worker handoff.
+    fn capture(&mut self, request: Request, deadline: u64, name: &mut [u8; 24])
+        -> Result<Option<usize>>;
     /// Both lookups are restricted to this exact captured subject. The second
     /// returns nothing for locked, service, personal or unsupported credentials.
     fn lookup(&self, request: Request, name: Name) -> Result<Lookup>;
@@ -340,7 +344,7 @@ impl<'a> Service<'a> {
         // Record the cleanup key before the first operation whose reply can
         // be lost. A confirmed empty poll is the sole no-reservation result.
         self.outstanding = Some(request);
-        let Some(len) = self.broker.capture(request, &mut data)? else {
+        let Some(len) = self.broker.capture(request, deadline, &mut data)? else {
             self.outstanding = None;
             return Ok(Event::Idle);
         };
