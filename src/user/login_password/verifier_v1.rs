@@ -105,7 +105,7 @@ fn identity() -> Option<(Identity,Identity,u64)> {
 }
 // Outside any guard: the real issuer checks supervisor receipt and in
 // turn consults BOTH holders. Never call it from a provider callback.
-fn ready() -> bool {
+pub(super) fn ready() -> bool {
     console() && identity().is_some_and(|(i,w,t)| unsafe { os_process_boot_login_live_v1(&i,&w,t) })
 }
 fn exact(id: AttemptId) -> bool {
@@ -166,7 +166,9 @@ pub fn submit(id: AttemptId, challenge: Challenge) -> Result<()> {
 /// Idempotent. In particular, an empty capture does not consume the
 /// service sequence; a later reservation always has a new worker ID.
 pub fn cancel(id: AttemptId) {
-    if console() { guarded(|| { abort(id); Some(()) }); }
+    if console() {
+        guarded(|| { abort(id); super::session_v1::cancel(id); Some(()) });
+    }
 }
 
 /// A successful check is visible once and only after real stack
@@ -187,6 +189,19 @@ pub fn take(id: AttemptId) -> Result<Verification> {
         if matches!(answer, None | Some(Verification::Denied)) { abort(id); }
         answer
     }).ok_or(Unavailable)
+}
+
+// The only transfer out of a reaped, consumed job. The caller must also
+// check the independent Checked inbox, policy and exact challenge under
+// this same guard. No old timer, cancellation or poll can own it again.
+pub(super) fn consume(id: AttemptId) -> bool {
+    access(|s| {
+        if !s.active(id) || s.phase != Phase::Consumed || !s.reaped || s.transfers != 4 {
+            return None;
+        }
+        *s = Job::EMPTY;
+        Some(())
+    }).is_some()
 }
 
 pub(super) fn current() -> Option<AttemptId> {
@@ -346,7 +361,10 @@ extern "C" fn os_installed_verifier_poll_v1(group_ready: bool) -> bool {
     if !console() { return false; }
     let id = match guarded(|| access(|s| Some(s.id))) {
         Some(Some(id)) => id,
-        Some(None) => return true,
+        Some(None) => {
+            super::session_v1::sweep(group_ready);
+            return true;
+        }
         None => return false,
     };
     let allowed = group_ready && ready();

@@ -761,9 +761,43 @@ bool os_scheduler_installed_reserved_v1(os_thread_id task, struct os_user_space_
     return pending_role == role && os_scheduler_init_reserved_v1(task, space);
 }
 
+#if OS_INSTALLED_VERIFIER
+/* One installed terminal and no reuse of task IDs. Keep only the last
+ * successful role-1 publication, never a provisional handoff or failure. */
+static os_thread_id shell_task;
+static uint64_t shell_tick;
+
+/* Private login callbacks cannot enter the process ledger to resolve
+ * its sealed owner pointer. Only the actual, unissued role-1 reservation
+ * on this console may bind. Published tasks require normal live checks. */
+bool os_scheduler_shell_reserved_v1(os_thread_id task, uint64_t token) {
+    return os_scheduler_installed_console_v1() && pending_init &&
+           pending_init->native.token == token &&
+           os_scheduler_installed_reserved_v1(task, pending_init->native, 1);
+}
+
+/* Distinguish a late publication from a timely one observed late. The
+ * ledger still has to confirm the sealed map, grant and attached PTY. */
+uint64_t os_scheduler_shell_tick_v1(os_thread_id task, uint64_t token) {
+    if (!os_thread_can_park_v1() || !task || !token || task != shell_task) return UINT64_MAX;
+    os_interrupts_disable();
+    const struct thread *t = lookup(task);
+    const uint64_t tick = t && t->entry == process_entry && t->state != EXITED &&
+        t->native.token == token && t->native.owner ? shell_tick : UINT64_MAX;
+    os_arch_interrupts_enable_v1();
+    return tick;
+}
+#endif
+
 static void finish_installed(bool commit) {
     os_interrupts_disable();
     struct thread *t = pending_init;
+#if OS_INSTALLED_VERIFIER
+    if (commit && pending_role == 1) {
+        shell_task = t->id;
+        shell_tick = os_ticks(); /* same IRQ-masked interval as publish */
+    }
+#endif
     pending_init = NULL;
     pending_role = 0;
     if (commit) publish(&initial_group, t);

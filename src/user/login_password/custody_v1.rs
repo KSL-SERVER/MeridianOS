@@ -1,5 +1,5 @@
 //! Non-delegable pre-session input for the installed credential owner.
-//! No registration by default, public readback, or session authorization.
+//! No registration or grant by default. No public readback.
 use super::{guarded, live, os_scheduler_installed_console_v1, os_scheduler_service_context_v1,
     os_thread_can_park_v1, revoke, BackendV1, Identity, Lease, Owner, Resident, Result,
     Scope, Serial, Slot, Unavailable, Worker, BOUND, DETACHED, OWNER, REVIEW};
@@ -10,6 +10,9 @@ use logind::{Binding, Challenge, Request, Verification};
 #[cfg(os_installed_verifier)]
 #[path = "verifier_v1.rs"]
 pub mod verifier_v1;
+#[cfg(os_installed_verifier)]
+#[path = "session_v1.rs"]
+pub mod session_v1;
 
 /// Only the real, already supervised service may collect. Before calling
 /// capture the trusted dispatcher reserves the original request and deadline.
@@ -41,7 +44,9 @@ pub enum Window { Collect(Binding), Reserved(AttemptId) }
 /// Loan::read or protected entropy draw for this private attempt. Do not
 /// retain pointers or call back into this adapter. Cancel on any lost reply.
 /// No production registration until independent redemption and session
-/// checks are available: this pre-session adapter denies all session claims.
+/// checks are available: the pre-session adapter alone denies all claims.
+/// The optional session owner retains Reserved for the exact redeemed
+/// request until withdrawal, not as permission to start another worker.
 pub unsafe trait SourceV1: BackendV1 {
     fn window(&self) -> Option<Window>;
     fn withdraw(&self, request: Request);
@@ -57,11 +62,13 @@ fn source() -> Option<&'static dyn SourceV1> { SOURCE.get().copied() }
 
 // Exact protected_console.h callback layout. No pointer crosses a return.
 #[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
 struct Terminal {
     init: Identity, logind: Identity,
     input: u64, output: u64, error: u64, root: u64, home: u64, terminal: u64,
 }
 #[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
 struct Capture {
     lease: Terminal, request: u64, deadline: u64, session: u64, leader: Owner, pty: u64,
 }
@@ -121,9 +128,19 @@ enum Stage {
     Empty, Captured, Stored, Checking, Spent, Checked,
     #[cfg(os_installed_verifier)]
     Rejected,
+    #[cfg(os_installed_verifier)]
+    Redeemed,
 }
 struct Inbox {
     id: Option<AttemptId>, stage: Stage,
+    #[cfg(os_installed_verifier)]
+    transfer: Option<session_v1::Transfer>,
+    #[cfg(os_installed_verifier)]
+    last_session: u64,
+    #[cfg(os_installed_verifier)]
+    last_pty: u64,
+    #[cfg(os_installed_verifier)]
+    provisional: u64,
     label: u64, last: u64, clock: u64, len: usize, secret: [u8; MAX_BYTES],
 }
 struct Cell(UnsafeCell<Inbox>);
@@ -132,6 +149,14 @@ struct Cell(UnsafeCell<Inbox>);
 unsafe impl Sync for Cell {}
 static BUSY: AtomicBool = AtomicBool::new(false);
 static INBOX: Cell = Cell(UnsafeCell::new(Inbox {
+    #[cfg(os_installed_verifier)]
+    transfer: None,
+    #[cfg(os_installed_verifier)]
+    last_session: 0,
+    #[cfg(os_installed_verifier)]
+    last_pty: 0,
+    #[cfg(os_installed_verifier)]
+    provisional: 0,
     id: None, stage: Stage::Empty, label: 0, last: 0, clock: 0, len: 0, secret: [0; MAX_BYTES],
 }));
 fn access<T>(f: impl FnOnce(&mut Inbox) -> T) -> Option<T> {
@@ -150,13 +175,19 @@ impl Inbox {
         self.wipe();
         self.id = None;
         self.stage = Stage::Empty;
+        #[cfg(os_installed_verifier)]
+        { self.transfer = None; }
     }
-    fn valid(&mut self, window: Window, now: u64) -> bool {
+    fn tick(&mut self, now: u64) -> bool {
         if now < self.clock || now == u64::MAX {
             self.clock = u64::MAX;
             return false;
         }
         self.clock = now;
+        true
+    }
+    fn valid(&mut self, window: Window, now: u64) -> bool {
+        if !self.tick(now) { return false; }
         let binding = match window {
             Window::Collect(binding) if self.id.is_none() => binding,
             Window::Reserved(id) if now < id.deadline && id.deadline != u64::MAX &&
@@ -198,7 +229,7 @@ extern "C" fn discard(b: &Capture) {
     if let Some(request) = b.request() { retire(request); }
 }
 
-fn sample() -> Option<(Window, &'static Resident)> {
+fn authority() -> Option<(Window, &'static Resident)> {
     let owner = OWNER.get()?;
     let bound = BOUND.get()?;
     let Worker::Bound(w) = bound.worker else { return None; };
@@ -211,10 +242,6 @@ fn sample() -> Option<(Window, &'static Resident)> {
             id.binding,
         _ => return None,
     };
-    #[cfg(os_installed_verifier)]
-    if let Window::Reserved(id) = window {
-        if !verifier_v1::reserved(id) { return None; }
-    }
     let alias = binding.terminal.get();
     if binding.service.get() != w.generation || binding.view != owner.scope.view ||
         alias == bound.key.get() || alias == bound.boot.terminal ||
@@ -225,6 +252,15 @@ fn sample() -> Option<(Window, &'static Resident)> {
         !owner.current(bound) || source()?.window()? != window ||
         !live() || DETACHED.load(Ordering::Acquire) { return None; }
     Some((window, owner))
+}
+
+fn sample() -> Option<(Window, &'static Resident)> {
+    let pair = authority()?;
+    #[cfg(os_installed_verifier)]
+    if let Window::Reserved(id) = pair.0 {
+        if !verifier_v1::reserved(id) { return None; }
+    }
+    Some(pair)
 }
 
 // Caller holds precisely one guard. Interrupts still advance os_ticks;
@@ -243,6 +279,11 @@ fn run<T>(f: impl FnOnce(&mut Inbox, Window, &Scope) -> Option<T>) -> Option<T> 
 }
 
 extern "C" fn current(b: &Capture) -> bool {
+    #[cfg(os_installed_verifier)]
+    if let Some(valid) = session_v1::vault(b) {
+        if !valid { discard(b); }
+        return valid;
+    }
     let task = unsafe { os_thread_current_v1() };
     let valid = b.pending() && BOUND.get().is_some_and(|l| b.lease.matches(l)) &&
         run(|s, window, _| {
