@@ -14,6 +14,7 @@ use meridian_installed_root as root;
 #[path = "../../kernel/init_values.rs"]
 mod values;
 pub use values::{Digest, Epoch, Identity, Owner};
+pub mod custody_v1;
 
 /// Protected, immutable and independently provisioned. Pin the complete
 /// delivery, not just a volume name or an executable from the candidate.
@@ -135,7 +136,10 @@ static DEAD: AtomicBool = AtomicBool::new(false);
 
 /// One-way kill switch. No new review, reservation or worker may replace
 /// this one. Infallible cleanup of the original lease remains possible.
-pub fn revoke() { DEAD.store(true, Ordering::Release); }
+pub fn revoke() {
+    DEAD.store(true, Ordering::Release);
+    custody_v1::erase();
+}
 fn live() -> bool { !DEAD.load(Ordering::Acquire) }
 fn checked<T>(value: Option<T>) -> Option<T> {
     if value.is_none() { revoke(); }
@@ -353,7 +357,10 @@ extern "C" fn bind(b: Option<&Boot>, key: u64, worker: Option<&Identity>) -> boo
 // current(). Always clean up the ORIGINAL reservation, never a replacement.
 fn cancel() {
     if let (Some(r), Some(bound)) = (REGISTERED.get(), BOUND.get()) {
-        if !DETACHED.swap(true, Ordering::AcqRel) { r.source.detach(bound); }
+        if !DETACHED.swap(true, Ordering::AcqRel) {
+            custody_v1::erase();
+            r.source.detach(bound);
+        }
     }
 }
 extern "C" fn detach(b: Option<&Boot>, key: u64, worker: Option<&Identity>) {
