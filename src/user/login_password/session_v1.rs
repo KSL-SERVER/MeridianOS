@@ -5,7 +5,7 @@ use super::{access, authority, guarded, live, matches_challenge, os_scheduler_in
     retire, revoke, run, verifier_v1, AttemptId, Capture, Challenge, Owner, Result, Serial, Slot,
     SourceV1, Stage, Terminal, Unavailable, Window, Worker, BOUND, DETACHED, OWNER};
 use super::super::{values::LoginOpen, Approval, Digest};
-use core::{mem::size_of, ptr, sync::atomic::Ordering};
+use core::{mem::size_of, ptr, sync::atomic::{AtomicBool, Ordering}};
 
 /// Independent, explicit authorization of the pinned ordinary identity
 /// (including any child delegation) and this exact Shell, not a receipt.
@@ -38,7 +38,9 @@ static ISSUER: Slot<&'static dyn SessionV1> = Slot::empty();
 // Private, single-boot pre-READY enrollment. The resident credentials
 // table and installed session issuer must have been registered together.
 // There is no new provider or user-selectable binding here.
-static OPEN: Slot<logind::Binding> = Slot::empty();
+struct Enrollment { binding: logind::Binding, proof: LoginOpen }
+static OPEN: Slot<Enrollment> = Slot::empty();
+static CLOSED: AtomicBool = AtomicBool::new(false);
 extern "C" {
     fn os_console_current_v1(init: &super::Identity, terminal: u64, worker: &super::Identity) -> bool;
 }
@@ -50,7 +52,7 @@ fn eligible(p: &LoginOpen) -> Option<logind::Binding> {
     let issuer = *ISSUER.get()?;
     let source = super::source()?;
     if !ptr::addr_eq(issuer,source) || !ptr::addr_eq(issuer,owner.registration.source) ||
-       !live() || DETACHED.load(Ordering::Acquire) || OPEN.get().is_some() ||
+       !live() || DETACHED.load(Ordering::Acquire) ||
        p.serial == 0 || p.deadline == u64::MAX || p.deadline <= unsafe { os_ticks() } ||
        p.init != b.init || lease.worker != Worker::Bound(p.worker) ||
        p.key != lease.key.get() || p.terminal != b.terminal ||
@@ -75,7 +77,7 @@ fn eligible(p: &LoginOpen) -> Option<logind::Binding> {
 #[no_mangle]
 extern "C" fn os_installed_login_probe_v1(proof: Option<&LoginOpen>) -> bool {
     (unsafe { os_scheduler_service_context_v1() }) && guarded(|| {
-        if !unsafe { os_scheduler_installed_console_v1() } { return None; }
+        if !unsafe { os_scheduler_installed_console_v1() } || OPEN.get().is_some() { return None; }
         eligible(proof?)
     }).is_some()
 }
@@ -85,13 +87,31 @@ extern "C" fn os_installed_login_probe_v1(proof: Option<&LoginOpen>) -> bool {
 #[no_mangle]
 extern "C" fn os_installed_login_ack_v1(proof: Option<&LoginOpen>) -> bool {
     let Some(p) = proof else { return false; };
-    if !unsafe { os_thread_can_park_v1() && super::os_thread_current_v1() == p.worker.owner.task }
+    if OPEN.get().is_some() ||
+        !unsafe { os_thread_can_park_v1() && super::os_thread_current_v1() == p.worker.owner.task }
         { return false; }
     let Some(binding) = eligible(p) else { return false; };
     // Final decision before publication, no callbacks after it. A failed
     // ACK must never leave a binding retrievable by a later caller.
     live() && !DETACHED.load(Ordering::Acquire) && unsafe { os_ticks() } < p.deadline &&
-        OPEN.put(binding).is_some()
+        OPEN.put(Enrollment { binding, proof: *p }).is_some()
+}
+
+// Only the pre-READY correlation is retired. Do not detach the entire
+// credential or console lease: orderly supervisor teardown owns both.
+// Keeping OPEN immutable prevents re-enrollment or falling back to an
+// unrelated issuer when the release receipt is lost.
+#[no_mangle]
+extern "C" fn os_installed_login_drop_v1(original: Option<&LoginOpen>) -> bool {
+    (unsafe { os_scheduler_service_context_v1() }) && guarded(|| {
+        if !unsafe { os_scheduler_installed_console_v1() } { return None; }
+        let p = original?;
+        let enrolled = OPEN.get()?;
+        if *p != enrolled.proof || CLOSED.load(Ordering::Acquire) ||
+            eligible(p)? != enrolled.binding || !live() || DETACHED.load(Ordering::Acquire) ||
+            unsafe { os_ticks() } >= p.deadline { return None; }
+        CLOSED.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).ok()
+    }).is_some()
 }
 
 /// Only a correlation for the resident owner under its existing hold.
@@ -99,10 +119,10 @@ extern "C" fn os_installed_login_ack_v1(proof: Option<&LoginOpen>) -> bool {
 /// No capability, authentication, READY or session is conveyed here.
 pub fn channel() -> Option<logind::Binding> {
     if !unsafe { os_thread_can_park_v1() } { return None; }
-    let c = *OPEN.get()?;
+    let c = OPEN.get()?.binding;
     let l = BOUND.get()?;
     let Worker::Bound(w) = l.worker else { return None; };
-    (live() && !DETACHED.load(Ordering::Acquire) &&
+    (live() && !CLOSED.load(Ordering::Acquire) && !DETACHED.load(Ordering::Acquire) &&
         unsafe { super::os_scheduler_process_live_v1(l.boot.init.owner.task) &&
                  super::os_scheduler_process_live_v1(w.owner.task) }).then_some(c)
 }

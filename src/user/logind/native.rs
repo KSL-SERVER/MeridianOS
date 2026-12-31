@@ -88,7 +88,7 @@ fn ticks(floor: u64, span: u64) -> Result<u64, u32> {
 // A one-shot, non-secret role-5 loan, not a credential or a terminal
 // capability. The kernel authenticates the caller and can shorten our
 // deadline to init's original receive deadline. Only AGAIN is retryable.
-fn bootstrap(entry: &Entry, first: u64) -> Result<Handoff, u32> {
+fn bootstrap(entry: &Entry, first: u64) -> Result<(Handoff, u64), u32> {
     let hz = NonZeroU32::new(entry.tick_hz).ok_or(CLOCK)?;
     let end = first.checked_add(u64::from(hz.get()) * 5)
         .filter(|&t| t != native::FOREVER).ok_or(CLOCK)?;
@@ -103,8 +103,8 @@ fn bootstrap(entry: &Entry, first: u64) -> Result<Handoff, u32> {
                 if control(entry.handles.recv, 0)? { return Err(CANCELLED); }
                 if ticks(floor, 0)? >= end { return Err(CLOCK); }
                 #[cfg(os_installed_verifier)]
-                open(entry, end)?;
-                return Ok(handoff);
+                command(entry, end, b"auth-v1\0")?;
+                return Ok((handoff,end));
             }
             (s, 0) if s == native::AGAIN as u64 => {
                 // The child may run before init parks. A finite STOP
@@ -127,8 +127,7 @@ fn bootstrap(entry: &Entry, first: u64) -> Result<Handoff, u32> {
 // text or a control message. No bearer, handle or challenge in the ACK.
 // A missing/partial/ambiguous reply consumes this attempt. No retries.
 #[cfg(os_installed_verifier)]
-fn open(entry: &Entry, end: u64) -> Result<(), u32> {
-    let command = b"auth-v1\0";
+fn command(entry: &Entry, end: u64, command: &[u8; 8]) -> Result<(), u32> {
     let reply = call(native::WRITE, entry.handles.output, command.as_ptr() as u64, 8, end);
     match (reply.status, reply.value) {
         (0, 8) => Ok(()),
@@ -153,12 +152,19 @@ fn run(entry: &Entry, operations: u64) -> Result<(), u32> {
         entry.handles.output == entry.handles.error {
         return Err(PROVIDER);
     }
-    let handoff = bootstrap(entry, floor)?;
+    let (handoff, _end) = bootstrap(entry, floor)?;
 
     // Acknowledging a pre-READY channel is not an Installed broker.
-    // No capture, cleanup or session interface is supplied yet. Exit
-    // without READY; the original owner is detached with this worker.
-    let mut service = Service::open_installed(None, handoff.binding().tick_hz.get()).map_err(|_| PROVIDER)?;
+    // Abandon the acknowledged correlation once if no broker takes it.
+    // No new deadline, retries, READY, capture or session on this path.
+    let mut service = match Service::open_installed(None, handoff.binding().tick_hz.get()) {
+        Ok(service) => service,
+        Err(_) => {
+            #[cfg(os_installed_verifier)]
+            command(entry, _end, b"drop-v1\0").map_err(|_| CLEANUP)?;
+            return Err(PROVIDER);
+        }
+    };
     let mut pending = false;
     let result = loop {
         match service.poll() {

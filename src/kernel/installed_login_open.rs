@@ -1,19 +1,26 @@
-// Fixed role-5, pre-READY enrollment only. The caller supplies exactly
-// one opcode. All identity, authority and timing come from the original
+// Fixed role-5, pre-READY enrollment and abandonment. Each WRITE
+// supplies only an opcode. All identity, authority and timing come from the original
 // assignment, resident group and still parked parent; none from bytes.
 use super::*;
 
 extern "C" {
     fn os_installed_login_probe_v1(proof: &LoginOpen) -> bool;
     fn os_installed_login_ack_v1(proof: &LoginOpen) -> bool;
+    fn os_installed_login_drop_v1(original: &LoginOpen) -> bool;
 }
 
+const OPEN: [u8;8] = *b"auth-v1\0";
+const DROP: [u8;8] = *b"drop-v1\0";
+
+#[derive(Clone, Copy)]
+enum Phase { New, Opening, Linked(u64), Closing(u64) }
+
 pub(super) struct Admission {
-    assigned: Assignment, requested: u64, reply: Option<LoginOpen>,
+    assigned: Assignment, requested: u64, phase: Phase, reply: Option<LoginOpen>,
 }
 impl Admission {
     pub(super) fn new(assigned: Assignment, requested: u64) -> Self {
-        Self { assigned, requested, reply: None }
+        Self { assigned, requested, phase: Phase::New, reply: None }
     }
 
     // Kernel grant, storage pair and terminal must be the ones present
@@ -42,11 +49,16 @@ impl Admission {
         let Some(a) = &mut g.store().first.workers.io.admission else { return err(DENIED); };
         if a.requested != plan.deadline { return err(DENIED); }
         let Some(input) = read(space,plan.address,8) else { return err(wire::RANGE); };
-        if input[..8] != *b"auth-v1\0" { return err(DENIED); }
-        a.requested = 0; // spend once, even on cancellation or a lost reply
+        // Spend before parking, including on cancellation or lost replies.
+        // The release names no ticket; only the ledger remembers the ACK.
+        let command = match a.phase {
+            Phase::New if input[..8] == OPEN => { a.phase = Phase::Opening; OPEN }
+            Phase::Linked(id) if input[..8] == DROP => { a.phase = Phase::Closing(id); DROP }
+            _ => return err(DENIED),
+        };
         // Never park a user pointer. No console-side output span for WRITE.
         let safe = Plan { deadline:end,address:0,..plan };
-        exchange(g,2,3,&safe,*b"auth-v1\0")
+        exchange(g,2,3,&safe,command)
     }
 
     fn proof(s: &Store, grant: Grant, serial: u64, executing: bool) -> Result<LoginOpen,u32> {
@@ -55,7 +67,7 @@ impl Admission {
         let end = a.assigned.end;
         Self::check(s,&grant,end)?;
         let wait = Assignment::parent_wait(s,&grant)?;
-        if a.requested != 0 || serial == 0 || !wait.sleeping ||
+        if serial == 0 || !wait.sleeping ||
            wait.reply.is_none_or(|r| r.status != u64::from(wire::AGAIN) || r.value != 0) ||
            io.login_wait != Some((wait.offer.serial,wait.deadline)) || end > wait.deadline {
             return Err(DENIED);
@@ -71,7 +83,7 @@ impl Admission {
             root,home,terminal,key,alias,deadline:end,serial })
     }
 
-    fn parked(s: &mut Store, x: Exchange) -> Result<LoginOpen,u32> {
+    fn parked(s: &mut Store, x: Exchange) -> Result<(LoginOpen,Option<u64>),u32> {
         x.check(s)?;
         let w = &s.first.workers;
         let grant = w.jobs[2].ok_or(DENIED)?;
@@ -79,33 +91,42 @@ impl Admission {
         if x.caller != 3 || x.n != 2 || x.capacity != 8 || x.address != 0 ||
             x.deadline != r.deadline || x.deadline != w.io.login_end || r.op != wire::WRITE ||
             r.handle != grant.local.output || r.current != grant.worker.into() ||
-            r.bytes != 8 || r.role != 3 || r.reserved != 0 || r.data != *b"auth-v1\0" ||
+            r.bytes != 8 || r.role != 3 || r.reserved != 0 ||
             w.io.selected().is_none_or(|q| q.offer.serial != r.serial || q.reply.is_some()) {
             return Err(DENIED);
         }
+        let closing = match w.io.admission.as_ref().ok_or(DENIED)?.phase {
+            Phase::Opening if r.data == OPEN => None,
+            Phase::Closing(id) if r.data == DROP && id != 0 && id < r.serial => Some(id),
+            _ => return Err(DENIED),
+        };
         Assignment::waiting(s,&grant)?;
-        Self::proof(s,grant,r.serial,false)
+        Ok((Self::proof(s,grant,r.serial,false)?,closing))
     }
 
     #[inline(never)]
-    pub(super) fn probe(x: Exchange) -> Result<LoginOpen,u32> {
-        let proof = {
+    pub(super) fn probe(x: Exchange) -> Result<(LoginOpen,Option<u64>),u32> {
+        let (proof,closing) = {
             let mut g = Guard::enter().ok_or(DENIED)?;
             if !g.supervisor { return Err(DENIED); }
             Self::parked(g.store(),x)?
         };
-        // No ledger guard or reference across this check. No reservation
-        // exists yet, even if the worker never wakes up to receive the ACK.
-        let accepted = unsafe { os_installed_login_probe_v1(&proof) };
+        // No guard or borrow across either call. Opening is tentative
+        // until receipt. Dropping is irreversible BEFORE any reply, even
+        // if the second parked check fails or the worker never wakes up.
+        let accepted = match closing {
+            None => unsafe { os_installed_login_probe_v1(&proof) },
+            Some(serial) => unsafe { os_installed_login_drop_v1(&LoginOpen { serial, ..proof }) },
+        };
         if unsafe { os_ticks() } >= proof.deadline { return Err(wire::TIMEOUT); }
-        accepted.then_some(proof).ok_or(DENIED)
+        accepted.then_some((proof,closing)).ok_or(DENIED)
     }
 
     #[inline(never)]
-    pub(super) fn finish(s: &mut Store, x: Exchange, result: Result<LoginOpen,u32>)
+    pub(super) fn finish(s: &mut Store, x: Exchange, result: Result<(LoginOpen,Option<u64>),u32>)
             -> Result<u64,u32> {
-        let proof = result?;
-        if proof != Self::parked(s,x)? { return Err(DENIED); }
+        let (proof,closing) = result?;
+        if (proof,closing) != Self::parked(s,x)? { return Err(DENIED); }
         let a = s.first.workers.io.admission.as_mut().ok_or(DENIED)?;
         a.reply = Some(proof);
         Ok(8)
@@ -123,7 +144,16 @@ impl Admission {
             Ok(actual) if actual == proof => {
                 // Bounded worker-side confirmation under the original
                 // single hold. No recursive issuer or console dispatch.
-                if unsafe { os_installed_login_ack_v1(&proof) } { reply } else { err(DENIED) }
+                let io = &mut g.store().first.workers.io;
+                let Some(a) = &mut io.admission else { return err(DENIED); };
+                match a.phase {
+                    Phase::Opening if unsafe { os_installed_login_ack_v1(&proof) } => {
+                        a.phase = Phase::Linked(serial);
+                    }
+                    Phase::Closing(_) => { io.admission = None; }
+                    _ => return err(DENIED),
+                }
+                reply
             }
             Err(e) => err(e),
             _ => err(DENIED),
