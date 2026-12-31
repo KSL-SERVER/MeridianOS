@@ -123,6 +123,18 @@ impl Security {
         Ok(s)
     }
 
+    // The protected terminal number and credential lease are private.
+    // Assign a separate, non-recycled correlation number for logind.
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    pub(super) fn label(&self, book: &mut Book) -> Option<u64> {
+        let key = self.credentials?.1;
+        for _ in 0..3 {
+            let id = book.next()?;
+            if id != self.scope.terminal && id != key { return Some(id); }
+        }
+        None
+    }
+
     fn worker(&self) -> *const Identity {
         self.bound.as_ref().map_or(ptr::null(),ptr::from_ref)
     }

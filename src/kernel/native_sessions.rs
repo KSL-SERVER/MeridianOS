@@ -103,6 +103,10 @@ impl Ledger {
                #[cfg(all(os_installed_init, os_native_streams))]
                installed: pty::installed::State::EMPTY }
     }
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    pub(crate) fn login_source(&self) -> bool {
+        self.source.is_none() && self.installed.registered()
+    }
     fn revoke(&mut self, id: u64) -> bool {
         if id == 0 { return false; }
         #[cfg(os_native_streams)]

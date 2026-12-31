@@ -21,7 +21,7 @@ $(LOGIN_OUT)/libfirst_account.rlib: src/user/first_account/lib.rs $(LOGIN_SRC)/n
 	@mkdir -p "$(@D)"
 	$(RUSTC) $(LOGIN_LIB) --crate-name=first_account "$<" -o "$@"
 
-$(LOGIN_OUT)/liblogind.rlib: $(LOGIN_SRC)/lib.rs $(LOGIN_OUT)/libfirst_account.rlib \
+$(LOGIN_OUT)/liblogind.rlib: $(LOGIN_SRC)/lib.rs $(LOGIN_SRC)/bootstrap_v1.rs $(LOGIN_OUT)/libfirst_account.rlib \
                              $(LOGIN_SRC)/native.mk Makefile
 	$(RUSTC) $(LOGIN_LIB) --crate-name=logind --extern first_account=$(LOGIN_OUT)/libfirst_account.rlib \
 	    "$<" -o "$@"

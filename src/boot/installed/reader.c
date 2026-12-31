@@ -146,6 +146,32 @@ _Static_assert(sizeof(struct os_login_files_v1) == 400 &&
 extern bool os_process_boot_login_eligible_v1(struct os_storage_epoch_v1);
 extern bool os_installed_load_login_v1(struct os_storage_epoch_v1, struct os_login_files_v1 *);
 
+/* Fresh public volume identities, never the protected records. The caller
+ * keeps this private staging slot until the real VFS lease is returned. */
+extern bool os_installed_login_volumes_v1(struct os_storage_epoch_v1, uint64_t, uint64_t,
+                                           uint64_t, uint64_t, uint64_t, uint64_t, uint8_t[2][64]);
+bool os_boot_login_volumes_v1(struct os_storage_epoch_v1 epoch, uint64_t init, uint64_t mount,
+                              uint64_t device, uint64_t root, uint64_t home, uint64_t end,
+                              uint8_t ids[2][64]) {
+    struct os_module_ref_v1 ref;
+    const uint32_t size = offsetof(struct os_vfs_module_v1, write_file_path);
+    if (!ids || !os_scheduler_service_context_v1() ||
+        os_module_acquire_v1(OS_MOD_VFS, OS_MODULE_ABI_V1, size, &ref) != OS_MODULE_OK)
+        return false;
+    const struct os_vfs_module_v1 *vfs = (const struct os_vfs_module_v1 *)ref.iface;
+    uint8_t staged[2][64] = {0};
+    bool ok = vfs && vfs->abi.size == size && vfs->open_path == os_vfs_open_installed_v1 &&
+              os_installed_login_volumes_v1(epoch, init, mount, device, root, home, end, staged);
+    if (os_module_release_v1(ref.token) != OS_MODULE_OK || !os_installed_storage_epoch_v1().view) {
+        os_installed_stop_v1();
+        os_vfs_reset_v1();
+        return false;
+    }
+    if (ok) for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 64; ++j) ids[i][j] = staged[i][j];
+    return ok;
+}
+
 static void forget_files(struct os_login_files_v1 *out) {
     volatile uint8_t *p = (volatile uint8_t *)out;
     for (size_t i = 0; i < sizeof *out; ++i) p[i] = 0;

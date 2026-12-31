@@ -16,6 +16,10 @@ impl Control {
         let manager = Principal(p.token);
         Some(Self { pipes: ipc::Pipes::new(manager.0,init).ok()?, manager })
     }
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    pub(super) fn starting(&self) -> bool {
+        self.pipes.ready.open_for_send() && self.pipes.stop.open_for_send()
+    }
     pub(super) fn connected(&self) -> bool {
         self.pipes.connected() && unsafe { os_ipc_installed_live_v1(self.manager.0) }
     }

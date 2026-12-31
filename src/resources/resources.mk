@@ -183,7 +183,7 @@ $(MRD_LOGIN_LIB)/libfirst_account.rlib: src/user/first_account/lib.rs $(RES_RULE
 	@mkdir -p "$(@D)"
 	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name first_account --cfg os_ext4_first_claims "$<" -o "$@"
 
-$(MRD_LOGIN_LIB)/liblogind.rlib: $(LOGIN_SRC)/lib.rs $(MRD_LOGIN_LIB)/libfirst_account.rlib
+$(MRD_LOGIN_LIB)/liblogind.rlib: $(LOGIN_SRC)/lib.rs $(LOGIN_SRC)/bootstrap_v1.rs $(MRD_LOGIN_LIB)/libfirst_account.rlib
 	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name logind \
 	    --extern first_account=$(MRD_LOGIN_LIB)/libfirst_account.rlib "$<" -o "$@"
 
@@ -455,6 +455,7 @@ $(MRD_BOOT)/process.obj: src/kernel/process.rs src/kernel/process_init.rs src/ke
                        $(if $(filter 1,$(INSTALLED_COMMAND_TRACE)),src/kernel/installed_command_trace.rs) \
                        $(if $(filter 1,$(INSTALLED_OUTPUT)),src/kernel/installed_output.rs src/kernel/installed_output.h) \
                        $(if $(filter 1,$(INSTALLED_MOUNT_TRACE)),src/kernel/installed_mount_trace.rs) \
+                       $(if $(filter 11,$(INSTALLED_LOGIN_FILES)$(NATIVE_STREAMS)),src/kernel/installed_login_frame.rs) \
                        src/kernel/installed_children.rs src/kernel/installed_child_io.rs src/kernel/installed_loan_wait.rs \
                        src/kernel/installed_storage_ipc.rs src/kernel/installed_authority.rs \
                        src/kernel/installed_providers.rs src/kernel/installed_supervisor.rs \

@@ -90,6 +90,11 @@ fn wait_key(caller: usize) -> *const c_void {
     QUEUES.as_ptr().wrapping_add(caller).cast()
 }
 impl Exchange {
+    fn login_read(&self) -> bool {
+        cfg!(all(os_installed_login_files, os_native_streams)) &&
+            self.n == 2 && self.offer.op == wire::READ
+    }
+
     fn check(&self, s: &mut Store) -> Result<Space,u32> {
         let g = live(s,self.n).ok_or(DENIED)?;
         let actor = self.offer.current.owner;
@@ -144,12 +149,24 @@ impl Exchange {
 }
 
 pub(super) struct State {
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    login_wait: Option<(u64,u64)>,
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    login_end: u64,
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    assigned: bool,
     drain: loan::Wait,
     seq: u64, selected: Option<usize>, slots: [Option<Exchange>; 4],
     attempted: [bool; 2], bound: [bool; 2], login: Option<ipc::Pipes>,
 }
 impl State {
     pub(super) const EMPTY: Self = Self {
+        #[cfg(all(os_installed_login_files, os_native_streams))]
+        login_wait: None,
+        #[cfg(all(os_installed_login_files, os_native_streams))]
+        login_end: 0,
+        #[cfg(all(os_installed_login_files, os_native_streams))]
+        assigned: false,
         drain: loan::Wait::EMPTY, seq: 0, selected: None, slots: [None;4], attempted: [false;2], bound: [false;2], login: None,
     };
     pub(super) fn before_loan(&mut self, t: Ticket, m: &Member, jobs: &[Option<Grant>;3]) {
@@ -245,11 +262,130 @@ unsafe extern "C" fn finish(serial: u64, answer: *const Answer) {
     s.first.workers.io.reply(x,reply);
 }
 
+// A metadata loan, never a BIND to a storage reader. No process guard,
+// private provider reference or mapped destination survives the loan.
+#[cfg(all(os_installed_login_files, os_native_streams))]
+#[path = "installed_login_frame.rs"]
+mod frame;
+#[cfg(all(os_installed_login_files, os_native_streams))]
+#[derive(PartialEq)]
+struct Assignment {
+    grant: Grant, mount: u64, device: u64, root: u64, home: u64, alias: u64, end: u64,
+}
+#[cfg(all(os_installed_login_files, os_native_streams))]
+impl Assignment {
+    fn open(s: &Store) -> bool {
+        let w = &s.first.workers;
+        !w.supervised && s.first.member.is_some_and(|m| m.ready == 3) &&
+            s.sessions.login_source() && w.io.bound == [true,true] &&
+            w.io.login.as_ref().is_some_and(|p| p.connected() &&
+                p.ready.open_for_send() && p.stop.open_for_send())
+    }
+
+    // The original five-second init receive bounds the handoff even
+    // when the worker supplies a later deadline. Neither operation is
+    // consumed here. Init may not yet have returned from the spawn.
+    fn waiting(s: &mut Store, grant: &Grant) -> Result<u64,u32> {
+        let wait = s.first.workers.io.slots[0].ok_or(wire::AGAIN)?;
+        let r = &wait.offer;
+        if wait.caller != 0 || wait.n != 2 || r.current != grant.init.into() ||
+           r.op != wire::RECV || r.handle != grant.ready_recv || wait.capacity != 64 ||
+           r.bytes != 64 || r.role != 3 || r.reserved != 0 || r.data != [0;8] ||
+           wait.deadline == 0 || wait.deadline == u64::MAX || r.deadline != wait.deadline ||
+           wait.reply.is_some_and(|a| !wait.sleeping || a.status != u64::from(wire::AGAIN)) {
+            return Err(DENIED);
+        }
+        wait.check(s)?;
+        // A failed output or delayed VFS loan cannot splice in a new
+        // parent wait, even one carrying the same absolute deadline.
+        let key = (r.serial,wait.deadline);
+        let io = &mut s.first.workers.io;
+        if *io.login_wait.get_or_insert(key) != key { return Err(DENIED); }
+        Ok(wait.deadline)
+    }
+
+    fn inspect(s: &mut Store, x: Exchange) -> Result<(Self,Space),u32> {
+        let space = x.check(s)?;
+        let w = &s.first.workers;
+        let r = &x.offer;
+        let grant = w.jobs[2].ok_or(DENIED)?;
+        if !Self::open(s) || w.io.assigned || w.io.login_end != x.deadline ||
+           x.caller != 3 || x.n != 2 || x.capacity != 184 || x.deadline == 0 ||
+           x.deadline == u64::MAX || r.deadline != x.deadline || r.op != wire::READ ||
+           r.handle != grant.local.input || r.current != grant.worker.into() ||
+           r.bytes != 184 || r.role != 3 || r.reserved != 0 || r.data != [0;8] ||
+           w.io.selected().is_none_or(|q| q.offer.serial != r.serial || q.reply.is_some()) {
+            return Err(DENIED);
+        }
+        let mount = w.jobs[0].ok_or(DENIED)?.worker.generation;
+        let device = w.jobs[1].ok_or(DENIED)?.worker.generation;
+        let end = Self::waiting(s,&grant)?.min(x.deadline);
+        let alias = authority::starting_login(&grant,false).ok_or(DENIED)?;
+        let epoch = grant.init.epoch;
+        let Mounts { root,home } = unsafe { os_installed_storage_mounts_v1(epoch) };
+        if epoch.view == 0 || epoch.view >= epoch.inventory || epoch.inventory >= root ||
+           (home != 0 && home <= root) || root.max(home) >= alias || alias >= grant.worker.generation {
+            return Err(DENIED);
+        }
+        if unsafe { os_ticks() } >= end { return Err(wire::TIMEOUT); }
+        Ok((Self { grant,mount,device,root,home,alias,end },space))
+    }
+
+    #[inline(never)]
+    fn borrow(x: Exchange) -> Result<(Self,[[u8;64];2]),u32> {
+        extern "C" {
+            fn os_boot_login_volumes_v1(epoch: Epoch, init: u64, mount: u64, device: u64,
+                                         root: u64, home: u64, end: u64, ids: *mut [[u8;64];2]) -> bool;
+        }
+        let a = {
+            let mut g = Guard::enter().ok_or(DENIED)?;
+            if !g.supervisor { return Err(DENIED); }
+            Self::inspect(g.store(),x)?.0
+        };
+        let mut ids = [[0;64];2];
+        let init = a.grant.init;
+        let ok = unsafe { os_boot_login_volumes_v1(init.epoch,init.owner.pid,a.mount,a.device,
+                                                    a.root,a.home,a.end,&mut ids) };
+        if unsafe { os_ticks() } >= a.end { return Err(wire::TIMEOUT); }
+        if !ok { return Err(IO); }
+        Ok((a,ids))
+    }
+
+    #[inline(never)]
+    fn finish(s: &mut Store, x: Exchange, loan: Result<(Self,[[u8;64];2]),u32>) -> Result<u64,u32> {
+        let (before,ids) = loan?;
+        let (a,space) = Self::inspect(s,x)?;
+        let hz = unsafe { os_process_tick_hz_v1 };
+        if before != a || hz == 0 || !ids[0].iter().zip(&ids[1]).all(|(p,q)| p == q) {
+            return Err(DENIED);
+        }
+        let data = frame::encode(hz,a.grant.worker.generation,a.alias,a.grant.init.epoch.view,
+                                 a.root,a.home,&ids);
+        if !unsafe { os_installed_storage_committed_v1(a.grant.init.epoch) } { return Err(DENIED); }
+        if unsafe { os_ticks() } >= a.end { return Err(wire::TIMEOUT); }
+        if !x.output(space,184,data.as_ptr()) { return Err(wire::RANGE); }
+        s.first.workers.io.assigned = true;
+        s.first.workers.io.login_end = a.end;
+        Ok(184)
+    }
+}
+
 // Login gets two real, private, one-use directions only. This is not
 // the login provider, a password channel or a way to start a session.
 fn control(s: &mut Store, x: Exchange) -> wire::Reply {
     let space = match x.check(s) { Ok(v) => v, Err(e) => return err(e) };
     let sending = x.offer.op == wire::SEND;
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    if sending && x.caller == 3 {
+        // A bare SEND cannot substitute for the same worker's handoff.
+        let w = &s.first.workers;
+        let Some(grant) = w.jobs[2] else { return err(DENIED); };
+        if !w.io.assigned || !Assignment::open(s) ||
+           authority::starting_login(&grant,false).is_none() { return err(DENIED); }
+        let end = w.io.login_end;
+        if let Err(e) = Assignment::waiting(s,&grant) { return err(e); }
+        if unsafe { os_ticks() } >= end { return err(wire::TIMEOUT); }
+    }
     let signal = match s.first.workers.io.login_signal(sending == (x.caller == 0)) {
         Ok(v) => v, Err(e) => return err(e),
     };
@@ -325,7 +461,7 @@ pub(super) fn poll() {
                 slot.turn.select(turn);
             }
             // Init may be the first to poll. That does not confer BIND.
-            if x.n == 2 {
+            if x.n == 2 && !x.login_read() {
                 let r = control(s,x);
                 s.first.workers.io.reply(x,r);
             } else if x.caller == 0 && io.bound.get(x.n) == Some(&false) {
@@ -335,11 +471,22 @@ pub(super) fn poll() {
         }
         (choice,sleeping)
     };
-    let delivered = unsafe { os_boot_storage_step_v1() };
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    let loan = selected.filter(Exchange::login_read).map(Assignment::borrow);
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    let ordinary = loan.is_none();
+    #[cfg(not(all(os_installed_login_files, os_native_streams)))]
+    let ordinary = true;
+    let delivered = ordinary && unsafe { os_boot_storage_step_v1() };
     if selected.is_none() && !sleeping { return; }
     let Some(mut g) = Guard::enter() else { invariant(); };
     if !g.supervisor { invariant(); }
     let s = g.store();
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    if let (Some(x),Some(loan)) = (selected,loan) {
+        let reply = Assignment::finish(s,x,loan).map_or_else(err,ok);
+        s.first.workers.io.reply(x,reply);
+    }
     if let Some(x) = &selected { complete_poll(s,*x,delivered); }
     // Include an empty receive armed by this very pass. Its first check
     // preceded the VFS return; the deadline or authority can already
@@ -354,7 +501,9 @@ fn complete_poll(s: &mut Store, x: Exchange, delivered: bool) {
     w.selected = None;
     if now.reply.is_none() { w.reply(x,err(DENIED)); }
     // Never let a failed VFS release serve as an authorization.
-    if now.reply.is_some_and(|r| r.status == 0) &&
+    // Role 5 READ already did the final epoch check immediately
+    // before its one-shot copy, in this same guard, after VFS return.
+    if now.reply.is_some_and(|r| r.status == 0) && !x.login_read() &&
        ((x.n < 2 && !delivered) || !unsafe { os_installed_storage_committed_v1(s.first.member.map_or(
            Epoch {view:0,inventory:0},|m| m.identity.epoch)) }) {
         let Some(slot) = w.slots.get_mut(x.caller).and_then(Option::as_mut) else { invariant(); };
@@ -485,6 +634,11 @@ pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Rep
     match plan.operation {
         wire::INFO => {
             let basic = 15 | (1<<wire::WRITE) | (1<<wire::SEND) | (1<<wire::RECV);
+            #[cfg(all(os_installed_login_files, os_native_streams))]
+            if n == 2 && !g.store().first.workers.io.assigned && Assignment::open(g.store()) &&
+               authority::starting_login(&grant,true).is_some() {
+                return ok(basic | (1<<wire::READ));
+            }
             return ok(if n == 2 { basic } else { basic | (1<<wire::READ) });
         }
         wire::WRITE if plan.subject == grant.local.error => {
@@ -497,6 +651,16 @@ pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Rep
             let r = wire::Reply { status:reply.status, value:reply.value };
             if !unsafe { os_native_reply_valid_v1(call,r) } { invariant(); }
             return r;
+        }
+        #[cfg(all(os_installed_login_files, os_native_streams))]
+        wire::READ if n == 2 && plan.subject == grant.local.input && plan.bytes == 184 &&
+            plan.deadline != 0 && plan.deadline != u64::MAX => {
+            if g.supervisor || g.task != grant.worker.owner.task || !Assignment::open(g.store()) ||
+               authority::starting_login(&grant,true).is_none() { return err(DENIED); }
+            let io = &mut g.store().first.workers.io;
+            if io.assigned || (io.login_end != 0 && io.login_end != plan.deadline) { return err(DENIED); }
+            if unsafe { os_ticks() } >= plan.deadline { return err(wire::TIMEOUT); }
+            io.login_end = plan.deadline;
         }
         wire::READ if n < 2 && plan.subject == grant.reader && plan.deadline != 0 &&
             (plan.bytes == 160 || plan.bytes == if n == 0 {184} else {120}) => (),

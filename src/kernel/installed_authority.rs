@@ -110,6 +110,8 @@ impl Slots {
 
 struct Group {
     init: Task, slots: Slots, security: Security, control: Control,
+    #[cfg(all(os_installed_login_files, os_native_streams))]
+    terminal_label: u64,
     issued: usize,
 }
 #[derive(Clone,Copy)]
@@ -145,7 +147,10 @@ impl Book {
         let slots = Slots::allocate(self).ok_or(REVOKED)?;
         let control = Control::open(owner.principal).ok_or(REVOKED)?;
         let security = Security::acquire(self,init.id,m.root,m.home,&slots)?;
-        Ok(Group { init, slots, security, control, issued: 0 })
+        Ok(Group { init, slots, control,
+            #[cfg(all(os_installed_login_files, os_native_streams))]
+            terminal_label: security.label(self).ok_or(REVOKED)?,
+            security, issued: 0 })
     }
 
     // Losing any root dependency poisons this boot, even if a provider
@@ -329,6 +334,20 @@ pub(super) fn installed() -> Option<bool> {
 pub(super) fn committed_login(grant: &Grant) -> bool {
     access(false, |b| b.installed && b.status == STARTING &&
         b.job(2).is_some_and(|j| j.committed && j.grant == *grant))
+}
+
+// The caller first resolves the real process-ledger worker. Re-enter
+// only the permanent issuer, never derive authority from the wire frame.
+#[cfg(all(os_installed_login_files, os_native_streams))]
+pub(super) fn starting_login(grant: &Grant, executing: bool) -> Option<u64> {
+    access(None, |b| {
+        if !b.installed || !b.frozen || !b.attempted || b.status != STARTING ||
+            b.terminal.is_none() || b.credentials.is_none() { return None; }
+        let j = b.job(2)?;
+        if !j.committed || j.grant != *grant || (executing && !j.task.executing()) { return None; }
+        let g = b.group.as_ref()?;
+        (g.issued == 3 && g.control.starting()).then_some(g.terminal_label)
+    })
 }
 
 unsafe extern "C" fn commit_child(owner: Owner) {

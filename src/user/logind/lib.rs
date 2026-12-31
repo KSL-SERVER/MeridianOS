@@ -6,6 +6,8 @@
 use core::num::{NonZeroU32, NonZeroU64 as Serial};
 use first_account::{Attributes, Deployment, Home, Name, Status, View, CATALOGUE};
 
+pub mod bootstrap_v1;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Unavailable;
 pub type Result<T> = core::result::Result<T, Unavailable>;
