@@ -107,6 +107,22 @@ impl Exchange {
             self.n == 2 && self.offer.op == wire::READ && !self.runtime()
     }
 
+    #[cfg(os_installed_mount_trace)]
+    fn trace_check(&self, io: &mut State, now: u64) {
+        if self.caller != 1 || !matches!(self.offer.op,BIND | wire::READ) { return; }
+        // pending() checks a copy. Keep its original handoff for checked(),
+        // but carry the first clock to the next call on the live ticket.
+        if self.n == 0 && self.offer.op == wire::READ && self.offer.bytes == 184 &&
+           io.selected == Some(1) {
+            if let Some(slot) = &mut io.slots[1] {
+                if slot.offer.serial == self.offer.serial && slot.offer.generation == self.offer.generation {
+                    slot.turn.pending(now);
+                }
+            }
+        }
+        trace::checked(now,self.turn);
+    }
+
     fn check(&self, s: &mut Store) -> Result<Space,u32> {
         let g = live(s,self.n).ok_or(DENIED)?;
         let actor = self.offer.current.owner;
@@ -123,7 +139,7 @@ impl Exchange {
         if self.deadline != 0 {
             let now = unsafe { os_ticks() };
             #[cfg(os_installed_mount_trace)]
-            if self.caller == 1 && matches!(self.offer.op,BIND | wire::READ) { trace::checked(now,self.turn); }
+            self.trace_check(&mut s.first.workers.io,now);
             if now >= self.deadline { return Err(wire::TIMEOUT); }
         }
         let command = self.login_open() || (self.runtime() && self.offer.op == wire::WRITE);

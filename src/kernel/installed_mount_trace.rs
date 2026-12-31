@@ -31,6 +31,7 @@ static PRE: AtomicU8 = AtomicU8::new(0);
 static POST: AtomicU8 = AtomicU8::new(0);
 static TO_TURN: AtomicU8 = AtomicU8::new(0);
 static TO_CHECK: AtomicU8 = AtomicU8::new(0);
+static PENDING_SPAN: AtomicU8 = AtomicU8::new(0);
 static HANDOFF: AtomicU64 = AtomicU64::new(0);
 static NOTED: AtomicU8 = AtomicU8::new(0);
 static CLOCKED: AtomicBool = AtomicBool::new(false);
@@ -80,6 +81,7 @@ pub(crate) fn clock(now: u64) {
         POST.store(0,Relaxed);
         TO_TURN.store(0,Relaxed);
         TO_CHECK.store(0,Relaxed);
+        PENDING_SPAN.store(0,Relaxed);
         OP.store(if bind { 2 } else { AFTER_FIRST_READ },Relaxed);
         return;
     }
@@ -107,7 +109,7 @@ pub(crate) fn admit(bind: bool, now: u64, end: u64) {
 // Lives on the exact queued Exchange. A reused slot starts Untracked.
 // No process identity or serial is kept separately from the real ticket.
 #[derive(Clone, Copy)]
-pub(crate) enum Turn { Untracked, Waiting, Missing, At(u64), Uncertain }
+pub(crate) enum Turn { Untracked, Waiting, Missing, At(u64), Uncertain, First(u64) }
 
 pub(crate) fn queued() -> Turn {
     if !open() || STEP.load(Relaxed) != ADMISSION { return Turn::Untracked; }
@@ -129,6 +131,19 @@ pub(crate) fn take_turn() -> Turn {
 }
 
 impl Turn {
+    // Both existing pending clocks on the very same selected 184-byte
+    // ticket. Capture the second even at expiry. No sample is assumed
+    // if either clock was skipped; the interval is not pure device time.
+    pub(crate) fn pending(&mut self, now: u64) {
+        if !open() || OP.load(Relaxed) != 2 { return; }
+        match (STEP.load(Relaxed), *self) {
+            (FIRST, Turn::At(_) | Turn::Missing) if now < END.load(Relaxed) =>
+                *self = Turn::First(now),
+            (SECOND, Turn::First(at)) => PENDING_SPAN.store(bucket(at,now),Relaxed),
+            _ => (),
+        }
+    }
+
     pub(crate) fn select(&mut self, sample: Turn) {
         *self = match *self {
             Turn::Untracked => Turn::Untracked,
@@ -282,6 +297,12 @@ pub extern "C" fn os_installed_mount_failure_v1() {
                 os_log_char(b' ' as c_char);
                 os_log_uint(u64::from(field.load(Relaxed)));
             }
+            os_log_char(b'\n' as c_char);
+        }
+        let span = PENDING_SPAN.load(Relaxed);
+        if OP.load(Relaxed) == 2 && span != 0 {
+            os_log(c"INSTALLED QA: mount pending ".as_ptr());
+            os_log_uint(u64::from(span));
             os_log_char(b'\n' as c_char);
         }
     }

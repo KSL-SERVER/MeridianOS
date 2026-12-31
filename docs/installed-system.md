@@ -524,6 +524,8 @@ make VERSION=dev REPRODUCIBLE=1 SOURCE_DATE_EPOCH=1798050328 \
 - 仅使用现有 PARKED 调度回调实际观察到的转交。挂载服务直接让给控制台且该轮选中本请求时，第一段同拍；先交其他任务时，只有其后实际观察到某个任务停泊并转交控制台，才有新的取样。每轮只取一次，空轮或先选其他请求也用掉该次取样。结果随原请求槽保存，首轮仍须通过角色、代次和停泊核对才计算；换代或撤回后没有首轮时钟就不出分段。
 - 1–7 沿用原桶（真实第 0 拍有效）。`0 0` 表示缺少该轮转交，如经让出或退出切回，**不表示零延迟**；`8 8` 表示任一段逆序；`9 9` 表示重复选中或归属不可判定。这些都不能用于归因。首读成功后，发送就绪仍由[存储代理](../src/kernel/installed_storage_broker.rs)在介质复核前后沿用该次首读期限；此处不跟踪该发送，也不把缺少首读失败记录当作就绪成功。
 
+仅对第一条 184 B READ，若同一选中请求已通过首轮 pending 时钟检查、采样已返回且第二轮也实际读到时钟，失败记录另附一行 `INSTALLED QA: mount pending <span>`。首轮时钟只留在原请求槽，第二轮即使恰好到期也按上述 1–8 分桶。若轮次归属不确定（`9 9`），不追加此行；仅缺少调度转交读数（`0 0`）不妨碍核对同一请求的两次 pending。此段包括首轮剩余检查、代理审批、`Mounted::sample`、重新取得保护及第二轮时钟前的复核，**不是纯读盘耗时**。缺少这行不能推断该段耗时为零或首读成功；成功且回程时钟正常时仍不输出。
+
 ##### 判断超时发生在哪次读取
 
 先区分构建和轮次。[旧双固件记录](https://github.com/SDCOM-0415/MeridianOS-archive/blob/9ca3e8a0ee89117e565ce655e7b32cdad5e1ffbe/stage3/92ca1df3ca5c62110c02259aabcbc8b4d4882227/login-runtime-preview/IO-SPAN.md)的 `later 52` 出自未合入树 `66cba57`：两项存储服务已通过首次交换，挂载服务的**周期 READ** 在第一次 pending 复核时到期。旧十列的 `op=4` 指这次后续读取，`io` 是时长桶，不是上表的通知分类。[另一轮 Legacy](https://github.com/SDCOM-0415/MeridianOS-archive/blob/924086caac14d650dc4a037efbe57f6e7e4ac754/stage3/ea20b2188cb8bc793cb8447d9075864759831905/login-runtime-preview/ULTRA-LEGACY-INPUT-GATE.md) 的 `81 62 0 53` 则是首条 READ 在第二次 pending 复核时到期。不能把旧阶段码或列号套用到当前八字段；首读观测器在首读成功且下一次 TICKS 正常后关闭，不能用首读行判断 `later 52`。
