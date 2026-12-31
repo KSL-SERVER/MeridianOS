@@ -10,7 +10,8 @@ mod native;
 mod start;
 
 use core::mem::{offset_of, size_of};
-use logind::{Event, Service};
+use core::num::NonZeroU32;
+use logind::{bootstrap_v1::{Handoff, BYTES}, Event, Service};
 use native::{Call, Entry, Handles, Reply};
 
 const STOPPED: u32 = 0;
@@ -84,17 +85,62 @@ fn ticks(floor: u64, span: u64) -> Result<u64, u32> {
     Ok(r.value)
 }
 
-fn run(entry: &Entry) -> Result<(), u32> {
+// A one-shot, non-secret role-5 loan, not a credential or a terminal
+// capability. The kernel authenticates the caller and can shorten our
+// deadline to init's original receive deadline. Only AGAIN is retryable.
+fn bootstrap(entry: &Entry, first: u64) -> Result<Handoff, u32> {
+    let hz = NonZeroU32::new(entry.tick_hz).ok_or(CLOCK)?;
+    let end = first.checked_add(u64::from(hz.get()) * 5)
+        .filter(|&t| t != native::FOREVER).ok_or(CLOCK)?;
+    let mut floor = first;
+    loop {
+        let mut frame = [0u8; BYTES];
+        let reply = call(native::READ, entry.handles.input, frame.as_mut_ptr() as u64,
+                         BYTES as u64, end);
+        match (reply.status, reply.value) {
+            (0, n) if n == BYTES as u64 => {
+                let handoff = Handoff::decode(&frame, hz).map_err(|_| FAILED)?;
+                if control(entry.handles.recv, 0)? { return Err(CANCELLED); }
+                if ticks(floor, 0)? >= end { return Err(CLOCK); }
+                return Ok(handoff);
+            }
+            (s, 0) if s == native::AGAIN as u64 => {
+                // The child may run before init parks. A finite STOP
+                // receive yields one tick; never spin or renew the loan.
+                let now = ticks(floor, 1)?;
+                if now >= end { return Err(CLOCK); }
+                if control(entry.handles.recv, now + 1)? { return Err(CANCELLED); }
+                floor = ticks(now + 1, 0)?;
+                if floor >= end { return Err(CLOCK); }
+            }
+            (s, 0) if s == native::TIMEOUT as u64 => return Err(CLOCK),
+            (s, 0) if s == native::CANCELLED as u64 => return Err(CANCELLED),
+            (s, 0) if s != 0 && s <= native::RETRY as u64 => return Err(PROVIDER),
+            _ => return Err(FAILED),
+        }
+    }
+}
+
+fn run(entry: &Entry, operations: u64) -> Result<(), u32> {
     let recv = entry.handles.recv;
     if control(recv, 0)? {
         return Err(CANCELLED);
     }
     let mut floor = ticks(0, u64::from(entry.tick_hz) * 30)?;
 
+    // No read on an ordinary PTY/child or without the private offer.
+    // Operation bits alone never prove service identity or authorization.
+    if operations & bit(native::READ) == 0 ||
+        operations & (bit(native::CLOSE) | bit(native::SPAWN) | bit(native::WAIT)) != 0 ||
+        entry.handles.output == entry.handles.error {
+        return Err(PROVIDER);
+    }
+    let handoff = bootstrap(entry, floor)?;
+
     // D-028 grants no installed login authority. A future trusted runtime
     // must supply the actual Installed assignment, not a callback address
     // from the caller. The broker alone can commit ready-v1 during open.
-    let mut service = Service::open_installed(None, entry.tick_hz).map_err(|_| PROVIDER)?;
+    let mut service = Service::open_installed(None, handoff.binding().tick_hz.get()).map_err(|_| PROVIDER)?;
     let mut pending = false;
     let result = loop {
         match service.poll() {
@@ -157,7 +203,7 @@ fn dispatch(entry: &Entry) -> u32 {
     let code = if info.value & required != required {
         ABI
     } else {
-        match run(entry) {
+        match run(entry, info.value) {
             Ok(()) => return STOPPED,
             Err(code) => code,
         }

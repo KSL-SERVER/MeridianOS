@@ -45,7 +45,7 @@ $(BUILD)/native-logind/logind: $(LOGIN_OBJECTS) $(LOGIN_LIBS) $(LOGIN_TARGET)/la
                      $(LOGIN_SRC)/native.mk Makefile
 	$(LD_LLD) -m elf_x86_64 -static --orphan-handling=error --fatal-warnings \
 	    --gc-sections --undefined=_start --defsym=MERIDIAN_LAYOUT_ENTRY=_start \
-	    --defsym=memcmp=meridian_memcmp_v1 --defsym=memcpy=meridian_memcpy_v1 \
+	    --defsym=memset=meridian_memset_v1 --defsym=memcmp=meridian_memcmp_v1 --defsym=memcpy=meridian_memcpy_v1 \
 	    -T "$(LOGIN_TARGET)/layout.ld" $(LOGIN_OBJECTS) $(LOGIN_LIBS) -o "$@.tmp"
 	chmod 0444 "$@.tmp"
 	mv -f "$@.tmp" "$@"
