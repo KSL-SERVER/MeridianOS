@@ -307,6 +307,21 @@ unsafe extern "C" fn slot(index: u32) -> Slot {
         g.slots.describe(g.init.id,index as usize)).unwrap_or_else(|| core::mem::zeroed()))
 }
 
+// The installed bit is committed only after our one-shot registration
+// of both permanent tables. The ledger cannot switch providers. False
+// therefore means an ordinary v1 source, not a failed resident lookup.
+// Between the caller's two live checks, recheck this exact group, then
+// describe its immutable slots in one borrow. No call out during the walk.
+pub(in super::super) fn resident_slots(m: &mut Member) -> Option<bool> {
+    access(None, |b| {
+        if !b.installed { return Some(false); }
+        let g = b.current()?;
+        if g.init.id != m.identity { return None; }
+        m.read_slots(|i| g.slots.describe(g.init.id,i))?;
+        Some(true)
+    })
+}
+
 unsafe extern "C" fn release(owner: Owner) {
     if !os_scheduler_installed_console_v1() { invariant(); }
     if !access(false, |b| {

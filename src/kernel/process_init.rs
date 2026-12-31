@@ -84,19 +84,15 @@ impl Source {
            identity.digest != Digest(PINS[2].1) { return None; }
         let mut m = Member { identity, local: [0; COUNT], objects: [0; COUNT],
                              children: [0; 3], ready: 0 };
-        for i in 0..COUNT {
-            let slot = unsafe { self.slot?(i as u32) };
-            let &(role, hash) = PINS.get(ROLES[i / 5])?;
-            let kind = if i < 5 { i + 1 } else { 6 + i % 5 };
-            if slot.owner != owner || slot.epoch != epoch || slot.generation != identity.generation ||
-               slot.role != role || slot.digest != Digest(hash) || slot.kind != kind as u32 ||
-               slot.object == 0 || slot.local == 0 { return None; }
-            for j in 0..i {
-                let pair = matches!(kind, 8 | 10) && j + 1 == i;
-                if m.local[j] == slot.local || (m.objects[j] == slot.object) != pair { return None; }
-            }
-            m.local[i] = slot.local;
-            m.objects[i] = slot.object;
+        // A deployment may only opt in by registering both one-shot
+        // tables. Never fall back to a second source on a failed batch.
+        #[cfg(os_installed_authority)]
+        let filled = children::resident_slots(&mut m)?;
+        #[cfg(not(os_installed_authority))]
+        let filled = false;
+        if !filled {
+            let slot = self.slot?;
+            m.read_slots(|i| Some(unsafe { slot(i as u32) }))?;
         }
         (identity == unsafe { current() } && unsafe { os_installed_storage_committed_v1(epoch) })
             .then_some(m)
@@ -104,6 +100,28 @@ impl Source {
 }
 
 impl Member {
+    // Identical checks for scalar providers and the resident issuer.
+    // Local scratch only: no process borrow, new guard or live cache.
+    fn read_slots(&mut self, describe: impl Fn(usize) -> Option<Slot>) -> Option<()> {
+        let identity = self.identity;
+        for i in 0..COUNT {
+            let slot = describe(i)?;
+            let &(role, hash) = PINS.get(ROLES[i / 5])?;
+            let kind = if i < 5 { i + 1 } else { 6 + i % 5 };
+            if slot.owner != identity.owner || slot.epoch != identity.epoch ||
+               slot.generation != identity.generation || slot.role != role ||
+               slot.digest != Digest(hash) || slot.kind != kind as u32 ||
+               slot.object == 0 || slot.local == 0 { return None; }
+            for j in 0..i {
+                let pair = matches!(kind, 8 | 10) && j + 1 == i;
+                if self.local[j] == slot.local || (self.objects[j] == slot.object) != pair { return None; }
+            }
+            self.local[i] = slot.local;
+            self.objects[i] = slot.object;
+        }
+        Some(())
+    }
+
     fn matches(&self, source: Source) -> bool {
         source.inspect(self.identity.owner, self.identity.epoch).as_ref().is_some_and(|other|
             other.identity == self.identity && other.local.iter().zip(&self.local).all(|(a,b)| a == b) &&

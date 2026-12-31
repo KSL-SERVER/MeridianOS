@@ -7,6 +7,8 @@ use crate::Store;
 #[cfg(os_installed_authority)]
 #[path = "installed_authority.rs"]
 mod authority;
+#[cfg(os_installed_authority)]
+pub(super) use authority::resident_slots;
 #[path = "installed_child_io.rs"]
 mod io;
 pub(crate) use io::{dispatch, sampled};
