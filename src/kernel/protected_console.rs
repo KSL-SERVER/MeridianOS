@@ -259,6 +259,16 @@ pub extern "C" fn os_console_vault_v1(v: Vault) -> bool {
     }).is_some()
 }
 
+// A pre-publication registration prerequisite, not a live lease.
+#[cfg(os_installed_login_files)]
+#[no_mangle]
+pub extern "C" fn os_console_vault_registered_v1() -> bool {
+    (unsafe { os_installed_init_source_open_v1() }) && supervisor(|s| {
+        (s.owner() && s.device.is_some() && s.vault.is_some() &&
+            s.phase == Off && s.last_terminal == 0).then_some(())
+    }).is_some()
+}
+
 #[no_mangle]
 pub extern "C" fn os_console_hold_v1(init: Option<&Identity>, root: u64, home: u64,
                                       input: u64, output: u64, error: u64) -> u64 {

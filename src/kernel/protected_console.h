@@ -59,6 +59,9 @@ struct os_console_vault_v1 {
 };
 bool os_console_source_v1(struct os_console_device_v1);
 bool os_console_vault_v1(struct os_console_vault_v1);
+/* INSTALLED_LOGIN_FILES only. Before root publication: registered
+ * device and vault, not an active lease or permission to take input. */
+bool os_console_vault_registered_v1(void);
 bool os_console_poll_protected_v1(void); /* unguarded permanent console only */
 
 /* Below: one existing BSP guard, never IRQ. Boot issuer checks the

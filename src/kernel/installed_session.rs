@@ -229,6 +229,18 @@ pub unsafe extern "C" fn os_process_login_source_v1(source: Source) -> bool {
     true
 }
 
+// No generic session source or previous issuance can qualify. This
+// reports static registration only, never a live approval or session.
+#[cfg(os_installed_login_files)]
+#[no_mangle]
+pub extern "C" fn os_process_login_source_registered_v1() -> bool {
+    if !unsafe { os_installed_init_source_open_v1() } { return false; }
+    let Some(mut g) = Guard::enter() else { return false; };
+    if !g.supervisor || g.store().issued != 0 { return false; }
+    let sessions = &g.store().sessions;
+    sessions.source.is_none() && sessions.installed.registered()
+}
+
 fn reserve(g: &mut Guard) -> Option<(Source, Claim)> {
     if !g.supervisor || g.store().slots.iter().any(|r| r.shell && r.task != 0) { return None; }
     let s = &g.store().sessions.installed;

@@ -536,6 +536,26 @@ $(MRD_BOOT)/protected-console.obj: src/kernel/protected_console.rs src/kernel/pr
 endif
 endif
 
+# Separate, private owner library: build only, no activation data or
+# provider is linked into the deployment template by this target.
+.PHONY: installed-login-owner
+ifeq ($(INSTALLED_LOGIN_FILES)$(PROTECTED_CONSOLE),11)
+$(MRD_BOOT)/protected-console.obj: private RUST_KERNEL_FLAGS += --cfg os_installed_login_files
+installed-login-owner: $(MRD_LOGIN_LIB)/liblogin_owner.rlib
+$(MRD_LOGIN_LIB)/liblogin_owner.rlib: $(PASS_SRC)/resident_v1.rs \
+    src/kernel/init_values.rs src/kernel/installed_authority.h src/kernel/installed_session.h \
+    src/kernel/protected_console.h $(MRD_LOGIN_LIB)/liblogin_password.rlib $(MRD_BOOT_CODEC) $(RES_RULES)
+	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name login_owner \
+	    --extern meridian_installed_root=$(MRD_BOOT_CODEC) \
+	    --extern first_account=$(MRD_LOGIN_LIB)/libfirst_account.rlib \
+	    --extern logind=$(MRD_LOGIN_LIB)/liblogind.rlib \
+	    --extern login_password=$(MRD_LOGIN_LIB)/liblogin_password.rlib \
+	    -L dependency=$(MRD_LOGIN_LIB) "$<" -o "$@"
+else
+installed-login-owner:
+	@echo 'installed-login-owner requires INSTALLED_LOGIN_FILES=1 and PROTECTED_CONSOLE=1' >&2; exit 1
+endif
+
 # Only the template replaces the maintenance entry. Link the existing
 # SHA-256 implementation and notice once, with or without RNG.
 MRD_BOOT_OBJS := $(filter-out $(MRD_BOOT_REPLACED),$(OBJECTS)) \
