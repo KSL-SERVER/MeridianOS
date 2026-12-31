@@ -58,7 +58,9 @@ bool os_process_login_source_v1(struct os_login_source_v1);
 /* INSTALLED_LOGIN_FILES only. Pre-publication registration check;
  * never a generic session source or authorization to launch a shell. */
 bool os_process_login_source_registered_v1(void);
-/* os_process_init_poll_v1 owns publication and collection. No public
+/* This table uses os_process_init_poll_v1 for publication and collection.
+ * The explicit verifier profile may instead register its private issuer
+ * for synchronous publication; poll then only collects its Shells. No public
  * launch API, path or arguments. Only the checked /bin/mrdsh, with three
  * private PTY directions, can start here. Drain as in native_session_pty.h.
  * Revocation, service loss or exit invalidates the entire session. */

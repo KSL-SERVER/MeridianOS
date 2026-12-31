@@ -75,6 +75,8 @@ pub(in crate::native_sessions) struct State {
     pub(in crate::native_sessions) output: output::State,
     #[cfg(os_installed_hostname)]
     name: hostname::Name,
+    #[cfg(os_installed_verifier)]
+    synchronous: bool,
     source: Option<Source>, service: u64, sequence: u64,
     pending: Option<Claim>, staged: Option<Space>, live: Option<Binding>,
 }
@@ -90,6 +92,8 @@ impl State {
         output: output::State::EMPTY,
         #[cfg(os_installed_hostname)]
         name: hostname::Name::EMPTY,
+        #[cfg(os_installed_verifier)]
+        synchronous: false,
         source: None, service: 0, sequence: 0, pending: None, staged: None, live: None,
     };
     pub(in crate::native_sessions) fn registered(&self) -> bool { self.source.is_some() }
@@ -218,6 +222,18 @@ pub(crate) fn hostname_word(g: &mut Guard, index: u64) -> Option<u64> {
 /// Register only trusted permanent providers conforming to installed_session.h.
 #[no_mangle]
 pub unsafe extern "C" fn os_process_login_source_v1(source: Source) -> bool {
+    register(source, #[cfg(os_installed_verifier)] false)
+}
+
+// Same table, disjoint admission. An ordinary poll cannot consume an
+// offer owned by the private synchronous dispatcher, or vice versa.
+#[cfg(os_installed_verifier)]
+#[no_mangle]
+unsafe extern "C" fn os_process_login_issuer_v1(source: Source) -> bool {
+    register(source, true)
+}
+
+unsafe fn register(source: Source, #[cfg(os_installed_verifier)] synchronous: bool) -> bool {
     if source.version != 1 || source.size as usize != size_of::<Source>() ||
         source.take.is_none() || source.current.is_none() || source.commit.is_none() ||
         source.release.is_none() || !os_installed_init_source_open_v1() { return false; }
@@ -225,6 +241,8 @@ pub unsafe extern "C" fn os_process_login_source_v1(source: Source) -> bool {
     if !g.supervisor || g.store().issued != 0 { return false; }
     let sessions = &mut g.store().sessions;
     if sessions.source.is_some() || sessions.installed.registered() { return false; }
+    #[cfg(os_installed_verifier)]
+    { sessions.installed.synchronous = synchronous; }
     sessions.installed.source = Some(source);
     true
 }
@@ -241,15 +259,26 @@ pub extern "C" fn os_process_login_source_registered_v1() -> bool {
     sessions.source.is_none() && sessions.installed.registered()
 }
 
-fn reserve(g: &mut Guard) -> Option<(Source, Claim)> {
+fn reserve(g: &mut Guard, #[cfg(os_installed_verifier)] expected: Option<&Claim>)
+    -> Option<(Source, Claim)> {
     if !g.supervisor || g.store().slots.iter().any(|r| r.shell && r.task != 0) { return None; }
     let s = &g.store().sessions.installed;
     if s.pending.is_some() || s.staged.is_some() || s.live.is_some() { return None; }
+    #[cfg(os_installed_verifier)]
+    if s.synchronous != expected.is_some() { return None; }
     let source = s.source?;
     let ready = ready_login(g.store())?;
     // All-zero is an invalid claim; even a partial write fails closed.
     let mut login: Claim = unsafe { core::mem::zeroed() };
     if !unsafe { source.take?(&mut login) } { return None; }
+    #[cfg(os_installed_verifier)]
+    if let Some(original) = expected {
+        let actual = Binding { login, leader: NONE, pty: 0 };
+        if !actual.same(&Binding { login: *original, ..actual }) {
+            source.cancel(&login);
+            return None;
+        }
+    }
     let s = &g.store().sessions;
     let service = login.logind.generation;
     if login.grant.session <= s.last || login.grant.view != login.logind.epoch.view ||
@@ -313,13 +342,22 @@ pub(crate) fn poll() {
         let status = crate::os_process_wait_v1(pid, 0).status;
         if !matches!(status, OK | crate::PENDING | crate::RETRY) { invariant(); }
     } else {
-        let _ = open();
+        let _ = open(#[cfg(os_installed_verifier)] None);
     }
 }
 
-fn open() -> Start {
+// Called only by the permanent issuer for its own pending transfer.
+// The expected claim is compared, never used to construct a session.
+#[cfg(os_installed_verifier)]
+#[no_mangle]
+extern "C" fn os_process_login_publish_v1(expected: Option<&Claim>) -> bool {
+    expected.is_some() && open(expected).status == OK
+}
+
+fn open(#[cfg(os_installed_verifier)] expected: Option<&Claim>) -> Start {
     if !unsafe { crate::os_scheduler_service_context_v1() } { return err(CONTEXT); }
-    let Some((source, login)) = Guard::enter().and_then(|mut g| reserve(&mut g))
+    let Some((source, login)) = Guard::enter().and_then(|mut g|
+        reserve(&mut g, #[cfg(os_installed_verifier)] expected))
         else { return err(IDENTITY); };
     // No process guard, authority borrow or user pointers across VFS.
     let ok = unsafe { os_installed_borrow_shell_v1(login.logind.epoch, login.init.owner.pid, stage) };
@@ -351,7 +389,7 @@ fn open() -> Start {
 }
 
 // Same guard from final authentication through the first runnable state.
-// All fallible operations precede sealing. Dropping a temporary terminal
+// All staging rollback precedes sealing. Dropping a temporary terminal
 // closes both ends and returns the registry reference, even on error.
 #[inline(never)]
 unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space,
@@ -425,5 +463,38 @@ unsafe fn publish(g: &mut Guard, source: Source, login: Claim, staging: Space,
     *slot = record;
     store.issued = pid;
     os_scheduler_init_finish_v1(task, target, true);
+    #[cfg(os_installed_verifier)]
+    if g.store().sessions.installed.synchronous && !published(g, i, &binding, streams) {
+        // Irreversible seal and publication. Only normal supervised
+        // retirement may now release the task, its principal and map.
+        let s = &mut g.store().sessions;
+        s.revoke(id);
+        s.cleanup(id);
+        return Ok(err(IDENTITY));
+    }
     Ok(Start { pid, status: OK, reserved: 0 })
+}
+
+// Only at the real publication point, after scheduler admission and
+// before releasing this guard. Compare the exact streams just sealed,
+// not merely a nonzero PTY generation or a callback's provisional bind.
+#[cfg(os_installed_verifier)]
+#[inline(never)]
+fn published(g: &mut Guard, index: usize, expected: &Binding, streams: Lease) -> bool {
+    extern "C" {
+        fn os_user_space_shell_streams_v1(space: Space, task: u64, streams: Lease) -> bool;
+        fn os_ipc_installed_live_v1(principal: u64) -> bool;
+    }
+    let s = g.store();
+    let Some(r) = s.slots.get(index) else { return false; };
+    let Some(&m) = s.sessions.slots.get(index) else { return false; };
+    let Some(b) = s.sessions.installed.live else { return false; };
+    if !r.shell || r.reason != NO_RETURN || r.parent != SUPERVISOR || r.native_bytes == 0 ||
+        m.own != Owner::of(r) || m.own != m.leader || !b.same(expected) ||
+        m.streams.local != streams.local ||
+        !unsafe { super::os_scheduler_process_live_v1(r.task) && os_ipc_installed_live_v1(r.principal) &&
+            os_user_space_shell_streams_v1(process_native::sealed(index, r.space), r.task, streams) } { return false; }
+    let Some(t) = s.sessions.terminal(b.login.grant.session) else { return false; };
+    t.generation == b.pty && !t.master.is_null() && !t.slave.is_null() &&
+        authorized(g, m) && b.login.timely()
 }

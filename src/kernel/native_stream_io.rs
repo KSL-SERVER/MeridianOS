@@ -121,6 +121,23 @@ pub unsafe extern "C" fn os_user_space_shell_live_v1(
         slot.streams.session == session && slot.streams.generation == pty && slot.map.intact())
 }
 
+// At the single synchronous publication point, compare all three
+// original directions against the sealed copy. Later CLOSEs intentionally
+// modify only the member's usable subset, never this immutable record.
+#[cfg(os_installed_verifier)]
+#[no_mangle]
+unsafe extern "C" fn os_user_space_shell_streams_v1(
+    handle: Handle, task: u64, streams: pty::Lease,
+) -> bool {
+    if !os_thread_can_park_v1() || task == 0 || !streams.valid() ||
+        streams.local.contains(&0) { return false; }
+    let s = &*super::BSP.0.get();
+    s.active == super::NONE && s.slots.iter().any(|slot| slot.handle == handle &&
+        slot.task == task && slot.installed == 1 && slot.admitted &&
+        slot.streams.session == streams.session && slot.streams.generation == streams.generation &&
+        slot.streams.local == streams.local)
+}
+
 // Only the foreground program's independently reserved native task. No
 // MRDSYS role, generic prepared context, stdin or service data.
 // A staged command mailbox, if present, is send-only and never HOME.

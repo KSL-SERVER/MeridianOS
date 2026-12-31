@@ -64,7 +64,9 @@ struct Source {
 const _: () = assert!(size_of::<Grant>() == 64 && size_of::<Claim>() == 344 &&
     size_of::<Binding>() == 384 && size_of::<Source>() == 40);
 extern "C" {
-    fn os_process_login_source_v1(source: Source) -> bool;
+    fn os_process_login_issuer_v1(source: Source) -> bool;
+    fn os_process_login_publish_v1(expected: &Claim) -> bool;
+    fn os_process_session_revoke_v1(session: u64) -> bool;
     fn os_console_claim_v1(b: &Capture) -> bool;
     fn os_console_bound_v1(b: &Capture) -> bool;
     fn os_console_commit_v1(b: &Capture) -> bool;
@@ -80,7 +82,7 @@ pub fn register<T: SessionV1 + 'static>(owner: &'static T) -> Result<()> {
     if !unsafe { os_scheduler_service_context_v1() } || !live() { return Err(Unavailable); }
     let source = Source { version: 1, size: size_of::<Source>() as u32,
                           take, current, commit, release };
-    if ISSUER.put(owner).is_none() || !unsafe { os_process_login_source_v1(source) } ||
+    if ISSUER.put(owner).is_none() || !unsafe { os_process_login_issuer_v1(source) } ||
         super::register(owner).is_err() {
         revoke();
         return Err(Unavailable);
@@ -89,7 +91,7 @@ pub fn register<T: SessionV1 + 'static>(owner: &'static T) -> Result<()> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Phase { Claiming, Offered, Taken, Committing, Bound }
+enum Phase { Claiming, Offered, Launching, Taken, Committing, Bound, Delivered }
 use Phase::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Transfer {
@@ -160,27 +162,33 @@ impl Ticket {
     }
 
     // The clock may advance during a callback. Only a genuinely published
-    // leader survives the transfer deadline. The process ledger separately
+    // and acknowledged leader survives the transfer deadline. The ledger separately
     // verifies its sealed space, member, streams and exact PTY on every use.
     fn checked(self) -> Option<()> {
         if permission(self.id)? != self.t.session { return None; }
         let leader = self.t.leader;
-        let tick = if self.t.phase == Bound {
+        let tick = if matches!(self.t.phase, Bound | Delivered) {
             unsafe { os_scheduler_shell_tick_v1(leader.task,leader.space) }
         } else { u64::MAX };
         let issued = tick != u64::MAX;
+        if self.t.phase == Delivered && !issued { return None; }
+        // The publisher may check its provisional leader before returning,
+        // but no worker can execute on an undelivered acknowledgement.
+        if self.t.phase == Bound && !unsafe { os_scheduler_installed_console_v1() } {
+            return None;
+        }
         if matches!(self.t.phase, Committing | Bound) && !issued &&
             !unsafe { os_scheduler_shell_reserved_v1(leader.task, leader.space) } { return None; }
         access(|s| {
             let now = unsafe { os_ticks() };
             if s.id != Some(self.id) || s.transfer != Some(self.t) || !s.tick(now) ||
                 !live() || DETACHED.load(Ordering::Acquire) { return None; }
+            if self.t.phase != Delivered && now >= self.id.deadline { return None; }
             if issued {
                 // Compare with the last provisional check, not merely
-                // the start of commit. Do not expire a timely publication.
+                // the start of commit. Keep a timely receipt live.
                 if tick < s.provisional || tick > now || tick >= self.id.deadline { return None; }
             } else {
-                if now >= self.id.deadline { return None; }
                 s.provisional = now;
             }
             Some(())
@@ -260,6 +268,54 @@ pub fn redeem(id: AttemptId, challenge: &Challenge) -> Result<()> {
     }).ok_or(Unavailable)
 }
 
+/// Synchronously consume one offer for the original trusted dispatcher.
+/// This is a receipt, never a transferable right. Check live state before
+/// use. On loss of the downstream reply the owner must cancel this exact
+/// attempt and complete cleanup; never reissue or infer delivery.
+#[must_use]
+pub fn publish(id: AttemptId) -> Result<logind::Session> {
+    if !unsafe { os_scheduler_service_context_v1() } { return Err(Unavailable); }
+    let ready = verifier_v1::ready();
+    let claim = guarded(|| {
+        let a = snapshot().filter(|a| a.id == id && a.t.phase == Offered)?;
+        let claim = (|| {
+            if !ready { return None; }
+            a.held()?;
+            Some(a.change(Launching, ZERO, 0)?.binding()?.login)
+        })();
+        if claim.is_none() { stop(id); }
+        claim
+    }).ok_or(Unavailable)?;
+
+    // The ledger takes its own guards and borrows the fixed VFS image
+    // without one. No issuer or console borrow survives this call.
+    let issued = unsafe { os_process_login_publish_v1(&claim) } && verifier_v1::ready();
+    let receipt = guarded(|| {
+        let a = snapshot().filter(|a| a.id == id && a.t.phase == Bound)?;
+        if !issued || a.binding()?.login != claim { return None; }
+        a.held()?;
+        let leader = a.t.leader;
+        let tick = unsafe { os_scheduler_shell_tick_v1(leader.task, leader.space) };
+        let session = logind::Session { request: id.request, id: a.t.session,
+            view: id.binding.view.root.view_generation, identity: OWNER.get()?.scope.account.identity };
+        access(|s| {
+            let now = unsafe { os_ticks() };
+            if s.id != Some(id) || s.transfer != Some(a.t) || !s.tick(now) || !live() ||
+                DETACHED.load(Ordering::Acquire) || tick < s.provisional ||
+                tick > now || now >= id.deadline { return None; }
+            s.transfer = Some(Transfer { phase: Delivered, ..a.t });
+            Some(session)
+        })?
+    });
+    if receipt.is_none() {
+        guarded(|| { cancel(id); Some(()) });
+        // Also covers a lost positive acknowledgement after publication.
+        // The same boot never reuses session numbers.
+        unsafe { os_process_session_revoke_v1(claim.grant.session); }
+    }
+    receipt.ok_or(Unavailable)
+}
+
 // No job remains after successful transfer. The existing permanent
 // console poll still revokes on group loss, even before source.take.
 pub(super) fn sweep(group_ready: bool) {
@@ -274,7 +330,7 @@ pub(super) fn sweep(group_ready: bool) {
 
 extern "C" fn take(out: *mut Claim) -> bool {
     if out.is_null() || !unsafe { os_scheduler_installed_console_v1() } { return false; }
-    let Some(a) = snapshot().filter(|a| a.t.phase == Offered) else { return false; };
+    let Some(a) = snapshot().filter(|a| a.t.phase == Launching) else { return false; };
     let result = (|| {
         a.held()?;
         let a = a.change(Taken,ZERO,0)?;
@@ -290,7 +346,7 @@ extern "C" fn take(out: *mut Claim) -> bool {
 }
 
 extern "C" fn current() -> Binding {
-    if let Some(a) = snapshot().filter(|a| matches!(a.t.phase, Taken | Bound)) {
+    if let Some(a) = snapshot().filter(|a| matches!(a.t.phase, Taken | Bound | Delivered)) {
         if let Some(b) = a.binding().filter(|_| a.held().is_some()) { return b; }
         stop(a.id);
     }

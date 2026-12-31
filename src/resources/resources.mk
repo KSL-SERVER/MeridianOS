@@ -571,7 +571,8 @@ ifeq ($(INSTALLED_LOGIN_WORKER),1)
 # Include the actual verifier, scheduler reservation and console rendezvous
 # only in this explicit deployment. No registration or approval is implied.
 $(MRD_BOOT)/scheduler.obj $(MRD_BOOT)/main.obj: private CFLAGS += -DOS_INSTALLED_VERIFIER=1
-$(MRD_BOOT)/process.obj: private MRD_INIT_RUST += --cfg os_installed_verifier
+$(MRD_BOOT)/process.obj $(MRD_BOOT)/space.obj: private MRD_INIT_RUST += --cfg os_installed_verifier
+$(MRD_BOOT)/space.obj: src/kernel/native_stream_io.rs
 MRD_BOOT_SYSTEM += $(addprefix $(MRD_LOGIN_LIB)/,liblogin_owner.rlib liblogin_password.rlib liblogind.rlib libfirst_account.rlib)
 endif
 
