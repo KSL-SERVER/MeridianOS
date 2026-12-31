@@ -1,4 +1,4 @@
-//! The only unsafe boundary. No caller-selected KDF, rounds or output size.
+//! Fixed cryptographic FFI boundary. No caller-selected KDF, rounds or output size.
 use super::{PREFIX, ROUNDS, TAG};
 
 #[link(name = "login_crypto_v1", kind = "static")]

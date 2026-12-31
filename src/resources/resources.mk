@@ -165,6 +165,60 @@ endif
 else ifneq ($(INSTALLED_LOGIN_FILES),0)
 $(error INSTALLED_LOGIN_FILES must be 0 or 1)
 endif
+
+# Credential owner only, never part of the user ELF, ordinary kernel or Live.
+# Build the Rust dependencies and vendor objects for the kernel calling ABI.
+.PHONY: installed-login-password
+ifeq ($(INSTALLED_LOGIN_FILES),1)
+MRD_LOGIN_LIB := $(BUILD)/installed-login-password
+MRD_LOGIN_RUST := --edition=2021 --target x86_64-unknown-uefi --crate-type=rlib \
+    -D warnings -C panic=abort -C opt-level=2 -C no-redzone=yes \
+    -C no-vectorize-loops -C no-vectorize-slp -C codegen-units=1
+installed-login-password: $(MRD_LOGIN_LIB)/liblogin_password.rlib $(MRD_LOGIN_LIB)/COPYRIGHT
+$(MRD_LOGIN_LIB)/COPYRIGHT: $(PASS_VENDOR)/COPYRIGHT
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(MRD_LOGIN_LIB)/libfirst_account.rlib: src/user/first_account/lib.rs $(RES_RULES) rust-toolchain.toml
+	@mkdir -p "$(@D)"
+	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name first_account --cfg os_ext4_first_claims "$<" -o "$@"
+
+$(MRD_LOGIN_LIB)/liblogind.rlib: $(LOGIN_SRC)/lib.rs $(MRD_LOGIN_LIB)/libfirst_account.rlib
+	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name logind \
+	    --extern first_account=$(MRD_LOGIN_LIB)/libfirst_account.rlib "$<" -o "$@"
+
+$(MRD_LOGIN_LIB)/sha256.obj: $(PASS_VENDOR)/sha256.h $(PASS_VENDOR)/portable.h
+$(MRD_LOGIN_LIB)/crypto_verify_bytes.obj: $(PASS_VENDOR)/crypto_verify_bytes.h
+$(MRD_LOGIN_LIB)/%.obj: $(PASS_VENDOR)/%.c $(RES_RULES) Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) --target=$(TARGET) $(CFLAGS) -fno-lto -ffunction-sections \
+	    -DPBKDF2_SHA256=mrd_login_pbkdf2_sha256_v1 \
+	    -Dcrypto_verify_bytes=mrd_login_compare_v1 -c "$<" -o "$@"
+
+# Compiler-generated equality of public names/IDs needs memcmp on COFF.
+# Use SDK bytes, never for digest, derived key or whole verifier equality.
+$(MRD_LOGIN_LIB)/bytes.obj: sdk/src/bytes.c sdk/include/meridian/bytes.h \
+    sdk/include/meridian/abi.h $(RES_RULES) Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) --target=$(TARGET) $(CFLAGS) -fno-lto -ffunction-sections \
+	    -I"sdk/include" -Dmeridian_memcmp_v1=memcmp -c "$<" -o "$@"
+
+$(MRD_LOGIN_LIB)/liblogin_crypto_v1.a: $(addprefix $(MRD_LOGIN_LIB)/,sha256.obj crypto_verify_bytes.obj bytes.obj)
+	$(SDK_AR) rcsD "$@.tmp" $^
+	mv -f "$@.tmp" "$@"
+
+$(MRD_LOGIN_LIB)/liblogin_password.rlib: $(PASS_SRC)/lib.rs $(PASS_SRC)/crypto.rs \
+    $(PASS_SRC)/installed_v1.rs $(PASS_SRC)/installed_read.rs src/kernel/installed_login_files.h \
+    $(MRD_LOGIN_LIB)/liblogin_crypto_v1.a $(MRD_LOGIN_LIB)/liblogind.rlib $(MRD_LOGIN_LIB)/COPYRIGHT
+	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name login_password --cfg os_installed_login_vault \
+	    --extern first_account=$(MRD_LOGIN_LIB)/libfirst_account.rlib \
+	    --extern logind=$(MRD_LOGIN_LIB)/liblogind.rlib -L dependency=$(MRD_LOGIN_LIB) \
+	    -L native=$(MRD_LOGIN_LIB) "$<" -o "$@"
+else
+installed-login-password:
+	@echo "installed-login-password requires INSTALLED_LOGIN_FILES=1" >&2; exit 1
+endif
+
 # Trust for this isolated deployment is independent of the maintenance
 # catalog. Neither the medium nor the CPU can select it on its own.
 INSTALLED_TRUST_RDSEED ?= 0

@@ -9,6 +9,15 @@ mod crypto;
 #[cfg(os_ext4_login_slot)]
 pub mod offline_v1;
 
+#[cfg(all(os_installed_login_vault, os_ext4_login_slot))]
+compile_error!("installed record loans and offline writes are separate credential builds");
+
+#[cfg(os_installed_login_vault)]
+#[allow(unsafe_code)]
+mod installed_read;
+#[cfg(os_installed_login_vault)]
+pub mod installed_v1;
+
 use core::num::NonZeroU64 as Serial;
 use crypto::Scratch;
 use first_account::{Deployment, View, CATALOGUE};
