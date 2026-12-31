@@ -242,6 +242,8 @@ fn authority() -> Option<(Window, &'static Resident)> {
             id.binding,
         _ => return None,
     };
+    #[cfg(os_installed_verifier)]
+    if !session_v1::consistent(binding) { return None; }
     let alias = binding.terminal.get();
     if binding.service.get() != w.generation || binding.view != owner.scope.view ||
         alias == bound.key.get() || alias == bound.boot.terminal ||

@@ -175,6 +175,11 @@ impl Security {
             grant.objects.output == s.output && grant.objects.error == s.error
     }
 
+    #[cfg(os_installed_verifier)]
+    pub(super) fn keys(&self) -> Option<(u64,u64)> {
+        Some((self.scope.terminal,self.credentials?.1))
+    }
+
     pub(super) fn detach(&mut self) {
         let Some(w) = self.bound.take() else { return; };
         let Some((c,key)) = self.credentials else { invariant(); };

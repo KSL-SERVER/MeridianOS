@@ -33,5 +33,18 @@ pub struct Request {
 pub struct Answer { pub status: u64, pub value: u64, pub data: [u8; 64] }
 pub type Perform = unsafe extern "C" fn(*const Request) -> Answer;
 
+// Private process ledger -> resident owner. Neither this proof nor
+// any member of the original protected lease is accepted from logind.
+#[cfg(os_installed_verifier)]
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct LoginOpen {
+    pub init: Identity, pub worker: Identity,
+    pub input: u64, pub output: u64, pub error: u64, pub root: u64, pub home: u64,
+    pub terminal: u64, pub key: u64, pub alias: u64, pub deadline: u64, pub serial: u64,
+}
+#[cfg(os_installed_verifier)]
+const _: () = assert!(size_of::<LoginOpen>() == 272);
+
 const _: () = assert!(size_of::<Owner>() == 32 && size_of::<Epoch>() == 16 &&
     size_of::<Identity>() == 96 && size_of::<Request>() == 384 && size_of::<Answer>() == 80);

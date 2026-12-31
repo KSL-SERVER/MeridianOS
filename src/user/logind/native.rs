@@ -102,6 +102,8 @@ fn bootstrap(entry: &Entry, first: u64) -> Result<Handoff, u32> {
                 let handoff = Handoff::decode(&frame, hz).map_err(|_| FAILED)?;
                 if control(entry.handles.recv, 0)? { return Err(CANCELLED); }
                 if ticks(floor, 0)? >= end { return Err(CLOCK); }
+                #[cfg(os_installed_verifier)]
+                open(entry, end)?;
                 return Ok(handoff);
             }
             (s, 0) if s == native::AGAIN as u64 => {
@@ -121,6 +123,22 @@ fn bootstrap(entry: &Entry, first: u64) -> Result<Handoff, u32> {
     }
 }
 
+// One private command to the assigned kernel endpoint, never stdout
+// text or a control message. No bearer, handle or challenge in the ACK.
+// A missing/partial/ambiguous reply consumes this attempt. No retries.
+#[cfg(os_installed_verifier)]
+fn open(entry: &Entry, end: u64) -> Result<(), u32> {
+    let command = b"auth-v1\0";
+    let reply = call(native::WRITE, entry.handles.output, command.as_ptr() as u64, 8, end);
+    match (reply.status, reply.value) {
+        (0, 8) => Ok(()),
+        (s, 0) if s == native::TIMEOUT as u64 => Err(CLOCK),
+        (s, 0) if s == native::CANCELLED as u64 => Err(CANCELLED),
+        (s, 0) if s != 0 && s <= native::RETRY as u64 => Err(PROVIDER),
+        _ => Err(FAILED),
+    }
+}
+
 fn run(entry: &Entry, operations: u64) -> Result<(), u32> {
     let recv = entry.handles.recv;
     if control(recv, 0)? {
@@ -137,9 +155,9 @@ fn run(entry: &Entry, operations: u64) -> Result<(), u32> {
     }
     let handoff = bootstrap(entry, floor)?;
 
-    // D-028 grants no installed login authority. A future trusted runtime
-    // must supply the actual Installed assignment, not a callback address
-    // from the caller. The broker alone can commit ready-v1 during open.
+    // Acknowledging a pre-READY channel is not an Installed broker.
+    // No capture, cleanup or session interface is supplied yet. Exit
+    // without READY; the original owner is detached with this worker.
     let mut service = Service::open_installed(None, handoff.binding().tick_hz.get()).map_err(|_| PROVIDER)?;
     let mut pending = false;
     let result = loop {

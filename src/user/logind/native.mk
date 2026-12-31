@@ -26,9 +26,18 @@ $(LOGIN_OUT)/liblogind.rlib: $(LOGIN_SRC)/lib.rs $(LOGIN_SRC)/bootstrap_v1.rs $(
 	$(RUSTC) $(LOGIN_LIB) --crate-name=logind --extern first_account=$(LOGIN_OUT)/libfirst_account.rlib \
 	    "$<" -o "$@"
 
-$(LOGIN_OUT)/native.o: $(LOGIN_SRC)/native.rs $(LOGIN_LIBS) $(SDK_BYTES_RUST) \
+# Changing deployment profiles in one build directory must not leave
+# an old logind in the five program pins (in either direction).
+.PHONY: logind-profile-force
+$(LOGIN_OUT)/profile: logind-profile-force
+	@mkdir -p "$(@D)"
+	@printf '%s\n' '$(if $(filter 1,$(INSTALLED_LOGIN_WORKER)),verifier,basic)' > "$@.tmp"; \
+	    if cmp -s "$@.tmp" "$@"; then rm "$@.tmp"; else mv "$@.tmp" "$@"; fi
+
+$(LOGIN_OUT)/native.o: $(LOGIN_SRC)/native.rs $(LOGIN_LIBS) $(SDK_BYTES_RUST) $(LOGIN_OUT)/profile \
                        $(LOGIN_TARGET)/rustc.rsp $(LOGIN_SRC)/native.mk Makefile
 	$(RUSTC) @"$(LOGIN_TARGET)/rustc.rsp" $(LOGIN_RUST) --crate-name=logind_process \
+	    $(if $(filter 1,$(INSTALLED_LOGIN_WORKER)),--cfg os_installed_verifier) \
 	    --extern logind=$(LOGIN_OUT)/liblogind.rlib -L dependency=$(LOGIN_OUT) "$<" -o "$@"
 
 $(LOGIN_OUT)/bytes.o: sdk/src/bytes.c

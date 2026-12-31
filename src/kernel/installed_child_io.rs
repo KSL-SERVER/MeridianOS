@@ -10,6 +10,11 @@ use crate::installed_mount_trace as trace;
 mod ipc;
 #[path = "installed_loan_wait.rs"]
 mod loan;
+#[cfg(os_installed_verifier)]
+#[path = "installed_login_open.rs"]
+mod opening;
+#[cfg(os_installed_verifier)]
+use opening::Admission;
 fn failed() -> ! { invariant() }
 
 const BIND: u32 = 0;
@@ -90,6 +95,10 @@ fn wait_key(caller: usize) -> *const c_void {
     QUEUES.as_ptr().wrapping_add(caller).cast()
 }
 impl Exchange {
+    fn login_open(&self) -> bool {
+        cfg!(os_installed_verifier) && self.n == 2 && self.offer.op == wire::WRITE
+    }
+
     fn login_read(&self) -> bool {
         cfg!(all(os_installed_login_files, os_native_streams)) &&
             self.n == 2 && self.offer.op == wire::READ
@@ -114,7 +123,9 @@ impl Exchange {
             if self.caller == 1 && matches!(self.offer.op,BIND | wire::READ) { trace::checked(now,self.turn); }
             if now >= self.deadline { return Err(wire::TIMEOUT); }
         }
-        if self.offer.op != wire::SEND && !self.output(space,0,ptr::null()) { return Err(wire::RANGE); }
+        if self.offer.op != wire::SEND && !self.login_open() && !self.output(space,0,ptr::null()) {
+            return Err(wire::RANGE);
+        }
         Ok(space)
     }
 
@@ -155,6 +166,8 @@ pub(super) struct State {
     login_end: u64,
     #[cfg(all(os_installed_login_files, os_native_streams))]
     assigned: bool,
+    #[cfg(os_installed_verifier)]
+    admission: Option<Admission>,
     drain: loan::Wait,
     seq: u64, selected: Option<usize>, slots: [Option<Exchange>; 4],
     attempted: [bool; 2], bound: [bool; 2], login: Option<ipc::Pipes>,
@@ -167,6 +180,8 @@ impl State {
         login_end: 0,
         #[cfg(all(os_installed_login_files, os_native_streams))]
         assigned: false,
+        #[cfg(os_installed_verifier)]
+        admission: None,
         drain: loan::Wait::EMPTY, seq: 0, selected: None, slots: [None;4], attempted: [false;2], bound: [false;2], login: None,
     };
     pub(super) fn before_loan(&mut self, t: Ticket, m: &Member, jobs: &[Option<Grant>;3]) {
@@ -204,7 +219,11 @@ impl State {
         Ok(())
     }
     pub(super) fn rollback(&mut self, n: usize) {
-        if n == 2 { self.login = None; }
+        if n == 2 {
+            self.login = None;
+            #[cfg(os_installed_verifier)]
+            { self.admission = None; }
+        }
     }
     fn login_signal(&mut self, stop: bool) -> Result<&mut ipc::Signal,u32> {
         let pipes = self.login.as_mut().ok_or(DENIED)?;
@@ -285,7 +304,7 @@ impl Assignment {
     // The original five-second init receive bounds the handoff even
     // when the worker supplies a later deadline. Neither operation is
     // consumed here. Init may not yet have returned from the spawn.
-    fn waiting(s: &mut Store, grant: &Grant) -> Result<u64,u32> {
+    fn parent_wait(s: &Store, grant: &Grant) -> Result<Exchange,u32> {
         let wait = s.first.workers.io.slots[0].ok_or(wire::AGAIN)?;
         let r = &wait.offer;
         if wait.caller != 0 || wait.n != 2 || r.current != grant.init.into() ||
@@ -295,6 +314,12 @@ impl Assignment {
            wait.reply.is_some_and(|a| !wait.sleeping || a.status != u64::from(wire::AGAIN)) {
             return Err(DENIED);
         }
+        Ok(wait)
+    }
+
+    fn waiting(s: &mut Store, grant: &Grant) -> Result<u64,u32> {
+        let wait = Self::parent_wait(s,grant)?;
+        let r = &wait.offer;
         wait.check(s)?;
         // A failed output or delayed VFS loan cannot splice in a new
         // parent wait, even one carrying the same absolute deadline.
@@ -366,6 +391,8 @@ impl Assignment {
         if !x.output(space,184,data.as_ptr()) { return Err(wire::RANGE); }
         s.first.workers.io.assigned = true;
         s.first.workers.io.login_end = a.end;
+        #[cfg(os_installed_verifier)]
+        { s.first.workers.io.admission = Some(Admission::new(a,x.deadline)); }
         Ok(184)
     }
 }
@@ -377,6 +404,9 @@ fn control(s: &mut Store, x: Exchange) -> wire::Reply {
     let sending = x.offer.op == wire::SEND;
     #[cfg(all(os_installed_login_files, os_native_streams))]
     if sending && x.caller == 3 {
+        // AUTH-OPEN only establishes a correlation. No complete
+        // protected broker is available in the verifier profile yet.
+        if cfg!(os_installed_verifier) { return err(DENIED); }
         // A bare SEND cannot substitute for the same worker's handoff.
         let w = &s.first.workers;
         let Some(grant) = w.jobs[2] else { return err(DENIED); };
@@ -461,7 +491,7 @@ pub(super) fn poll() {
                 slot.turn.select(turn);
             }
             // Init may be the first to poll. That does not confer BIND.
-            if x.n == 2 && !x.login_read() {
+            if x.n == 2 && !x.login_read() && !x.login_open() {
                 let r = control(s,x);
                 s.first.workers.io.reply(x,r);
             } else if x.caller == 0 && io.bound.get(x.n) == Some(&false) {
@@ -477,7 +507,10 @@ pub(super) fn poll() {
     let ordinary = loan.is_none();
     #[cfg(not(all(os_installed_login_files, os_native_streams)))]
     let ordinary = true;
-    let delivered = ordinary && unsafe { os_boot_storage_step_v1() };
+    #[cfg(os_installed_verifier)]
+    let opening = selected.filter(Exchange::login_open).map(Admission::probe);
+    let delivered = ordinary && !selected.is_some_and(|x| x.login_open()) &&
+        unsafe { os_boot_storage_step_v1() };
     if selected.is_none() && !sleeping { return; }
     let Some(mut g) = Guard::enter() else { invariant(); };
     if !g.supervisor { invariant(); }
@@ -485,6 +518,11 @@ pub(super) fn poll() {
     #[cfg(all(os_installed_login_files, os_native_streams))]
     if let (Some(x),Some(loan)) = (selected,loan) {
         let reply = Assignment::finish(s,x,loan).map_or_else(err,ok);
+        s.first.workers.io.reply(x,reply);
+    }
+    #[cfg(os_installed_verifier)]
+    if let (Some(x),Some(result)) = (selected,opening) {
+        let reply = Admission::finish(s,x,result).map_or_else(err,ok);
         s.first.workers.io.reply(x,reply);
     }
     if let Some(x) = &selected { complete_poll(s,*x,delivered); }
@@ -583,6 +621,19 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
         let Some(done) = g.store().first.workers.io.slots.get_mut(caller).and_then(Option::take)
             else { invariant(); };
         if done.offer.serial != serial { invariant(); }
+        #[cfg(os_installed_verifier)]
+        if x.login_read() && (rc != crate::PARK_WAKE ||
+            done.reply.is_none_or(|r| r.status != 0 || r.value != 184)) {
+            // A copied frame is spent, but not delivered, on a lost
+            // receipt. Do not leave it usable to enroll the worker.
+            g.store().first.workers.io.admission = None;
+        }
+        #[cfg(os_installed_verifier)]
+        if x.login_open() {
+            let r = if rc == crate::PARK_WAKE { done.reply.unwrap_or_else(|| err(DENIED)) }
+                    else { err(wire::CANCELLED) };
+            return Admission::receive(g,serial,r);
+        }
         if rc != crate::PARK_WAKE {
             if caller != 0 { g.store().first.workers.io.drain.retire(n); }
             return err(wire::CANCELLED);
@@ -640,6 +691,10 @@ pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Rep
                 return ok(basic | (1<<wire::READ));
             }
             return ok(if n == 2 { basic } else { basic | (1<<wire::READ) });
+        }
+        #[cfg(os_installed_verifier)]
+        wire::WRITE if n == 2 && plan.subject == grant.local.output => {
+            return Admission::request(g,grant,space,plan);
         }
         wire::WRITE if plan.subject == grant.local.error => {
             let Some(write) = g.store().first.workers.source.and_then(|s| s.write)

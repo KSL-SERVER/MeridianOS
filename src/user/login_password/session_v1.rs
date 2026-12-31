@@ -4,7 +4,7 @@ use super::{access, authority, guarded, live, matches_challenge, os_scheduler_in
     os_scheduler_service_context_v1, os_thread_can_park_v1, os_ticks,
     retire, revoke, run, verifier_v1, AttemptId, Capture, Challenge, Owner, Result, Serial, Slot,
     SourceV1, Stage, Terminal, Unavailable, Window, Worker, BOUND, DETACHED, OWNER};
-use super::super::{Approval, Digest};
+use super::super::{values::LoginOpen, Approval, Digest};
 use core::{mem::size_of, ptr, sync::atomic::Ordering};
 
 /// Independent, explicit authorization of the pinned ordinary identity
@@ -34,6 +34,86 @@ pub unsafe trait SessionV1: SourceV1 {
 }
 
 static ISSUER: Slot<&'static dyn SessionV1> = Slot::empty();
+
+// Private, single-boot pre-READY enrollment. The resident credentials
+// table and installed session issuer must have been registered together.
+// There is no new provider or user-selectable binding here.
+static OPEN: Slot<logind::Binding> = Slot::empty();
+extern "C" {
+    fn os_console_current_v1(init: &super::Identity, terminal: u64, worker: &super::Identity) -> bool;
+}
+
+fn eligible(p: &LoginOpen) -> Option<logind::Binding> {
+    let owner = OWNER.get()?;
+    let lease = BOUND.get()?;
+    let b = &lease.boot;
+    let issuer = *ISSUER.get()?;
+    let source = super::source()?;
+    if !ptr::addr_eq(issuer,source) || !ptr::addr_eq(issuer,owner.registration.source) ||
+       !live() || DETACHED.load(Ordering::Acquire) || OPEN.get().is_some() ||
+       p.serial == 0 || p.deadline == u64::MAX || p.deadline <= unsafe { os_ticks() } ||
+       p.init != b.init || lease.worker != Worker::Bound(p.worker) ||
+       p.key != lease.key.get() || p.terminal != b.terminal ||
+       p.input != b.input || p.output != b.output || p.error != b.error ||
+       p.root != b.root || p.home != b.home ||
+       p.alias == p.key || p.alias == p.terminal || p.alias <= b.error ||
+       p.alias >= p.worker.generation || !owner.current(lease) ||
+       !unsafe { super::os_scheduler_process_live_v1(p.init.owner.task) &&
+                 super::os_scheduler_process_live_v1(p.worker.owner.task) &&
+                 os_console_current_v1(&p.init,p.terminal,&p.worker) } ||
+       !owner.current(lease) || !live() || DETACHED.load(Ordering::Acquire) ||
+       !unsafe { super::os_scheduler_process_live_v1(p.init.owner.task) &&
+                 super::os_scheduler_process_live_v1(p.worker.owner.task) } ||
+       unsafe { os_ticks() } >= p.deadline { return None; }
+    Some(logind::Binding { service: Serial::new(p.worker.generation)?,
+        terminal: Serial::new(p.alias)?, view: owner.scope.view,
+        tick_hz: core::num::NonZeroU32::new(unsafe { super::os_process_tick_hz_v1 })? })
+}
+
+// The console calls without a process guard. No side effect to lose on
+// a failed receipt: in particular no reservation, input or verifier job.
+#[no_mangle]
+extern "C" fn os_installed_login_probe_v1(proof: Option<&LoginOpen>) -> bool {
+    (unsafe { os_scheduler_service_context_v1() }) && guarded(|| {
+        if !unsafe { os_scheduler_installed_console_v1() } { return None; }
+        eligible(proof?)
+    }).is_some()
+}
+
+// Only after the console rechecked the original ticket and the actual
+// worker received its exact successful reply under one guard.
+#[no_mangle]
+extern "C" fn os_installed_login_ack_v1(proof: Option<&LoginOpen>) -> bool {
+    let Some(p) = proof else { return false; };
+    if !unsafe { os_thread_can_park_v1() && super::os_thread_current_v1() == p.worker.owner.task }
+        { return false; }
+    let Some(binding) = eligible(p) else { return false; };
+    // Final decision before publication, no callbacks after it. A failed
+    // ACK must never leave a binding retrievable by a later caller.
+    live() && !DETACHED.load(Ordering::Acquire) && unsafe { os_ticks() } < p.deadline &&
+        OPEN.put(binding).is_some()
+}
+
+/// Only a correlation for the resident owner under its existing hold.
+/// The deadline bounds the handoff, not the lifetime of later logins.
+/// No capability, authentication, READY or session is conveyed here.
+pub fn channel() -> Option<logind::Binding> {
+    if !unsafe { os_thread_can_park_v1() } { return None; }
+    let c = *OPEN.get()?;
+    let l = BOUND.get()?;
+    let Worker::Bound(w) = l.worker else { return None; };
+    (live() && !DETACHED.load(Ordering::Acquire) &&
+        unsafe { super::os_scheduler_process_live_v1(l.boot.init.owner.task) &&
+                 super::os_scheduler_process_live_v1(w.owner.task) }).then_some(c)
+}
+
+// Independent privileged issuers do not manufacture an enrollment.
+// Once the actual task has enrolled, no other in-range alias can be
+// substituted. This is a restriction only, never a source of permission.
+pub(super) fn consistent(binding: logind::Binding) -> bool {
+    OPEN.get().is_none() || channel() == Some(binding)
+}
+
 const ZERO: Owner = Owner { pid: 0, task: 0, space: 0, principal: 0 };
 
 // Exact layout of the installed-only kernel callback table. The terminal

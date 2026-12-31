@@ -349,13 +349,27 @@ pub(super) fn committed_login(grant: &Grant) -> bool {
 // only the permanent issuer, never derive authority from the wire frame.
 #[cfg(all(os_installed_login_files, os_native_streams))]
 pub(super) fn starting_login(grant: &Grant, executing: bool) -> Option<u64> {
+    starting(grant,executing,|g| Some(g.terminal_label))
+}
+
+#[cfg(os_installed_verifier)]
+pub(super) fn opening(grant: &Grant, executing: bool) -> Option<(u64,u64,u64)> {
+    starting(grant,executing,|g| {
+        let (terminal,key) = g.security.keys()?;
+        Some((g.terminal_label,terminal,key))
+    })
+}
+
+#[cfg(all(os_installed_login_files, os_native_streams))]
+fn starting<T>(grant: &Grant, executing: bool, f: impl FnOnce(&Group)->Option<T>) -> Option<T> {
     access(None, |b| {
         if !b.installed || !b.frozen || !b.attempted || b.status != STARTING ||
             b.terminal.is_none() || b.credentials.is_none() { return None; }
         let j = b.job(2)?;
         if !j.committed || j.grant != *grant || (executing && !j.task.executing()) { return None; }
         let g = b.group.as_ref()?;
-        (g.issued == 3 && g.control.starting()).then_some(g.terminal_label)
+        if g.issued != 3 || !g.control.starting() { return None; }
+        f(g)
     })
 }
 
