@@ -134,6 +134,24 @@ pub(super) fn consistent(binding: logind::Binding) -> bool {
     OPEN.get().is_none() || channel() == Some(binding)
 }
 
+// A live correlation never implies readiness. Only the process ledger
+// may authenticate the executing or parked worker and actual delivery
+// of group READY. Never reuse the bootstrap deadline for a login.
+pub(super) fn original(p: &LoginOpen) -> bool {
+    OPEN.get().is_some_and(|o| o.proof == *p) && !CLOSED.load(Ordering::Acquire)
+}
+pub(super) fn close(p: &LoginOpen) -> Option<()> {
+    if !unsafe { os_scheduler_installed_console_v1() } || !original(p) { return None; }
+    CLOSED.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).ok().map(|_| ())
+}
+pub(super) fn enrollment(p: &LoginOpen, startup: bool) -> Option<logind::Binding> {
+    let original = OPEN.get()?;
+    if *p != original.proof || channel()? != original.binding ||
+        !OWNER.get()?.current(BOUND.get()?) ||
+        (startup && eligible(p)? != original.binding) { return None; }
+    channel()
+}
+
 const ZERO: Owner = Owner { pid: 0, task: 0, space: 0, principal: 0 };
 
 // Exact layout of the installed-only kernel callback table. The terminal
@@ -200,7 +218,7 @@ pub(super) struct Transfer {
 #[derive(Clone, Copy)]
 struct Ticket { id: AttemptId, t: Transfer }
 
-fn terminal() -> Option<Terminal> {
+pub(super) fn terminal() -> Option<Terminal> {
     let l = BOUND.get()?;
     let Worker::Bound(logind) = l.worker else { return None; };
     let b = &l.boot;

@@ -2,6 +2,8 @@
 // supplies only an opcode. All identity, authority and timing come from the original
 // assignment, resident group and still parked parent; none from bytes.
 use super::*;
+#[path = "installed_login_runtime.rs"]
+mod runtime;
 
 extern "C" {
     fn os_installed_login_probe_v1(proof: &LoginOpen) -> bool;
@@ -16,11 +18,11 @@ const DROP: [u8;8] = *b"drop-v1\0";
 enum Phase { New, Opening, Linked(u64), Closing(u64) }
 
 pub(super) struct Admission {
-    assigned: Assignment, requested: u64, phase: Phase, reply: Option<LoginOpen>,
+    assigned: Assignment, requested: u64, phase: Phase, reply: Option<LoginOpen>, running: Option<LoginOpen>,
 }
 impl Admission {
     pub(super) fn new(assigned: Assignment, requested: u64) -> Self {
-        Self { assigned, requested, phase: Phase::New, reply: None }
+        Self { assigned, requested, phase: Phase::New, reply: None, running: None }
     }
 
     // Kernel grant, storage pair and terminal must be the ones present

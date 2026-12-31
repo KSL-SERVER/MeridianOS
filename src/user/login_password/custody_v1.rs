@@ -13,6 +13,9 @@ pub mod verifier_v1;
 #[cfg(os_installed_verifier)]
 #[path = "session_v1.rs"]
 pub mod session_v1;
+#[cfg(os_installed_verifier)]
+#[path = "runtime_v1.rs"]
+pub mod runtime_v1;
 
 /// Only the real, already supervised service may collect. Before calling
 /// capture the trusted dispatcher reserves the original request and deadline.
@@ -132,6 +135,8 @@ enum Stage {
     Redeemed,
 }
 struct Inbox {
+    #[cfg(os_installed_verifier)]
+    route: runtime_v1::Route,
     id: Option<AttemptId>, stage: Stage,
     #[cfg(os_installed_verifier)]
     transfer: Option<session_v1::Transfer>,
@@ -149,6 +154,8 @@ struct Cell(UnsafeCell<Inbox>);
 unsafe impl Sync for Cell {}
 static BUSY: AtomicBool = AtomicBool::new(false);
 static INBOX: Cell = Cell(UnsafeCell::new(Inbox {
+    #[cfg(os_installed_verifier)]
+    route: runtime_v1::Route::EMPTY,
     #[cfg(os_installed_verifier)]
     transfer: None,
     #[cfg(os_installed_verifier)]

@@ -80,6 +80,12 @@ void os_console_detach_v1(const struct os_init_identity_v1 *, uint64_t,
                           const struct os_init_identity_v1 *logind);
 void os_console_release_v1(const struct os_init_identity_v1 *, uint64_t);
 
+/* Explicit verifier only. Under the original guard: actual worker
+ * samples 0 invalid, 1 idle, 2 waiting, 3 complete; only the permanent
+ * console can isolate an unclaimed prompt and confirm it was cleared. */
+uint32_t os_console_input_state_v1(const struct os_console_lease_v1 *);
+bool os_console_quiesce_v1(const struct os_console_lease_v1 *);
+
 /* Trusted broker for the actual logind task, not user pointers. begin
  * explicitly arms a fresh finite attempt. capture: 0 waiting, 1..23 name
  * length, UINT32_MAX error. Name tail always zero. No secret read API. */

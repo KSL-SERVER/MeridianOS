@@ -95,6 +95,11 @@ pub(super) fn invalidate(request: Option<Request>) {
     });
     if unsafe { os_thread_can_park_v1() } { cancel(); } else { guarded(cancel); }
 }
+// A canceled job is not an empty station until its worker has really
+// left and the permanent poll has released its payload.
+pub(super) fn vacant() -> bool {
+    access(|s| (s.id.is_none() && s.phase == Phase::Idle).then_some(())).is_some()
+}
 pub(super) fn reserved(id: AttemptId) -> bool { access(|s| s.active(id).then_some(())).is_some() }
 
 fn console() -> bool { unsafe { os_scheduler_service_context_v1() } }

@@ -423,3 +423,24 @@ pub extern "C" fn os_process_boot_authority_v1() -> bool {
     }
     console(false, |b| { b.installed = true; true })
 }
+
+// Distinguish a queued READY (no collection yet) from actual supervisor
+// receipt and orderly shutdown. The process ledger independently checks
+// the original grant, mapping, mounted pair and init's child receipts.
+#[cfg(os_installed_verifier)]
+pub(super) fn runtime(grant: &Grant,p: &LoginOpen,executing: bool,closing: bool) -> Option<bool> {
+    access(None, |b| {
+        if !b.installed || !b.frozen || !b.attempted { return None; }
+        let j = b.job(2)?;
+        if !j.committed || j.grant != *grant || (executing && !j.task.executing()) { return None; }
+        let g = b.group.as_ref()?;
+        if g.issued != 3 || g.terminal_label != p.alias ||
+            g.security.keys()? != (p.terminal,p.key) { return None; }
+        match b.status {
+            STARTING | READY | STOPPING if closing => Some(true),
+            STARTING => Some(false),
+            READY if g.control.running() => Some(true),
+            _ => None,
+        }
+    })
+}

@@ -498,3 +498,36 @@ fn published(g: &mut Guard, index: usize, expected: &Binding, streams: Lease) ->
     t.generation == b.pty && !t.master.is_null() && !t.slave.is_null() &&
         authorized(g, m) && b.login.timely()
 }
+
+// Private resident poll. A surviving session must still have its own
+// live, authorized leader; the old password deadline does not cap it.
+// A zero query is exclusively a drain fence for this single terminal.
+#[cfg(os_installed_verifier)]
+#[no_mangle]
+extern "C" fn os_process_login_observe_v1(id: u64) -> bool {
+    let Some(mut g) = Guard::enter() else { return false; };
+    if !g.supervisor { return false; }
+    let s = g.store();
+    let state = &s.sessions.installed;
+    if !state.synchronous || state.source.is_none() ||
+        state.pending.is_some() || state.staged.is_some() { return false; }
+    if id == 0 {
+        return state.live.is_none() && s.slots.iter().all(|r| !r.shell) &&
+            s.sessions.slots.iter().all(|m| m.original.session == 0) &&
+            s.sessions.terminals.iter().all(Option::is_none);
+    }
+    let Some(b) = state.live.filter(|b| b.login.grant.session == id) else { return false; };
+    let leader = Owner { pid:b.leader.pid, task:b.leader.task,
+                         space:b.leader.space, principal:b.leader.principal };
+    extern "C" { fn os_ipc_installed_live_v1(principal: u64) -> bool; }
+    let Some(index) = s.slots.iter().position(|r| r.shell && r.reason == NO_RETURN &&
+        r.parent == SUPERVISOR && r.native_bytes != 0 && Owner::of(r) == leader &&
+        unsafe { super::os_scheduler_process_live_v1(r.task) && os_ipc_installed_live_v1(r.principal) })
+        else { return false; };
+    let Some(&member) = s.sessions.slots.get(index) else { return false; };
+    // Later CLOSEs may narrow the member's directions. The original
+    // terminal, however, must still be intact on the ledger.
+    let Some(t) = s.sessions.terminal(id) else { return false; };
+    t.generation == b.pty && !t.master.is_null() && !t.slave.is_null() &&
+        member.own == leader && member.leader == member.own && authorized(&mut g, member)
+}

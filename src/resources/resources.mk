@@ -553,7 +553,7 @@ ifeq ($(INSTALLED_LOGIN_FILES)$(PROTECTED_CONSOLE),11)
 $(MRD_BOOT)/protected-console.obj: private RUST_KERNEL_FLAGS += --cfg os_installed_login_files
 installed-login-owner: $(MRD_LOGIN_LIB)/liblogin_owner.rlib
 $(MRD_LOGIN_LIB)/liblogin_owner.rlib: $(PASS_SRC)/resident_v1.rs $(PASS_SRC)/custody_v1.rs \
-    $(if $(filter 1,$(INSTALLED_LOGIN_WORKER)),$(PASS_SRC)/verifier_v1.rs $(PASS_SRC)/session_v1.rs) \
+    $(if $(filter 1,$(INSTALLED_LOGIN_WORKER)),$(PASS_SRC)/verifier_v1.rs $(PASS_SRC)/session_v1.rs $(PASS_SRC)/runtime_v1.rs) \
     src/kernel/init_values.rs src/kernel/installed_authority.h src/kernel/installed_session.h \
     src/kernel/protected_console.h $(MRD_LOGIN_LIB)/liblogin_password.rlib $(MRD_BOOT_CODEC) $(RES_RULES)
 	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name login_owner \
@@ -572,7 +572,8 @@ ifeq ($(INSTALLED_LOGIN_WORKER),1)
 # only in this explicit deployment. No registration or approval is implied.
 $(MRD_BOOT)/scheduler.obj $(MRD_BOOT)/main.obj: private CFLAGS += -DOS_INSTALLED_VERIFIER=1
 $(MRD_BOOT)/process.obj $(MRD_BOOT)/space.obj: private MRD_INIT_RUST += --cfg os_installed_verifier
-$(MRD_BOOT)/process.obj: src/kernel/installed_login_open.rs
+$(MRD_BOOT)/protected-console.obj: private RUST_KERNEL_FLAGS += --cfg os_installed_verifier
+$(MRD_BOOT)/process.obj: src/kernel/installed_login_open.rs src/kernel/installed_login_runtime.rs
 $(MRD_BOOT)/space.obj: src/kernel/native_stream_io.rs
 MRD_BOOT_SYSTEM += $(addprefix $(MRD_LOGIN_LIB)/,liblogin_owner.rlib liblogin_password.rlib liblogind.rlib libfirst_account.rlib)
 endif

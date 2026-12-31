@@ -351,6 +351,40 @@ pub extern "C" fn os_console_release_v1(init: Option<&Identity>, term: u64) {
 
 fn interval() -> u64 { 30 * u64::from(unsafe { os_process_tick_hz_v1 }) }
 
+// Do not create a verifier on every empty key poll. Only the real
+// worker sees this coarse level; neither the field being edited nor its
+// length leaves the console. A later capture still checks its own grant.
+#[cfg(os_installed_verifier)]
+#[no_mangle]
+pub extern "C" fn os_console_input_state_v1(lease: Option<&Lease>) -> u32 {
+    guarded(|s| {
+        let lease = lease?;
+        if lease != &s.binding.lease || lease.logind.owner.task != unsafe { os_thread_current_v1() } ||
+            !s.check() || !s.worker(lease) { return None; }
+        match s.phase {
+            Idle => Some(1),
+            Name | Secret => Some(2),
+            Ready => Some(3),
+            _ => None,
+        }
+    }).unwrap_or(0)
+}
+
+// Before collecting a new request, or on orderly STOP. Do not let a
+// lost capture, partially edited line or unconfirmed PTY cross this fence.
+#[cfg(os_installed_verifier)]
+#[no_mangle]
+pub extern "C" fn os_console_quiesce_v1(lease: Option<&Lease>) -> bool {
+    guarded(|s| {
+        if !s.owner() || lease? != &s.binding.lease || !s.check() ||
+            !matches!(s.phase, Idle | Name | Secret | Ready) || s.binding.request != 0 {
+            return None;
+        }
+        s.retire(Idle);
+        (s.phase == Idle && s.check()).then_some(())
+    }).is_some()
+}
+
 #[no_mangle]
 pub extern "C" fn os_console_begin_v1(lease: Option<&Lease>) -> bool {
     guarded(|s| {

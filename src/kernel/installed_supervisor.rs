@@ -20,6 +20,10 @@ impl Control {
     pub(super) fn starting(&self) -> bool {
         self.pipes.ready.open_for_send() && self.pipes.stop.open_for_send()
     }
+    #[cfg(os_installed_verifier)]
+    pub(super) fn running(&self) -> bool {
+        self.pipes.ready.delivered() && self.pipes.stop.open_for_send()
+    }
     pub(super) fn connected(&self) -> bool {
         self.pipes.connected() && unsafe { os_ipc_installed_live_v1(self.manager.0) }
     }

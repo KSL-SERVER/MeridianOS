@@ -95,13 +95,16 @@ fn wait_key(caller: usize) -> *const c_void {
     QUEUES.as_ptr().wrapping_add(caller).cast()
 }
 impl Exchange {
+    #[cfg(not(os_installed_verifier))]
+    fn runtime(&self) -> bool { false }
+
     fn login_open(&self) -> bool {
-        cfg!(os_installed_verifier) && self.n == 2 && self.offer.op == wire::WRITE
+        cfg!(os_installed_verifier) && self.n == 2 && self.offer.op == wire::WRITE && !self.runtime()
     }
 
     fn login_read(&self) -> bool {
         cfg!(all(os_installed_login_files, os_native_streams)) &&
-            self.n == 2 && self.offer.op == wire::READ
+            self.n == 2 && self.offer.op == wire::READ && !self.runtime()
     }
 
     fn check(&self, s: &mut Store) -> Result<Space,u32> {
@@ -123,7 +126,8 @@ impl Exchange {
             if self.caller == 1 && matches!(self.offer.op,BIND | wire::READ) { trace::checked(now,self.turn); }
             if now >= self.deadline { return Err(wire::TIMEOUT); }
         }
-        if self.offer.op != wire::SEND && !self.login_open() && !self.output(space,0,ptr::null()) {
+        let command = self.login_open() || (self.runtime() && self.offer.op == wire::WRITE);
+        if self.offer.op != wire::SEND && !command && !self.output(space,0,ptr::null()) {
             return Err(wire::RANGE);
         }
         Ok(space)
@@ -402,11 +406,10 @@ impl Assignment {
 fn control(s: &mut Store, x: Exchange) -> wire::Reply {
     let space = match x.check(s) { Ok(v) => v, Err(e) => return err(e) };
     let sending = x.offer.op == wire::SEND;
+    #[cfg(os_installed_verifier)]
+    let mut provision = None;
     #[cfg(all(os_installed_login_files, os_native_streams))]
     if sending && x.caller == 3 {
-        // AUTH-OPEN only establishes a correlation. No complete
-        // protected broker is available in the verifier profile yet.
-        if cfg!(os_installed_verifier) { return err(DENIED); }
         // A bare SEND cannot substitute for the same worker's handoff.
         let w = &s.first.workers;
         let Some(grant) = w.jobs[2] else { return err(DENIED); };
@@ -415,14 +418,22 @@ fn control(s: &mut Store, x: Exchange) -> wire::Reply {
         let end = w.io.login_end;
         if let Err(e) = Assignment::waiting(s,&grant) { return err(e); }
         if unsafe { os_ticks() } >= end { return err(wire::TIMEOUT); }
+        #[cfg(os_installed_verifier)]
+        {
+            // The original worker must also have a complete independent
+            // runtime. AUTH-OPEN alone still cannot admit a READY.
+            provision = Admission::supported(s,grant,false);
+            if provision.is_none() { return err(DENIED); }
+        }
     }
     let signal = match s.first.workers.io.login_signal(sending == (x.caller == 0)) {
         Ok(v) => v, Err(e) => return err(e),
     };
     if sending {
-        return match signal.send(x.capacity,x.offer.data) {
-            Ok(()) => ok(x.capacity.into()), Err(e) => err(e),
-        };
+        if let Err(e) = signal.send(x.capacity,x.offer.data) { return err(e); }
+        #[cfg(os_installed_verifier)]
+        if let Some(p) = provision { Admission::sent(s,p); }
+        return ok(x.capacity.into());
     }
     if signal.delivered() { return err(CLOSED); }
     if !signal.queued() { return err(wire::AGAIN); }
@@ -491,7 +502,7 @@ pub(super) fn poll() {
                 slot.turn.select(turn);
             }
             // Init may be the first to poll. That does not confer BIND.
-            if x.n == 2 && !x.login_read() && !x.login_open() {
+            if x.n == 2 && !x.login_read() && !x.login_open() && !x.runtime() {
                 let r = control(s,x);
                 s.first.workers.io.reply(x,r);
             } else if x.caller == 0 && io.bound.get(x.n) == Some(&false) {
@@ -509,7 +520,9 @@ pub(super) fn poll() {
     let ordinary = true;
     #[cfg(os_installed_verifier)]
     let opening = selected.filter(Exchange::login_open).map(Admission::probe);
-    let delivered = ordinary && !selected.is_some_and(|x| x.login_open()) &&
+    #[cfg(os_installed_verifier)]
+    let runtime = selected.filter(Exchange::runtime).map(Admission::drive);
+    let delivered = ordinary && !selected.is_some_and(|x| x.login_open() || x.runtime()) &&
         unsafe { os_boot_storage_step_v1() };
     if selected.is_none() && !sleeping { return; }
     let Some(mut g) = Guard::enter() else { invariant(); };
@@ -523,6 +536,11 @@ pub(super) fn poll() {
     #[cfg(os_installed_verifier)]
     if let (Some(x),Some(result)) = (selected,opening) {
         let reply = Admission::finish(s,x,result).map_or_else(err,ok);
+        s.first.workers.io.reply(x,reply);
+    }
+    #[cfg(os_installed_verifier)]
+    if let (Some(x),Some(result)) = (selected,runtime) {
+        let reply = Admission::complete(s,x,result).map_or_else(err,ok);
         s.first.workers.io.reply(x,reply);
     }
     if let Some(x) = &selected { complete_poll(s,*x,delivered); }
@@ -690,7 +708,18 @@ pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Rep
                authority::starting_login(&grant,true).is_some() {
                 return ok(basic | (1<<wire::READ));
             }
+            #[cfg(os_installed_verifier)]
+            if n == 2 && (Admission::running(g.store()).is_some() ||
+                          Admission::supported(g.store(),grant,true).is_some()) {
+                return ok(basic | (1<<wire::READ));
+            }
             return ok(if n == 2 { basic } else { basic | (1<<wire::READ) });
+        }
+        #[cfg(os_installed_verifier)]
+        wire::READ | wire::WRITE if n == 2 && Admission::running(g.store()).is_some() &&
+            ((plan.operation == wire::READ && plan.subject == grant.local.input) ||
+             (plan.operation == wire::WRITE && plan.subject == grant.local.output)) => {
+            return Admission::call(g,grant,space,plan);
         }
         #[cfg(os_installed_verifier)]
         wire::WRITE if n == 2 && plan.subject == grant.local.output => {
@@ -722,6 +751,8 @@ pub(crate) fn dispatch(g: &mut Guard, call: wire::Call, plan: Plan) -> wire::Rep
         wire::SEND if plan.subject == grant.local.send && plan.bytes == 8 && plan.deadline == 0 => {
             let Some(bytes) = read(space,plan.address,8) else { return err(wire::RANGE); };
             if bytes[..8] != *b"ready-v1" { return err(DENIED); }
+            #[cfg(os_installed_verifier)]
+            if n == 2 && Admission::supported(g.store(),grant,true).is_none() { return err(DENIED); }
             data = *b"ready-v1";
         }
         wire::RECV if plan.subject == grant.local.recv && plan.bytes == 64 => (),

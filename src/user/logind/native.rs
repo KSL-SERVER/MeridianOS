@@ -11,7 +11,9 @@ mod start;
 
 use core::mem::{offset_of, size_of};
 use core::num::NonZeroU32;
-use logind::{bootstrap_v1::{Handoff, BYTES}, Event, Service};
+use logind::bootstrap_v1::{Handoff, BYTES};
+#[cfg(not(os_installed_verifier))]
+use logind::{Event, Service};
 use native::{Call, Entry, Handles, Reply};
 
 const STOPPED: u32 = 0;
@@ -143,7 +145,7 @@ fn run(entry: &Entry, operations: u64) -> Result<(), u32> {
     if control(recv, 0)? {
         return Err(CANCELLED);
     }
-    let mut floor = ticks(0, u64::from(entry.tick_hz) * 30)?;
+    let floor = ticks(0, u64::from(entry.tick_hz) * 30)?;
 
     // No read on an ordinary PTY/child or without the private offer.
     // Operation bits alone never prove service identity or authorization.
@@ -153,48 +155,119 @@ fn run(entry: &Entry, operations: u64) -> Result<(), u32> {
         return Err(PROVIDER);
     }
     let (handoff, _end) = bootstrap(entry, floor)?;
+    #[cfg(os_installed_verifier)]
+    { installed(entry,handoff,_end,floor,operations) }
 
-    // Acknowledging a pre-READY channel is not an Installed broker.
-    // Abandon the acknowledged correlation once if no broker takes it.
-    // No new deadline, retries, READY, capture or session on this path.
-    let mut service = match Service::open_installed(None, handoff.binding().tick_hz.get()) {
-        Ok(service) => service,
-        Err(_) => {
-            #[cfg(os_installed_verifier)]
-            command(entry, _end, b"drop-v1\0").map_err(|_| CLEANUP)?;
-            return Err(PROVIDER);
-        }
-    };
-    let mut pending = false;
-    let result = loop {
-        match service.poll() {
-            Event::Stopped => return Ok(()),
-            Event::Failed => return Err(FAILED),
-            // Retry once after a finite park. If still unresolved, exit
-            // explicitly for broker-side quarantine and supervisor takeover.
-            Event::CleanupPending if pending => return Err(CLEANUP),
-            Event::CleanupPending => pending = true,
-            Event::Idle | Event::Checking | Event::Denied | Event::Active | Event::Ended => {
-                pending = false;
+    // No runtime is available in the basic deployment.
+    #[cfg(not(os_installed_verifier))]
+    {
+        let mut floor = floor;
+        let mut service = match Service::open_installed(None, handoff.binding().tick_hz.get()) {
+            Ok(service) => service,
+            Err(_) => {
+                return Err(PROVIDER);
             }
-        }
-        // Single consumer: park on init's stop channel for at most one
-        // tick between nonblocking polls. No second readiness notification.
-        let now = match ticks(floor, 1) {
-            Ok(t) => t,
-            Err(code) => break Err(code),
         };
-        floor = now + 1;
-        match control(recv, floor) {
-            Ok(false) => (),
-            Ok(true) => break Ok(()),
-            Err(code) => break Err(code),
+        let mut pending = false;
+        let result = loop {
+            match service.poll() {
+                Event::Stopped => return Ok(()),
+                Event::Failed => return Err(FAILED),
+                // Retry once after a finite park. If still unresolved, exit
+                // explicitly for broker-side quarantine and supervisor takeover.
+                Event::CleanupPending if pending => return Err(CLEANUP),
+                Event::CleanupPending => pending = true,
+                Event::Idle | Event::Checking | Event::Denied | Event::Active | Event::Ended => {
+                    pending = false;
+                }
+            }
+            // Single consumer: park on init's stop channel for at most one
+            // tick between nonblocking polls. No second readiness notification.
+            let now = match ticks(floor, 1) {
+                Ok(t) => t,
+                Err(code) => break Err(code),
+            };
+            floor = now + 1;
+            match control(recv, floor) {
+                Ok(false) => (),
+                Ok(true) => break Ok(()),
+                Err(code) => break Err(code),
+            }
+        };
+        match service.stop() {
+            Event::Stopped => result,
+            Event::CleanupPending => Err(CLEANUP),
+            _ => Err(FAILED),
         }
-    };
-    match service.stop() {
-        Event::Stopped => result,
-        Event::CleanupPending => Err(CLEANUP),
-        _ => Err(FAILED),
+    }
+}
+
+// The dedicated deployment uses an opaque broker: even subject and
+// challenge metadata remain in protected custody. No caller-selected
+// binding, function pointer or bearer is accepted. A second INFO can
+// advertise phase READ only after the one-shot startup READ was spent.
+#[cfg(os_installed_verifier)]
+fn installed(entry: &Entry, handoff: Handoff, end: u64, floor: u64,
+             operations: u64) -> Result<(),u32> {
+    let offer = call(native::INFO,0,0,0,0);
+    if offer.status != 0 || offer.value != operations {
+        command(entry,end,b"drop-v1\0").map_err(|_| CLEANUP)?;
+        return Err(PROVIDER);
+    }
+    let h = entry.handles;
+    if control(h.recv,0)? { return Err(CANCELLED); }
+    let start = ticks(floor,0)?;
+    if start >= end { return Err(CLOCK); }
+    let ready = call(native::SEND,h.send,b"ready-v1".as_ptr() as u64,8,0);
+    if (ready.status,ready.value) != (0,8) { return Err(PROVIDER); }
+
+    let hz = u64::from(handoff.binding().tick_hz.get());
+    let result = drive(entry,start,hz);
+    // Include an outstanding prompt even if no request was captured.
+    // Only explicit cleanup-pending replies may be retried, with a
+    // single fixed end. Every request parks on the permanent console.
+    let span = 5 * hz;
+    let mut floor = ticks(start,span).map_err(|_| CLEANUP)?;
+    let last = floor + span;
+    // A wedged clock or perpetually busy owner must not pin teardown.
+    for _ in 0..1024 {
+        let r = call(native::WRITE,h.output,b"quit-v1\0".as_ptr() as u64,8,last);
+        match (r.status,r.value) {
+            (0,8) => return result,
+            (s,0) if s == native::AGAIN as u64 => {
+                floor = ticks(floor,0).map_err(|_| CLEANUP)?;
+                if floor >= last { return Err(CLEANUP); }
+            }
+            _ => return Err(CLEANUP),
+        }
+    }
+    Err(CLEANUP)
+}
+
+#[cfg(os_installed_verifier)]
+fn drive(entry: &Entry, mut floor: u64, hz: u64) -> Result<(),u32> {
+    let h = entry.handles;
+    loop {
+        if control(h.recv,0)? { return Ok(()); }
+        let now = ticks(floor,30*hz)?;
+        let end = now + 30*hz;
+        let mut event = [0u8;8];
+        let r = call(native::READ,h.input,event.as_mut_ptr() as u64,8,end);
+        match (r.status,r.value,event) {
+            // No service input until actual supervisor delivery.
+            (s,0,_) if s == native::AGAIN as u64 => (),
+            (0,8,[1,1,0,0,0,0,0,0]) => (),
+            (0,8,[1,2,0,0,0,0,0,0]) => {
+                // An observed check is not an authorization. Request
+                // separate redemption on the original guarded endpoint.
+                if control(h.recv,0)? { return Ok(()); }
+                if ticks(now,0)? >= end { return Err(CLOCK); }
+                command(entry,end,b"join-v1\0")?;
+            }
+            _ => return Err(FAILED),
+        }
+        floor = ticks(now,1)? + 1;
+        if control(h.recv,floor)? { return Ok(()); }
     }
 }
 
