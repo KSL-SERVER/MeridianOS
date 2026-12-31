@@ -36,7 +36,8 @@ impl Scope {
         expected.validate(self.view).map_err(|_| Unavailable)?;
         let root = self.view.root;
         if !valid(&self.account, self.password) || self.account.home.attrs != DIRECTORY ||
-            self.records_sha256 == [0; 32] || self.records_sha256 == [0xff; 32] ||
+            crypto::equal(&self.records_sha256, &[0; 32]) ||
+            crypto::equal(&self.records_sha256, &[0xff; 32]) ||
             root.view_generation >= self.inventory || self.inventory >= root.mount_generation ||
             matches!(self.view.home, HomeLocation::Mounted(h) if h.mount_generation <= root.mount_generation)
         {
