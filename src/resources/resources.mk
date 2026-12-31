@@ -157,6 +157,15 @@ else ifneq ($(INSTALLED_MOUNT_PERIODIC_TRACE),0)
 $(error INSTALLED_MOUNT_PERIODIC_TRACE must be 0 or 1)
 endif
 
+INSTALLED_LOGIN_WORKER ?= 0
+ifeq ($(INSTALLED_LOGIN_WORKER),1)
+ifneq ($(INSTALLED_TRUST_RDSEED),1)
+$(error INSTALLED_LOGIN_WORKER=1 requires INSTALLED_TRUST_RDSEED=1)
+endif
+else ifneq ($(INSTALLED_LOGIN_WORKER),0)
+$(error INSTALLED_LOGIN_WORKER must be 0 or 1)
+endif
+
 INSTALLED_LOGIN_FILES ?= 0
 ifeq ($(INSTALLED_LOGIN_FILES),1)
 ifneq ($(INSTALLED_AUTHORITY),1)
@@ -170,8 +179,8 @@ endif
 # Build the Rust dependencies and vendor objects for the kernel calling ABI.
 .PHONY: installed-login-password
 ifeq ($(INSTALLED_LOGIN_FILES),1)
-MRD_LOGIN_LIB := $(BUILD)/installed-login-password
-MRD_LOGIN_RUST := --edition=2021 --target x86_64-unknown-uefi --crate-type=rlib \
+MRD_LOGIN_LIB := $(BUILD)/installed-login-password$(if $(filter 1,$(INSTALLED_LOGIN_WORKER)),-worker)
+MRD_LOGIN_RUST := $(if $(filter 1,$(INSTALLED_LOGIN_WORKER)),--cfg os_installed_verifier) --edition=2021 --target x86_64-unknown-uefi --crate-type=rlib \
     -D warnings -C panic=abort -C opt-level=2 -C no-redzone=yes \
     -C no-vectorize-loops -C no-vectorize-slp -C codegen-units=1
 installed-login-password: $(MRD_LOGIN_LIB)/liblogin_password.rlib $(MRD_LOGIN_LIB)/COPYRIGHT
@@ -544,6 +553,7 @@ ifeq ($(INSTALLED_LOGIN_FILES)$(PROTECTED_CONSOLE),11)
 $(MRD_BOOT)/protected-console.obj: private RUST_KERNEL_FLAGS += --cfg os_installed_login_files
 installed-login-owner: $(MRD_LOGIN_LIB)/liblogin_owner.rlib
 $(MRD_LOGIN_LIB)/liblogin_owner.rlib: $(PASS_SRC)/resident_v1.rs $(PASS_SRC)/custody_v1.rs \
+    $(if $(filter 1,$(INSTALLED_LOGIN_WORKER)),$(PASS_SRC)/verifier_v1.rs) \
     src/kernel/init_values.rs src/kernel/installed_authority.h src/kernel/installed_session.h \
     src/kernel/protected_console.h $(MRD_LOGIN_LIB)/liblogin_password.rlib $(MRD_BOOT_CODEC) $(RES_RULES)
 	$(RUSTC) $(MRD_LOGIN_RUST) --crate-name login_owner \
@@ -555,6 +565,14 @@ $(MRD_LOGIN_LIB)/liblogin_owner.rlib: $(PASS_SRC)/resident_v1.rs $(PASS_SRC)/cus
 else
 installed-login-owner:
 	@echo 'installed-login-owner requires INSTALLED_LOGIN_FILES=1 and PROTECTED_CONSOLE=1' >&2; exit 1
+endif
+
+ifeq ($(INSTALLED_LOGIN_WORKER),1)
+# Include the actual verifier, scheduler reservation and console rendezvous
+# only in this explicit deployment. No registration or approval is implied.
+$(MRD_BOOT)/scheduler.obj $(MRD_BOOT)/main.obj: private CFLAGS += -DOS_INSTALLED_VERIFIER=1
+$(MRD_BOOT)/process.obj: private MRD_INIT_RUST += --cfg os_installed_verifier
+MRD_BOOT_SYSTEM += $(addprefix $(MRD_LOGIN_LIB)/,liblogin_owner.rlib liblogin_password.rlib liblogind.rlib libfirst_account.rlib)
 endif
 
 # Only the template replaces the maintenance entry. Link the existing

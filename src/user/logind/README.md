@@ -46,4 +46,4 @@ rustc --edition=2021 --target=x86_64-unknown-none --crate-type=rlib -Dwarnings \
   src/user/logind/lib.rs -o build/native-logind/liblogind.rlib
 ```
 
-实际登录仍需上面的生产提供方。本库不参与内核、启动镜像或部署清单构建，不修改[路线图](../../../docs/roadmap.md)验收状态。
+实际登录仍需上面的生产提供方。普通构建不把本库链接进内核；[显式部署核验档](../../../docs/installed-system.md#受保护的专用核验线程)另编内核侧类型依赖，不启用固定 logind 的认证提供方，也不修改[路线图](../../../docs/roadmap.md)验收状态。

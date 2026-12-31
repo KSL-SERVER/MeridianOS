@@ -656,6 +656,48 @@ os_thread_id os_scheduler_native_start_v1(struct os_user_space_v1 space) {
 static struct thread *pending_init;
 static uint32_t pending_role;
 
+#if OS_INSTALLED_VERIFIER
+/* No callback, argument or process-selected task. Only the permanent
+ * console may spend one real stack reservation, under the guard that
+ * also publishes its private job. Never expose it to ordinary join. */
+extern void os_installed_verifier_entry_v1(void);
+static os_thread_id verifier;
+static void verifier_entry(void *unused) {
+    (void)unused;
+    os_installed_verifier_entry_v1();
+}
+
+static bool verifier_context(void) {
+    if (!os_arch_user_kernel_root_v1()) return false;
+    for (unsigned i = 0; i < OS_MUTEX_HELD_V1; ++i)
+        if (current->mutexes[i]) return false;
+    return true;
+}
+
+os_thread_id os_scheduler_verifier_start_v1(void) {
+    if (current != &systems[CONSOLE] || !os_thread_can_park_v1() || pending_init ||
+        verifier || !verifier_context()) return 0;
+    os_interrupts_disable();
+    verifier = create_locked("login-verifier", verifier_entry, NULL,
+                             OS_PRIORITY_NORMAL, OS_STACK_MAX_PAGES_V1);
+    os_arch_interrupts_enable_v1();
+    return verifier;
+}
+
+/* Entry and resume both require the dedicated, preemptible kernel
+ * thread on its original protected stack, not a name or a live CPU ID. */
+os_thread_id os_scheduler_verifier_current_v1(void) {
+    const os_thread_id id = os_thread_current_v1();
+    if (!id || id != verifier || current->state != RUNNING || current->slice.depth ||
+        current->slice.priority != OS_PRIORITY_NORMAL || current->entry != verifier_entry ||
+        current->argument || current->native.owner || current->native.token ||
+        current->stack.pages != OS_STACK_MAX_PAGES_V1 || current->slot < FIRST_WORKER ||
+        thread_at(current->slot) != current || !on_stack(current, (uintptr_t)&id) ||
+        !verifier_context()) return 0;
+    return id;
+}
+#endif
+
 static os_thread_id reserve_installed(struct os_user_space_v1 space, uint32_t role, const char *name) {
     if (!os_thread_can_park_v1() || pending_init || !space.owner || !space.token || !next_id ||
         worker_stack_pages > OS_WORKER_STACK_PAGES_V1 - OS_STACK_MIN_PAGES_V1) return 0;
@@ -976,7 +1018,32 @@ os_thread_id os_scheduler_process_collect_v1(void) {
 }
 #endif
 
+#if OS_INSTALLED_VERIFIER
+/* No waiting, even when cancellation intersects the verifier's CPU
+ * work. Existing stack release scrubs each frame before reuse. */
+bool os_scheduler_verifier_collect_v1(os_thread_id id) {
+    if (!id || id != verifier || !os_scheduler_installed_console_v1() ||
+        !verifier_context()) return false;
+    os_interrupts_disable();
+    struct thread *t = lookup(id);
+    const bool done = t && t->state == EXITED && !t->waiter && t->entry == verifier_entry &&
+                      !on_stack(t, (uintptr_t)&t);
+    if (done) {
+        require_no_mutexes(t);
+        check_stack(t);
+        release_worker_locked(t);
+        verifier = 0;
+        ++reclaimed;
+    }
+    os_arch_interrupts_enable_v1();
+    return done;
+}
+#endif
+
 static enum os_join_result_v1 join_locked(os_thread_id id, uint64_t deadline) {
+#if OS_INSTALLED_VERIFIER
+    if (id == verifier) return OS_JOIN_INVALID;
+#endif
     struct thread *target = lookup(id);
     if (!target || target == current || target->slot < FIRST_WORKER) return OS_JOIN_INVALID;
 #if OS_PROCESS_TASKS

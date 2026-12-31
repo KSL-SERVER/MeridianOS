@@ -7,6 +7,10 @@ use core::{cell::UnsafeCell, mem::size_of, ptr, sync::atomic::{AtomicBool, Order
 use login_password::{installed_v1::{AttemptId, Loan, LoginV1}, RandomV1, MAX_BYTES, RANDOM_BYTES};
 use logind::{Binding, Challenge, Request, Verification};
 
+#[cfg(os_installed_verifier)]
+#[path = "verifier_v1.rs"]
+pub mod verifier_v1;
+
 /// Only the real, already supervised service may collect. Before calling
 /// capture the trusted dispatcher reserves the original request and deadline.
 /// A confirmed empty poll releases that provisional reservation.
@@ -27,7 +31,9 @@ pub enum Window { Collect(Binding), Reserved(AttemptId) }
 /// calling withdraw. The backend must independently stop all outstanding
 /// work on those paths, as required by BackendV1.
 ///
-/// The other three methods run WITHOUT a guard. verifier independently
+/// In the dedicated worker profile the private scheduler and rendezvous
+/// below replace all three external work callbacks. In the library-only
+/// profile they run WITHOUT a guard. verifier independently
 /// attests the original, non-substitutable job and the dedicated live
 /// kernel worker on its original stack with no
 /// outstanding mutex or guard, not merely a caller-supplied task number.
@@ -39,8 +45,11 @@ pub enum Window { Collect(Binding), Reserved(AttemptId) }
 pub unsafe trait SourceV1: BackendV1 {
     fn window(&self) -> Option<Window>;
     fn withdraw(&self, request: Request);
+    #[cfg(not(os_installed_verifier))]
     fn verifier(&self) -> Option<AttemptId>;
+    #[cfg(not(os_installed_verifier))]
     fn observe(&self, id: &AttemptId, loan: &mut Loan) -> Result<()>;
+    #[cfg(not(os_installed_verifier))]
     fn draw(&self, id: &AttemptId, out: &mut [u8; RANDOM_BYTES]) -> Result<()>;
 }
 static SOURCE: Slot<&'static dyn SourceV1> = Slot::empty();
@@ -108,7 +117,11 @@ impl Capture {
 }
 
 #[derive(PartialEq)]
-enum Stage { Empty, Captured, Stored, Checking, Spent, Checked }
+enum Stage {
+    Empty, Captured, Stored, Checking, Spent, Checked,
+    #[cfg(os_installed_verifier)]
+    Rejected,
+}
 struct Inbox {
     id: Option<AttemptId>, stage: Stage,
     label: u64, last: u64, clock: u64, len: usize, secret: [u8; MAX_BYTES],
@@ -160,7 +173,11 @@ impl Inbox {
 // Revocation sets DEAD first; orderly detach sets DETACHED first.
 // Other borrows require exactly one BSP guard and cannot be preempted.
 // A concurrent erase may only encounter another idempotent erase.
-pub(super) fn erase() { access(Inbox::clear); }
+pub(super) fn erase() {
+    access(Inbox::clear);
+    #[cfg(os_installed_verifier)]
+    verifier_v1::invalidate(None);
+}
 
 fn retire(request: Request) {
     if access(|s| {
@@ -171,6 +188,8 @@ fn retire(request: Request) {
         } else { return false; }
         true
     }) == Some(true) {
+        #[cfg(os_installed_verifier)]
+        verifier_v1::invalidate(Some(request));
         if let Some(src) = source() { src.withdraw(request); }
     }
 }
@@ -192,6 +211,10 @@ fn sample() -> Option<(Window, &'static Resident)> {
             id.binding,
         _ => return None,
     };
+    #[cfg(os_installed_verifier)]
+    if let Window::Reserved(id) = window {
+        if !verifier_v1::reserved(id) { return None; }
+    }
     let alias = binding.terminal.get();
     if binding.service.get() != w.generation || binding.view != owner.scope.view ||
         alias == bound.key.get() || alias == bound.boot.terminal ||
@@ -304,12 +327,19 @@ fn job() -> Option<AttemptId> {
         let task = Serial::new(unsafe { os_thread_current_v1() })?;
         (live() && !DETACHED.load(Ordering::Acquire) && worker_context(task)).then_some(task)
     })?;
-    source()?.verifier().filter(|id| id.worker == task)
+    #[cfg(not(os_installed_verifier))]
+    let current = source()?.verifier();
+    #[cfg(os_installed_verifier)]
+    let current = verifier_v1::current();
+    current.filter(|id| id.worker == task)
 }
 impl RandomV1 for Check {
     fn fill(&mut self, out: &mut [u8; RANDOM_BYTES]) -> Result<()> {
         self.worker()?;
+        #[cfg(not(os_installed_verifier))]
         source().ok_or(Unavailable)?.draw(&self.0, out)?;
+        #[cfg(os_installed_verifier)]
+        verifier_v1::draw(&self.0, out)?;
         self.worker()?;
         Ok(())
     }
@@ -327,7 +357,10 @@ impl LoginV1 for Check {
     }
     fn observe(&self, loan: &mut Loan) -> Result<()> {
         self.worker()?;
+        #[cfg(not(os_installed_verifier))]
         source().ok_or(Unavailable)?.observe(&self.0, loan)?;
+        #[cfg(os_installed_verifier)]
+        verifier_v1::observe(&self.0, loan)?;
         self.worker()?;
         Ok(())
     }
@@ -379,10 +412,21 @@ pub fn verify(c: &Challenge) -> Result<Verification> {
                 s.stage = Stage::Checked;
                 Some(Verification::Checked)
             }),
+            #[cfg(os_installed_verifier)]
+            Verification::Denied => check.apply(|s,_| {
+                if s.stage != Stage::Spent { return None; }
+                s.stage = Stage::Rejected;
+                Some(Verification::Denied)
+            }),
+            #[cfg(not(os_installed_verifier))]
             Verification::Denied => Ok(Verification::Denied),
             Verification::Pending => Err(Unavailable),
         }
     })();
+    // The dedicated worker may report one normal negative decision to
+    // the dispatcher after reaping. A fault is never disguised as denial.
+    #[cfg(os_installed_verifier)]
+    if matches!(result, Ok(Verification::Denied)) { return result; }
     if !matches!(result, Ok(Verification::Checked)) {
         guarded(|| { check.cancel(); Some(()) });
     }

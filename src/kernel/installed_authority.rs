@@ -265,14 +265,23 @@ pub extern "C" fn os_process_boot_login_eligible_v1(epoch: Epoch) -> bool {
     let Some(mut guard) = Guard::enter() else { return false; };
     if !guard.supervisor || !unsafe { os_installed_storage_committed_v1(epoch) } { return false; }
     let proof = ready_login(guard.store());
-    access(false, |b| {
+    let eligible = access(false, |b| {
         if !b.installed || b.terminal.is_none() || b.credentials.is_none() { return false; }
         if !b.attempted { return b.status == ABSENT && b.group.is_none(); }
         if b.status != READY { return false; }
         let Some(l) = proof else { return false; };
         b.job(2).is_some_and(|j| j.committed && j.grant.init.epoch == epoch &&
             j.grant.init == l.init && j.grant.worker == l.worker)
-    })
+    });
+    // A group may still be live after the terminal has cancelled one
+    // expired attempt. Recheck that exact loan after every group check,
+    // outside the issuer borrow and under the same single BSP guard.
+    #[cfg(os_installed_verifier)]
+    if eligible {
+        extern "C" { fn os_installed_verifier_record_v1(epoch: Epoch) -> bool; }
+        return unsafe { os_installed_verifier_record_v1(epoch) };
+    }
+    eligible
 }
 
 unsafe extern "C" fn reserve(owner: Owner, epoch: Epoch) -> bool {

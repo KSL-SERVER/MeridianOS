@@ -178,6 +178,9 @@ extern void os_installed_mount_failure_v1(void);
 #include "../../kernel/installed_authority.h"
 #if OS_PROTECTED_CONSOLE
 #include "../../kernel/protected_console.h"
+#if OS_INSTALLED_VERIFIER
+extern bool os_installed_verifier_poll_v1(bool ready);
+#endif
 #endif
 
 #if OS_INSTALLED_COMMAND_POLICY
@@ -228,6 +231,9 @@ static bool start_init(void) {
         }
 #if OS_PROTECTED_CONSOLE
         if (state == OS_BOOT_READY) (void)os_console_poll_protected_v1();
+#if OS_INSTALLED_VERIFIER
+        (void)os_installed_verifier_poll_v1(state == OS_BOOT_READY);
+#endif
 #endif
 #endif
         const struct os_process_wait_v1 result = os_process_wait_v1(p.pid, 0);
@@ -237,6 +243,9 @@ static bool start_init(void) {
         }
         if (result.status != OS_PROCESS_OK) os_panic("installed init ownership lost");
         os_installed_stop_v1();
+#if OS_INSTALLED_VERIFIER
+        while (!os_installed_verifier_poll_v1(false)) os_thread_yield();
+#endif
         while (!os_process_installed_drained_v1()) {
             (void)os_process_poll_v1();
             os_process_init_poll_v1();
