@@ -32,6 +32,11 @@ static POST: AtomicU8 = AtomicU8::new(0);
 static TO_TURN: AtomicU8 = AtomicU8::new(0);
 static TO_CHECK: AtomicU8 = AtomicU8::new(0);
 static PENDING_SPAN: AtomicU8 = AtomicU8::new(0);
+static SAMPLE_CLOCKED: AtomicBool = AtomicBool::new(false);
+static SAMPLE_AT: AtomicU64 = AtomicU64::new(0);
+static TO_SAMPLE: AtomicU8 = AtomicU8::new(0);
+static FROM_SAMPLE: AtomicU8 = AtomicU8::new(0);
+static SAMPLE_END: AtomicU8 = AtomicU8::new(0);
 static HANDOFF: AtomicU64 = AtomicU64::new(0);
 static NOTED: AtomicU8 = AtomicU8::new(0);
 static CLOCKED: AtomicBool = AtomicBool::new(false);
@@ -53,6 +58,8 @@ fn clear_times() {
     LAST.store(0,Relaxed);
     WHEN.store(0,Relaxed);
     END.store(0,Relaxed);
+    SAMPLE_CLOCKED.store(false,Relaxed);
+    SAMPLE_AT.store(0,Relaxed);
 }
 
 fn seal(reason: u8) {
@@ -82,6 +89,7 @@ pub(crate) fn clock(now: u64) {
         TO_TURN.store(0,Relaxed);
         TO_CHECK.store(0,Relaxed);
         PENDING_SPAN.store(0,Relaxed);
+        for field in [&TO_SAMPLE,&FROM_SAMPLE,&SAMPLE_END] { field.store(0,Relaxed); }
         OP.store(if bind { 2 } else { AFTER_FIRST_READ },Relaxed);
         return;
     }
@@ -139,7 +147,23 @@ impl Turn {
         match (STEP.load(Relaxed), *self) {
             (FIRST, Turn::At(_) | Turn::Missing) if now < END.load(Relaxed) =>
                 *self = Turn::First(now),
-            (SECOND, Turn::First(at)) => PENDING_SPAN.store(bucket(at,now),Relaxed),
+            (SECOND, Turn::First(at)) => {
+                PENDING_SPAN.store(bucket(at,now),Relaxed);
+                // Optional clock already contained in the successful mount
+                // sample. Only this selected first READ can join it to the
+                // two pending snapshots. Never classify a missing or inverted
+                // value as either side of the old deadline.
+                let end = END.load(Relaxed);
+                if now >= end && SAMPLE_CLOCKED.load(Relaxed) {
+                    SAMPLE_CLOCKED.store(false,Relaxed);
+                    let sample = SAMPLE_AT.load(Relaxed);
+                    if at <= sample && sample <= now {
+                        TO_SAMPLE.store(bucket(at,sample),Relaxed);
+                        FROM_SAMPLE.store(bucket(sample,now),Relaxed);
+                        SAMPLE_END.store(if sample < end { 1 } else { 2 },Relaxed);
+                    }
+                }
+            }
             _ => (),
         }
     }
@@ -213,13 +237,17 @@ pub(crate) fn checked(now: u64, turn: Turn) {
     }
 }
 #[no_mangle]
-pub extern "C" fn os_installed_mount_sample_v1(notice: u8, valid: bool) {
+pub extern "C" fn os_installed_mount_sample_v1(notice: u8, valid: bool, tick: u64) {
     if open() && STEP.load(Relaxed) == APPROVE {
         let io = match notice {
             1 | 2 => notice + 2 * valid as u8,
             _ => 5 + valid as u8, // unknown, not negative
         };
         IO.store(io,Relaxed);
+        if OP.load(Relaxed) == 2 && valid {
+            SAMPLE_AT.store(tick,Relaxed);
+            SAMPLE_CLOCKED.store(true,Relaxed);
+        }
         STEP.store(SAMPLE,Relaxed);
     }
 }
@@ -304,6 +332,15 @@ pub extern "C" fn os_installed_mount_failure_v1() {
             os_log(c"INSTALLED QA: mount pending ".as_ptr());
             os_log_uint(u64::from(span));
             os_log_char(b'\n' as c_char);
+            if FAILURE.load(Relaxed) == 1 && STEP.load(Relaxed) == SECOND &&
+               SAMPLE_END.load(Relaxed) != 0 {
+                os_log(c"INSTALLED QA: mount sample split".as_ptr());
+                for field in [&TO_SAMPLE,&FROM_SAMPLE,&SAMPLE_END] {
+                    os_log_char(b' ' as c_char);
+                    os_log_uint(u64::from(field.load(Relaxed)));
+                }
+                os_log_char(b'\n' as c_char);
+            }
         }
     }
     OP.store(0,Relaxed);

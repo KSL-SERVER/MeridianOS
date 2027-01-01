@@ -82,7 +82,7 @@ extern "C" {
     #[cfg(os_installed_mount_trace)]
     fn os_installed_mount_window_v1(enter: bool) -> u8;
     #[cfg(os_installed_mount_trace)]
-    fn os_installed_mount_sample_v1(notice: u8, valid: bool);
+    fn os_installed_mount_sample_v1(notice: u8, valid: bool, tick: u64);
 }
 
 fn failed() -> ! { unsafe { os_panic(c"installed storage ledger".as_ptr()) } }
@@ -377,7 +377,8 @@ impl Registry {
         let sample = fetch.and_then(|n| view.sample(seals, n));
         #[cfg(os_installed_mount_trace)]
         if watch {
-            unsafe { os_installed_mount_sample_v1(os_installed_mount_window_v1(false),sample.is_some()); }
+            let tick = sample.as_ref().map_or(0, |(mount, _)| mount.header.tick);
+            unsafe { os_installed_mount_sample_v1(os_installed_mount_window_v1(false),sample.is_some(),tick); }
         }
         #[cfg(os_installed_mount_periodic_trace)]
         if request.role == MOUNT && request.op == READ && fetch.is_some_and(|seq| seq > 1) {
