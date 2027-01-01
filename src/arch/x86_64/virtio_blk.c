@@ -359,6 +359,22 @@ static void identify(const struct os_pci_function *f, void *unused) {
     ++found;
 }
 
+#if OS_INSTALLED_SELECTION && OS_INSTALLED_FIRST
+/* The private staging and DMA buffers are disjoint. Copy only whole
+ * sectors, before mapping or after successful unmap. Fixed-width copies
+ * need neither aligned byte arrays nor a wider pointer alias. */
+static void copy_payload(void *restrict dst, const void *restrict src, unsigned blocks) {
+    _Static_assert(BYTES % sizeof(uint64_t) == 0, "whole sector words");
+    uint8_t *to = dst;
+    const uint8_t *from = src;
+    for (unsigned i = 0; i < blocks * BYTES; i += sizeof(uint64_t)) {
+        uint64_t word;
+        __builtin_memcpy(&word, from + i, sizeof word);
+        __builtin_memcpy(to + i, &word, sizeof word);
+    }
+}
+#endif
+
 /* Both transports use the same bounds, write capabilities, readback and
  * flush policy. Only the platform owns raw device handles. */
 #if OS_INSTALLED_PAIR_REVIEW
@@ -416,7 +432,11 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
     if (!flush) {
         // For reads, preserve the caller's anti-stale readback pattern as
         // well. No caller pointer or driver metadata enters the descriptors.
+#if OS_INSTALLED_SELECTION && OS_INSTALLED_FIRST
+        copy_payload(unit->payload.cpu, unit->sector, blocks);
+#else
         __builtin_memcpy(unit->payload.cpu, unit->sector, bytes);
+#endif
         data = os_dma_map_v1(unit->dma, unit->payload, 0, bytes,
                              write ? OS_DMA_TO_DEVICE_V1 : OS_DMA_FROM_DEVICE_V1);
         if (!data.token) return fail("cannot submit DMA payload");
@@ -453,7 +473,11 @@ static bool request(uint32_t lba, uint32_t op, unsigned blocks) {
     if (!flush) {
         if (!os_dma_unmap_v1(unit->dma, unit->payload, data))
             return fail("DMA completion rejected");
+#if OS_INSTALLED_SELECTION && OS_INSTALLED_FIRST
+        if (!write) copy_payload(unit->sector, unit->payload.cpu, blocks);
+#else
         if (!write) __builtin_memcpy(unit->sector, unit->payload.cpu, bytes);
+#endif
     }
     return true;
 }
