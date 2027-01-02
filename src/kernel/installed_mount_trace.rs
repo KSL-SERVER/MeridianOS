@@ -24,6 +24,23 @@ const AFTER_FIRST_READ: u8 = 0;
 static OP: AtomicU8 = AtomicU8::new(1); // BIND, first READ, then off
 static STEP: AtomicU8 = AtomicU8::new(0);
 static FAILURE: AtomicU8 = AtomicU8::new(0);
+static REPLIES: AtomicU8 = AtomicU8::new(0);
+
+pub(crate) enum MountReply { FirstRead, ReadySend, InitReceive }
+
+// Called only for exact successful final Exchange replies, after wake.
+// SEND and RECV delivery order to their callers need not be the same as
+// their broker commit order. Neither marker claims a return to user mode.
+pub(crate) fn reply_seen(reply: MountReply) {
+    let seen = REPLIES.load(Relaxed);
+    let bit = match reply {
+        MountReply::FirstRead if OP.load(Relaxed) == 2 && open() => 1,
+        MountReply::ReadySend if seen & 1 != 0 => 2,
+        MountReply::InitReceive if seen & 1 != 0 => 4,
+        _ => return,
+    };
+    REPLIES.fetch_or(bit,Relaxed);
+}
 static ROUTE: AtomicU8 = AtomicU8::new(0);
 static IO: AtomicU8 = AtomicU8::new(0);
 static SPENT: AtomicU8 = AtomicU8::new(0);
@@ -284,6 +301,14 @@ pub extern "C" fn os_installed_mount_failure_v1() {
         fn os_log(message: *const c_char);
         fn os_log_uint(n: u64);
         fn os_log_char(c: c_char);
+    }
+    let replies = REPLIES.swap(0,Relaxed);
+    if replies != 0 {
+        unsafe {
+            os_log(c"INSTALLED QA: mount replies ".as_ptr());
+            os_log_uint(u64::from(replies));
+            os_log_char(b'\n' as c_char);
+        }
     }
     if OP.load(Relaxed) == 0 || STEP.load(Relaxed) == 0 { clear_times(); return; }
     #[cfg(os_installed_mount_periodic_trace)]

@@ -673,6 +673,23 @@ fn exchange(g: &mut Guard, n: usize, caller: usize, plan: &Plan, data: [u8;8]) -
             return err(wire::CANCELLED);
         }
         let r = done.reply.unwrap_or_else(|| err(DENIED));
+        #[cfg(os_installed_mount_trace)]
+        if n == 0 && r.status == 0 {
+            use trace::MountReply::{FirstRead,InitReceive,ReadySend};
+            match (caller, plan.operation, plan.bytes, r.value) {
+                (1, wire::READ, 184, 184)
+                    if plan.subject == grant.reader && plan.deadline != 0 =>
+                    trace::reply_seen(FirstRead),
+                (1, wire::SEND, 8, 8)
+                    if plan.subject == grant.local.send && plan.deadline == 0 &&
+                        data == *b"ready-v1" =>
+                    trace::reply_seen(ReadySend),
+                (0, wire::RECV, 64, 8)
+                    if plan.subject == grant.ready_recv && plan.deadline != 0 =>
+                    trace::reply_seen(InitReceive),
+                _ => (),
+            }
+        }
         if r.status != u64::from(wire::AGAIN) || plan.deadline == 0 ||
            !matches!(plan.operation,wire::RECV|wire::SEND) { return r; }
         // Finite caller, fresh serial, exact same deadline and actor.
